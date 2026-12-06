@@ -1,0 +1,61 @@
+use laravel::model::{create, update};
+use laravel::prelude::*;
+
+use crate::models::{BranchRead, Repository, User};
+
+#[laravel::input]
+#[validate(authenticated)]
+pub struct MarkBranchRead {
+    #[validate(required)]
+    pub branch: String,
+    #[validate(required)]
+    pub path: String,
+    pub item_key: Option<String>,
+    #[validate(required)]
+    pub content_hash: String,
+    pub source: Option<String>,
+}
+
+pub async fn store(
+    repository: Repository,
+    Authenticated(user): Authenticated<User>,
+    Valid(input): Valid<MarkBranchRead>,
+) -> laravel::Result<Json<BranchRead>> {
+    let item_key = input.item_key.unwrap_or_default();
+    let source = input.source.unwrap_or_else(|| "manual".to_string());
+
+    let existing = BranchRead::query()
+        .filter(
+            BranchRead::repository_id.eq(repository.id)
+                & BranchRead::user_id.eq(user.id)
+                & BranchRead::branch.eq(&input.branch)
+                & BranchRead::path.eq(&input.path)
+                & BranchRead::item_key.eq(&item_key),
+        )
+        .first()
+        .await?;
+
+    let record = if let Some(mut read) = existing {
+        update!(read {
+            content_hash: input.content_hash,
+            source,
+            read_at: laravel::now(),
+        })
+        .await?;
+        read
+    } else {
+        create!(BranchRead {
+            repository_id: repository.id,
+            user_id: user.id,
+            branch: input.branch,
+            path: input.path,
+            item_key,
+            content_hash: input.content_hash,
+            source,
+            read_at: laravel::now(),
+        })
+        .await?
+    };
+
+    Ok(Json(record))
+}

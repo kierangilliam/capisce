@@ -298,8 +298,8 @@
         gap: 16px;
     }
     .brand {
-        font-weight: 700;
-        font-size: 15px;
+        font: 600 15px/1.2 'Geist', var(--sans);
+        letter-spacing: -0.02em;
         color: var(--ink);
         text-decoration: none;
     }
@@ -432,7 +432,10 @@
     .section-heading {
         margin-top: 36px;
         margin-bottom: 8px;
-        font-size: 16px;
+    }
+    .section-heading strong {
+        font: 600 1.35em/1.3 'Geist', system-ui, -apple-system, 'Segoe UI', sans-serif;
+        letter-spacing: -0.02em;
     }
 
     .wide-panel {

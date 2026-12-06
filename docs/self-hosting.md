@@ -64,6 +64,7 @@ Create a **Compose** service in Dokploy with:
 services:
   capiscehub:
     image: ghcr.io/kierangilliam/capiscehub:latest
+    pull_policy: always
     restart: unless-stopped
     networks:
       - dokploy-network

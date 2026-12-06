@@ -1,3 +1,4 @@
+use laravel::auth::{Access, policy};
 use laravel::model::{BelongsTo, model};
 use laravel::time::Timestamp;
 
@@ -29,4 +30,17 @@ pub struct Comment {
     pub repository: BelongsTo<Repository>,
     #[belongs_to]
     pub user: BelongsTo<User>,
+}
+
+pub struct CommentPolicy;
+
+#[policy]
+impl CommentPolicy {
+    pub fn update(user: &User, comment: &Comment) -> Access {
+        if user.id == comment.user_id {
+            Access::allow()
+        } else {
+            Access::deny_as_not_found()
+        }
+    }
 }

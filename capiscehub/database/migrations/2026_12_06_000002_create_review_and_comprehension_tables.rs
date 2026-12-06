@@ -9,11 +9,24 @@ pub async fn migrate(tx: &mut AnyTransaction<'_>) -> laravel::Result<()> {
             table.big_integer("pull_number");
             table.string("path");
             table.string("viewed_sha");
-            table.text("reviewed_items_json").default("[]");
-            table.text("hidden_items_json").default("[]");
             table.timestamps();
 
             table.unique(["repository_id", "user_id", "pull_number", "path"]);
+        })
+        .await?;
+
+    tx.schema()
+        .create("pr_item_reviews", |table| {
+            table.id();
+            table.foreign_id("repository_id").constrained().cascade_on_delete();
+            table.foreign_id("user_id").constrained().cascade_on_delete();
+            table.big_integer("pull_number");
+            table.string("path");
+            table.string("item_key");
+            table.boolean("hidden").default(false);
+            table.timestamps();
+
+            table.unique(["repository_id", "user_id", "pull_number", "path", "item_key"]);
         })
         .await?;
 

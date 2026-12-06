@@ -8,6 +8,6 @@ mod user;
 pub use agent_token::AgentToken;
 pub use branch_read::BranchRead;
 pub use comment::Comment;
-pub use pr_file_review::PrFileReview;
+pub use pr_file_review::{PrFileReview, PrItemReview};
 pub use repository::{Repository, RepositoryFactory};
 pub use user::{User, UserFactory};

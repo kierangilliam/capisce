@@ -5,7 +5,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::services::capisce_config::{CompiledCapisceConfig, TransformRule};
 use crate::services::github_client::{
-    self, GitHubApiError, GitHubPullRequest, GitHubRepository, TreeEntry,
+    self, GitHubApiError, GitHubPullDetail, GitHubPullFile, GitHubPullRequest, GitHubRepository,
+    TreeEntry,
 };
 use crate::services::transform_sandbox::run_js_transform;
 
@@ -103,6 +104,24 @@ pub fn key_for_pulls(scope: CacheScope, owner: &str, name: &str) -> String {
     format!("v1:gh:{}:pulls:{}", scope.key_segment(), repo_hash(owner, name))
 }
 
+pub fn key_for_pull(scope: CacheScope, owner: &str, name: &str, number: u64) -> String {
+    format!("v1:gh:{}:pull:{}:{number}", scope.key_segment(), repo_hash(owner, name))
+}
+
+pub fn key_for_pull_files(
+    scope: CacheScope,
+    owner: &str,
+    name: &str,
+    number: u64,
+    head_sha: &str,
+) -> String {
+    format!(
+        "v1:gh:{}:prfiles:{}:{number}:{head_sha}",
+        scope.key_segment(),
+        repo_hash(owner, name)
+    )
+}
+
 pub async fn get_repository(
     token: Option<&str>,
     user_id: Option<u64>,
@@ -197,6 +216,43 @@ pub async fn list_pulls(
     let pulls = github_client::list_pulls(token, owner, name).await?;
     let _ = cache::put(&key, &pulls, METADATA_TTL).await;
     Ok(pulls)
+}
+
+pub async fn get_pull(
+    scope: CacheScope,
+    token: Option<&str>,
+    owner: &str,
+    name: &str,
+    number: u64,
+) -> Result<Option<GitHubPullDetail>, GitHubApiError> {
+    let key = key_for_pull(scope, owner, name, number);
+    if let Ok(Some(pull)) = cache::get::<GitHubPullDetail>(&key).await {
+        return Ok(Some(pull));
+    }
+
+    let pull = github_client::get_pull(token, owner, name, number).await?;
+    if let Some(detail) = &pull {
+        let _ = cache::put(&key, detail, METADATA_TTL).await;
+    }
+    Ok(pull)
+}
+
+pub async fn list_pull_files(
+    scope: CacheScope,
+    token: Option<&str>,
+    owner: &str,
+    name: &str,
+    number: u64,
+    head_sha: &str,
+) -> Result<Vec<GitHubPullFile>, GitHubApiError> {
+    let key = key_for_pull_files(scope, owner, name, number, head_sha);
+    if let Ok(Some(files)) = cache::get::<Vec<GitHubPullFile>>(&key).await {
+        return Ok(files);
+    }
+
+    let files = github_client::list_pull_files(token, owner, name, number).await?;
+    let _ = cache::put(&key, &files, ttl_for_ref(head_sha)).await;
+    Ok(files)
 }
 
 pub async fn read_rendered_blob(

@@ -169,6 +169,7 @@
         <FileTree
             files={filtered_files}
             active={tab_state.active}
+            {can_track}
             on_select={select_file}
             on_toggle_read={(file) => void toggle_read(file)}
         />

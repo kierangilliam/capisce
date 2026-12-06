@@ -40,6 +40,36 @@ pub struct GitHubPullRequest {
     pub updated_at: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct GitHubPullDetail {
+    pub number: u64,
+    pub title: String,
+    pub body: Option<String>,
+    pub state: String,
+    pub draft: bool,
+    pub html_url: String,
+    pub user_login: String,
+    pub head_ref: String,
+    pub head_sha: String,
+    pub base_ref: String,
+    pub base_sha: String,
+    pub additions: u64,
+    pub deletions: u64,
+    pub changed_files: u64,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct GitHubPullFile {
+    pub filename: String,
+    pub status: String,
+    pub additions: u64,
+    pub deletions: u64,
+    pub changes: u64,
+    pub patch: Option<String>,
+    pub previous_filename: Option<String>,
+}
+
 #[derive(Deserialize)]
 struct GitRefResponse {
     object: GitRefObject,
@@ -86,6 +116,29 @@ struct PullUser {
 struct PullBranchRef {
     #[serde(rename = "ref")]
     git_ref: String,
+    #[serde(default)]
+    sha: String,
+}
+
+#[derive(Deserialize)]
+struct PullDetailApiItem {
+    number: u64,
+    title: String,
+    body: Option<String>,
+    state: String,
+    #[serde(default)]
+    draft: bool,
+    html_url: String,
+    updated_at: String,
+    #[serde(default)]
+    additions: u64,
+    #[serde(default)]
+    deletions: u64,
+    #[serde(default)]
+    changed_files: u64,
+    user: Option<PullUser>,
+    head: PullBranchRef,
+    base: PullBranchRef,
 }
 
 pub fn public_token() -> Option<String> {
@@ -240,6 +293,68 @@ pub async fn list_pulls(
             updated_at: item.updated_at,
         })
         .collect())
+}
+
+pub async fn get_pull(
+    token: Option<&str>,
+    owner: &str,
+    name: &str,
+    number: u64,
+) -> Result<Option<GitHubPullDetail>, GitHubApiError> {
+    let url = format!("{GITHUB_API}/repos/{owner}/{name}/pulls/{number}");
+    let response = send_get(&url, token, "application/vnd.github+json").await?;
+
+    let status = response.status().as_u16();
+    if status == 404 {
+        return Ok(None);
+    }
+    if !response.successful() {
+        return Err(GitHubApiError::Status(status));
+    }
+
+    let item: PullDetailApiItem = response
+        .json()
+        .map_err(|error| GitHubApiError::Request(error.to_string()))?;
+
+    Ok(Some(GitHubPullDetail {
+        number: item.number,
+        title: item.title,
+        body: item.body,
+        state: item.state,
+        draft: item.draft,
+        html_url: item.html_url,
+        user_login: item
+            .user
+            .map(|user| user.login)
+            .unwrap_or_else(|| "ghost".to_string()),
+        head_ref: item.head.git_ref,
+        head_sha: item.head.sha,
+        base_ref: item.base.git_ref,
+        base_sha: item.base.sha,
+        additions: item.additions,
+        deletions: item.deletions,
+        changed_files: item.changed_files,
+        updated_at: item.updated_at,
+    }))
+}
+
+pub async fn list_pull_files(
+    token: Option<&str>,
+    owner: &str,
+    name: &str,
+    number: u64,
+) -> Result<Vec<GitHubPullFile>, GitHubApiError> {
+    let url = format!("{GITHUB_API}/repos/{owner}/{name}/pulls/{number}/files?per_page=100");
+    let response = send_get(&url, token, "application/vnd.github+json").await?;
+
+    let status = response.status().as_u16();
+    if !response.successful() {
+        return Err(GitHubApiError::Status(status));
+    }
+
+    response
+        .json()
+        .map_err(|error| GitHubApiError::Request(error.to_string()))
 }
 
 pub fn sha256_hex(text: &str) -> String {

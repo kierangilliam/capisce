@@ -14,6 +14,7 @@ pub fn routes(route: &mut Router) {
 
     route.post("/logout", github_auth::destroy);
     route.get("/repositories", repositories::index);
+    route.get("/{owner}/{name}/pulls", repositories::pulls);
     route.get("/{owner}/{name}", repositories::show);
 
     route

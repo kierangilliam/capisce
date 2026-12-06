@@ -1,3 +1,27 @@
+/* Libre Baskerville, by Impallari Type, under the SIL Open Font License 1.1. */
+@font-face {
+    font-family: 'Libre Baskerville';
+    font-style: normal;
+    font-weight: 400 700;
+    font-display: swap;
+    src: url('../fonts/libre_baskerville.woff2') format('woff2');
+}
+@font-face {
+    font-family: 'Libre Baskerville';
+    font-style: italic;
+    font-weight: 400;
+    font-display: swap;
+    src: url('../fonts/libre_baskerville_italic.woff2') format('woff2');
+}
+/* Geist, by Vercel and basement.studio, under the SIL Open Font License 1.1. */
+@font-face {
+    font-family: 'Geist';
+    font-style: normal;
+    font-weight: 600;
+    font-display: swap;
+    src: url('../fonts/geist_semibold.woff2') format('woff2');
+}
+
 :root {
     --text: #1f2328;
     --muted: #59636e;

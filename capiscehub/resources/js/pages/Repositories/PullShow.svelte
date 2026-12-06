@@ -25,6 +25,13 @@
 
     const OVERVIEW_TAB = '__overview__';
 
+    const PR_FILTERS = [
+        { id: 'all', label: 'All' },
+        { id: 'unviewed', label: 'Unviewed' },
+        { id: 'viewed', label: 'Viewed' },
+        { id: 'flagged', label: 'Flagged' },
+    ] as const;
+
     let ide_mode = $state(true);
     let sidebar_open = $state(true);
     let search = $state('');
@@ -190,18 +197,17 @@
             <div class="sidebar-header">
                 <input type="search" placeholder="Filter changed files…" bind:value={search} />
                 <div class="filter-pills" role="group" aria-label="Filter changed files">
-                    <button type="button" class="filter-pill" class:active={status_filter === 'all'} onclick={() => (status_filter = 'all')}>
-                        All
-                    </button>
-                    <button type="button" class="filter-pill" class:active={status_filter === 'unviewed'} onclick={() => (status_filter = 'unviewed')}>
-                        Unviewed
-                    </button>
-                    <button type="button" class="filter-pill" class:active={status_filter === 'viewed'} onclick={() => (status_filter = 'viewed')}>
-                        Viewed
-                    </button>
-                    <button type="button" class="filter-pill" class:active={status_filter === 'flagged'} onclick={() => (status_filter = 'flagged')}>
-                        Flagged
-                    </button>
+                    {#each PR_FILTERS as option, index (option.id)}
+                        <button
+                            type="button"
+                            class="filter-pill"
+                            class:active={status_filter === option.id}
+                            title="{option.label} ({index + 1})"
+                            onclick={() => (status_filter = option.id)}
+                        >
+                            {option.label}
+                        </button>
+                    {/each}
                 </div>
             </div>
             <div class="tree-scroll">
@@ -424,9 +430,11 @@
     owner={repository.owner}
     name={repository.name}
     files={all_paths}
+    filters={[...PR_FILTERS]}
     can_toggle_ide={true}
     on_select_file={(path) => select_file(path, { pin: true, pin_current: true })}
     on_select_tab_index={select_tab_index}
+    on_select_filter={(id) => (status_filter = id as typeof status_filter)}
     on_toggle_sidebar={() => (sidebar_open = !sidebar_open)}
     on_toggle_ide={() => (ide_mode = !ide_mode)}
 >

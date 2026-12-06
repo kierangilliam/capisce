@@ -80,6 +80,20 @@
             }));
     });
 
+    let filter_options = $derived.by((): { id: 'all' | 'unread' | 'viewed' | 'flagged' | 'changed'; label: string }[] => [
+        { id: 'all', label: 'All' },
+        ...(can_track
+            ? [
+                  { id: 'unread' as const, label: 'Unread' },
+                  { id: 'viewed' as const, label: 'Viewed' },
+              ]
+            : []),
+        { id: 'flagged', label: 'Flagged' },
+        ...(can_track && comprehension.changed_since_read > 0
+            ? [{ id: 'changed' as const, label: 'Changed' }]
+            : []),
+    ]);
+
     let labels = $derived(tab_labels(tab_state.tabs));
     let active_file = $derived(comprehension.files.find((file) => file.path === tab_state.active));
     let active_comments = $derived(comments.filter((comment) => comment.path === tab_state.active));
@@ -247,25 +261,17 @@
             <div class="sidebar-header">
                 <input type="search" placeholder="Filter files…" bind:value={search} />
                 <div class="filter-pills" role="group" aria-label="Filter files">
-                    <button type="button" class="filter-pill" class:active={status_filter === 'all'} onclick={() => (status_filter = 'all')}>
-                        All
-                    </button>
-                    {#if can_track}
-                        <button type="button" class="filter-pill" class:active={status_filter === 'unread'} onclick={() => (status_filter = 'unread')}>
-                            Unread
+                    {#each filter_options as option, index (option.id)}
+                        <button
+                            type="button"
+                            class="filter-pill"
+                            class:active={status_filter === option.id}
+                            title="{option.label} ({index + 1})"
+                            onclick={() => (status_filter = option.id)}
+                        >
+                            {option.label}
                         </button>
-                        <button type="button" class="filter-pill" class:active={status_filter === 'viewed'} onclick={() => (status_filter = 'viewed')}>
-                            Viewed
-                        </button>
-                    {/if}
-                    <button type="button" class="filter-pill" class:active={status_filter === 'flagged'} onclick={() => (status_filter = 'flagged')}>
-                        Flagged
-                    </button>
-                    {#if can_track && comprehension.changed_since_read > 0}
-                        <button type="button" class="filter-pill" class:active={status_filter === 'changed'} onclick={() => (status_filter = 'changed')}>
-                            Changed
-                        </button>
-                    {/if}
+                    {/each}
                 </div>
             </div>
             <div class="tree-scroll">
@@ -359,8 +365,10 @@
     owner={repository.owner}
     name={repository.name}
     files={all_paths}
+    filters={filter_options}
     on_select_file={(path) => select_file(path, { pin: true, pin_current: true })}
     on_select_tab_index={select_tab_index}
+    on_select_filter={(id) => (status_filter = id as typeof status_filter)}
     on_toggle_sidebar={() => (sidebar_open = !sidebar_open)}
 >
     {#snippet overview()}

@@ -2,6 +2,8 @@
     import { inertia, router } from '@inertiajs/svelte';
     import CodeViewer from '@/components/CodeViewer.svelte';
     import FileTree from '@/components/FileTree.svelte';
+    import IdeOverlays from '@/components/IdeOverlays.svelte';
+    import type { TreeFileItem } from '@/lib/file_tree';
     import { xsrf_headers } from '@/lib/http';
     import { close_tab, open_tab, tab_labels, type TabState } from '@/lib/tabs';
     import type { BlobResponse, Comment, ComprehensionSummary, FileComprehension, Repository, User } from '@/lib/types';
@@ -20,26 +22,64 @@
         user?: User | null;
     } = $props();
 
-    let ide_mode = $state(true);
+    let sidebar_open = $state(true);
     let search = $state('');
-    let status_filter = $state<'all' | 'unread' | 'changed'>('all');
-    let collapse_token = $state(0);
+    let status_filter = $state<'all' | 'unread' | 'viewed' | 'flagged' | 'changed'>('all');
+    let flagged = $state<Record<string, boolean>>({});
     let tab_state = $state<TabState>({ tabs: [], active: undefined });
     let blobs = $state<Record<string, BlobResponse>>({});
     let loading_path = $state<string | null>(null);
     let blob_error = $state<string | null>(null);
     let comments = $state<Comment[]>([]);
 
+    let flag_storage_key = $derived(`capisce:flags:${repository.owner}/${repository.name}`);
     let can_track = $derived(Boolean(user && repository.id !== null));
-    let filtered_files = $derived(
-        comprehension.files.filter((file) => {
-            if (can_track && status_filter === 'unread' && file.read) return false;
-            if (can_track && status_filter === 'changed' && !file.changed_since_read) return false;
-            const needle = search.trim().toLowerCase();
-            if (!needle) return true;
-            return file.path.toLowerCase().includes(needle);
-        }),
-    );
+    let all_paths = $derived(comprehension.files.map((file) => file.path));
+
+    $effect(() => {
+        if (typeof localStorage === 'undefined') return;
+        try {
+            const raw = localStorage.getItem(flag_storage_key);
+            flagged = raw ? (JSON.parse(raw) as Record<string, boolean>) : {};
+        } catch {
+            flagged = {};
+        }
+    });
+
+    function toggle_flag(path: string) {
+        const next = { ...flagged, [path]: !flagged[path] };
+        if (!next[path]) delete next[path];
+        flagged = next;
+        if (typeof localStorage !== 'undefined') {
+            try {
+                localStorage.setItem(flag_storage_key, JSON.stringify(next));
+            } catch {
+                // ignore storage quota errors
+            }
+        }
+    }
+
+    let filtered_items = $derived.by((): TreeFileItem[] => {
+        const needle = search.trim().toLowerCase();
+        return comprehension.files
+            .filter((file) => {
+                const is_flagged = Boolean(flagged[file.path]);
+                if (status_filter === 'flagged' && !is_flagged) return false;
+                if (can_track && status_filter === 'unread' && file.read) return false;
+                if (can_track && status_filter === 'viewed' && !file.read) return false;
+                if (can_track && status_filter === 'changed' && !file.changed_since_read) return false;
+                if (!needle) return true;
+                return file.path.toLowerCase().includes(needle);
+            })
+            .map((file) => ({
+                path: file.path,
+                viewed: file.read,
+                auto_viewed: file.auto_viewed,
+                changed: file.changed_since_read,
+                flagged: Boolean(flagged[file.path]),
+            }));
+    });
+
     let labels = $derived(tab_labels(tab_state.tabs));
     let active_file = $derived(comprehension.files.find((file) => file.path === tab_state.active));
     let active_comments = $derived(comments.filter((comment) => comment.path === tab_state.active));
@@ -55,7 +95,7 @@
     );
 
     function pick_default_file(files: FileComprehension[]): FileComprehension | undefined {
-        const markdown_readme = files.find((file) => /^readme\.(md|markdown|mdx)$/i.test(file.path));
+        const markdown_readme = files.find((file) => /^readme\.(md|mkdn|mdown|markdown|mdx)$/i.test(file.path));
         if (markdown_readme) return markdown_readme;
         const any_readme = files.find((file) => /^readme(\.[^/]+)?$/i.test(file.path));
         if (any_readme) return any_readme;
@@ -105,14 +145,29 @@
         void load_blob(path);
     }
 
-    async function toggle_read(file: FileComprehension) {
-        if (!can_track || !repository.id || file.auto_viewed || !head_sha) return;
-        await fetch(`/api/repositories/${repository.id}/reads`, {
-            method: 'POST',
-            headers: xsrf_headers({ 'content-type': 'application/json' }),
-            body: JSON.stringify({ branch, path: file.path, content_hash: head_sha, source: 'manual' }),
-        });
+    function select_tab_index(index: number) {
+        const path = tab_state.tabs[index];
+        if (path) select_file(path);
+    }
+
+    async function mark_read_paths(paths: string[]) {
+        if (!can_track || !repository.id || !head_sha || paths.length === 0) return;
+        await Promise.all(
+            paths.map((path) =>
+                fetch(`/api/repositories/${repository.id}/reads`, {
+                    method: 'POST',
+                    headers: xsrf_headers({ 'content-type': 'application/json' }),
+                    body: JSON.stringify({ branch, path, content_hash: head_sha, source: 'manual' }),
+                }),
+            ),
+        );
         router.reload({ only: ['comprehension'] });
+    }
+
+    async function toggle_read_path(path: string) {
+        const file = comprehension.files.find((entry) => entry.path === path);
+        if (!file || file.auto_viewed) return;
+        await mark_read_paths([path]);
     }
 
     async function add_comment(line: number, body: string, parent_id?: number) {
@@ -152,14 +207,6 @@
 </svelte:head>
 
 <header class="topbar">
-    <button
-        type="button"
-        class="mode-toggle"
-        class:active={ide_mode}
-        onclick={() => (ide_mode = !ide_mode)}
-    >
-        IDE
-    </button>
     <a use:inertia href={user ? '/repositories' : '/'} class="repo-link">{repository.owner}/{repository.name}</a>
     <code class="branch-pill">{branch}</code>
     <span class="spacer"></span>
@@ -179,92 +226,77 @@
     {/if}
 </header>
 
-<div class="workbench" class:ide={ide_mode}>
-    <aside class="sidebar">
-        <div class="sidebar-header">
-            <div class="sidebar-title-row">
-                <span class="sidebar-title">Explorer</span>
-                <button
-                    type="button"
-                    class="collapse-btn"
-                    title="Collapse all folders"
-                    onclick={() => (collapse_token += 1)}
-                >
-                    Collapse
-                </button>
-            </div>
-            <input type="search" placeholder="Filter files…" bind:value={search} />
-            {#if can_track}
-                <div class="filter-pills" role="group" aria-label="Filter by read status">
-                    <button
-                        type="button"
-                        class="filter-pill"
-                        class:active={status_filter === 'all'}
-                        onclick={() => (status_filter = 'all')}
-                    >
+<div class="workbench" class:collapsed={!sidebar_open}>
+    {#if sidebar_open}
+        <aside class="sidebar">
+            <div class="sidebar-header">
+                <input type="search" placeholder="Filter files…" bind:value={search} />
+                <div class="filter-pills" role="group" aria-label="Filter files">
+                    <button type="button" class="filter-pill" class:active={status_filter === 'all'} onclick={() => (status_filter = 'all')}>
                         All
                     </button>
-                    <button
-                        type="button"
-                        class="filter-pill"
-                        class:active={status_filter === 'unread'}
-                        onclick={() => (status_filter = 'unread')}
-                    >
-                        Unread
+                    {#if can_track}
+                        <button type="button" class="filter-pill" class:active={status_filter === 'unread'} onclick={() => (status_filter = 'unread')}>
+                            Unread
+                        </button>
+                        <button type="button" class="filter-pill" class:active={status_filter === 'viewed'} onclick={() => (status_filter = 'viewed')}>
+                            Viewed
+                        </button>
+                    {/if}
+                    <button type="button" class="filter-pill" class:active={status_filter === 'flagged'} onclick={() => (status_filter = 'flagged')}>
+                        Flagged
                     </button>
-                    <button
-                        type="button"
-                        class="filter-pill"
-                        class:active={status_filter === 'changed'}
-                        onclick={() => (status_filter = 'changed')}
-                    >
-                        Changed
-                    </button>
+                    {#if can_track && comprehension.changed_since_read > 0}
+                        <button type="button" class="filter-pill" class:active={status_filter === 'changed'} onclick={() => (status_filter = 'changed')}>
+                            Changed
+                        </button>
+                    {/if}
                 </div>
-            {/if}
-        </div>
-        <FileTree
-            files={filtered_files}
-            active={tab_state.active}
-            {can_track}
-            force_expand={Boolean(search.trim()) || status_filter !== 'all'}
-            {collapse_token}
-            on_select={select_file}
-            on_toggle_read={(file) => void toggle_read(file)}
-        />
-    </aside>
+            </div>
+            <div class="tree-scroll">
+                <FileTree
+                    items={filtered_items}
+                    active={tab_state.active}
+                    {can_track}
+                    force_expand={Boolean(search.trim()) || status_filter !== 'all'}
+                    on_select={select_file}
+                    on_toggle_viewed={(path) => void toggle_read_path(path)}
+                    on_toggle_folder_viewed={(paths) => void mark_read_paths(paths)}
+                    on_toggle_flag={toggle_flag}
+                />
+            </div>
+        </aside>
+    {/if}
 
     <section class="editor-area">
-        {#if ide_mode}
-            <div class="tabbar" role="tablist">
-                {#each tab_state.tabs as path (path)}
-                    {@const label = labels.get(path) ?? { name: path }}
-                    <div
-                        role="tab"
-                        tabindex="0"
-                        aria-selected={tab_state.active === path}
-                        class="tab"
-                        class:active={tab_state.active === path}
-                        onclick={() => select_file(path)}
-                        onkeydown={(event) => event.key === 'Enter' && select_file(path)}
+        <div class="tabbar" role="tablist">
+            {#each tab_state.tabs as path (path)}
+                {@const label = labels.get(path) ?? { name: path }}
+                <div
+                    role="tab"
+                    tabindex="0"
+                    aria-selected={tab_state.active === path}
+                    class="tab"
+                    class:active={tab_state.active === path}
+                    onclick={() => select_file(path)}
+                    onkeydown={(event) => event.key === 'Enter' && select_file(path)}
+                >
+                    <span>{label.name}</span>
+                    {#if label.folder}<span class="tab-folder">{label.folder}</span>{/if}
+                    <button
+                        type="button"
+                        class="tab-close"
+                        aria-label="Close {label.name}"
+                        onclick={(event) => {
+                            event.stopPropagation();
+                            tab_state = close_tab(tab_state, path);
+                        }}
                     >
-                        <span>{label.name}</span>
-                        {#if label.folder}<span class="tab-folder">{label.folder}</span>{/if}
-                        <button
-                            type="button"
-                            class="tab-close"
-                            aria-label="Close {label.name}"
-                            onclick={(event) => {
-                                event.stopPropagation();
-                                tab_state = close_tab(tab_state, path);
-                            }}
-                        >
-                            ×
-                        </button>
-                    </div>
-                {/each}
-            </div>
-        {/if}
+                        ×
+                    </button>
+                </div>
+            {/each}
+        </div>
 
         {#if active_file}
             <div class="file-header">
@@ -274,11 +306,19 @@
                             type="checkbox"
                             checked={active_file.read}
                             disabled={active_file.auto_viewed}
-                            onchange={() => void toggle_read(active_file)}
+                            onchange={() => void toggle_read_path(active_file.path)}
                         />
                         Viewed
                     </label>
                 {/if}
+                <button
+                    type="button"
+                    class="flag-header-btn"
+                    class:flagged={Boolean(flagged[active_file.path])}
+                    onclick={() => toggle_flag(active_file.path)}
+                >
+                    ⚑ {flagged[active_file.path] ? 'Flagged' : 'Flag'}
+                </button>
                 <span class="file-path">{active_file.path}</span>
             </div>
             <CodeViewer
@@ -292,10 +332,41 @@
                 on_resolve_comment={resolve_comment}
             />
         {:else}
-            <p class="empty">Select a file from the explorer to start reading.</p>
+            <p class="empty">Select a file from the sidebar or press <code>⌘P</code> to open one.</p>
         {/if}
     </section>
 </div>
+
+<IdeOverlays
+    owner={repository.owner}
+    name={repository.name}
+    files={all_paths}
+    on_select_file={select_file}
+    on_select_tab_index={select_tab_index}
+    on_toggle_sidebar={() => (sidebar_open = !sidebar_open)}
+>
+    {#snippet overview()}
+        <div class="peek-repo">
+            <h2>{repository.owner}/{repository.name}</h2>
+            {#if repository.description}
+                <p class="peek-desc">{repository.description}</p>
+            {/if}
+            <p class="peek-meta">Default branch: <code>{branch}</code></p>
+            {#if can_track}
+                <p class="peek-meta">
+                    Comprehension: <strong>{comprehension.percent}%</strong>
+                    ({comprehension.read_files}/{comprehension.total_files} files)
+                </p>
+            {/if}
+            <div class="peek-links">
+                <a use:inertia href="/{repository.owner}/{repository.name}/pulls" class="topbar-btn">Pull requests</a>
+                {#if repository.html_url}
+                    <a href={repository.html_url} target="_blank" rel="noreferrer" class="topbar-btn">GitHub ↗</a>
+                {/if}
+            </div>
+        </div>
+    {/snippet}
+</IdeOverlays>
 
 <style>
     .topbar {
@@ -306,21 +377,6 @@
         padding: 0 16px;
         border-bottom: 1px solid var(--border);
         background: var(--surface);
-    }
-    .mode-toggle {
-        height: 28px;
-        padding: 0 10px;
-        border: 1px solid var(--border);
-        border-radius: var(--radius);
-        background: var(--surface-muted);
-        font-size: 12px;
-        font-weight: 600;
-        color: var(--muted);
-    }
-    .mode-toggle.active {
-        background: #ddf4ff;
-        border-color: #54aeff;
-        color: var(--accent);
     }
     .repo-link { font-weight: 600; color: var(--text); }
     .branch-pill {
@@ -346,62 +402,32 @@
         font-weight: 600;
         white-space: nowrap;
     }
-    .topbar-btn:hover {
-        background: var(--hover);
-        text-decoration: none;
-    }
-    .topbar-btn.primary {
-        border-color: transparent;
-        background: var(--open);
-        color: #fff;
-    }
-    .topbar-btn.primary:hover {
-        filter: brightness(0.95);
-        background: var(--open);
-    }
+    .topbar-btn:hover { background: var(--hover); text-decoration: none; }
+    .topbar-btn.primary { border-color: transparent; background: var(--open); color: #fff; }
     .workbench {
         display: grid;
         grid-template-columns: var(--sidebar-width) minmax(0, 1fr);
         height: calc(100vh - var(--topbar-height));
         overflow: hidden;
     }
+    .workbench.collapsed {
+        grid-template-columns: minmax(0, 1fr);
+    }
     .sidebar {
-        overflow: auto;
+        display: flex;
+        flex-direction: column;
+        min-height: 0;
         border-right: 1px solid var(--border);
         background: var(--surface-muted);
     }
     .sidebar-header {
         display: flex;
         flex-direction: column;
-        gap: 8px;
-        padding: 10px 10px 8px;
-        position: sticky;
-        top: 0;
-        background: var(--surface-muted);
+        gap: 6px;
+        padding: 8px;
         border-bottom: 1px solid var(--border-muted);
-        z-index: 1;
+        flex: none;
     }
-    .sidebar-title-row {
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-    }
-    .sidebar-title {
-        font-size: 11px;
-        font-weight: 700;
-        letter-spacing: 0.06em;
-        text-transform: uppercase;
-        color: var(--muted);
-    }
-    .collapse-btn {
-        border: none;
-        background: none;
-        padding: 0 4px;
-        font-size: 11px;
-        color: var(--muted);
-        cursor: pointer;
-    }
-    .collapse-btn:hover { color: var(--text); }
     .sidebar-header input {
         width: 100%;
         height: 28px;
@@ -413,24 +439,32 @@
     }
     .filter-pills {
         display: flex;
+        flex-wrap: wrap;
         gap: 4px;
     }
     .filter-pill {
         flex: 1;
-        height: 24px;
+        min-width: fit-content;
+        height: 23px;
+        padding: 0 6px;
         border: 1px solid var(--border);
         border-radius: var(--radius);
         background: var(--surface);
         color: var(--muted);
-        font-size: 11.5px;
+        font-size: 11px;
         font-weight: 500;
         cursor: pointer;
     }
     .filter-pill.active {
-        background: #ddf4ff;
-        border-color: #54aeff;
-        color: var(--accent);
+        background: #dbeafe;
+        border-color: #93c5fd;
+        color: #1e3a8a;
         font-weight: 600;
+    }
+    .tree-scroll {
+        flex: 1;
+        min-height: 0;
+        overflow: auto;
     }
     .editor-area {
         display: flex;
@@ -464,41 +498,37 @@
         box-shadow: inset 0 2px 0 var(--accent);
     }
     .tab-folder { font-size: 11px; color: var(--muted); font-weight: 400; }
-    .tab-close {
-        border: none;
-        background: none;
-        color: var(--muted);
-        padding: 0 2px;
-    }
+    .tab-close { border: none; background: none; color: var(--muted); padding: 0 2px; }
     .file-header {
         display: flex;
         align-items: center;
-        gap: 10px;
+        gap: 8px;
         padding: 8px 12px;
         border-bottom: 1px solid var(--border);
         background: var(--surface);
         flex: none;
     }
-    .viewed-btn {
+    .viewed-btn,
+    .flag-header-btn {
         display: inline-flex;
         align-items: center;
-        gap: 6px;
+        gap: 5px;
         height: 26px;
         padding: 0 8px;
         border: 1px solid var(--border);
         border-radius: var(--radius);
+        background: var(--surface);
         font-size: 12px;
         font-weight: 600;
+        color: var(--muted);
         cursor: pointer;
     }
-    .viewed-btn.checked {
-        background: #ddf4ff;
-        border-color: #54aeff;
-    }
-    .file-path {
-        font-family: var(--mono);
-        font-size: 12px;
-        color: var(--text);
-    }
+    .viewed-btn.checked { background: #ddf4ff; border-color: #54aeff; color: var(--accent); }
+    .flag-header-btn.flagged { background: #fef3c7; border-color: #f59e0b; color: #b45309; }
+    .file-path { font-family: var(--mono); font-size: 12px; color: var(--text); }
     .empty { padding: 32px; color: var(--muted); }
+    .peek-repo h2 { margin: 0 0 8px; font-size: 17px; }
+    .peek-desc { margin: 0 0 14px; font-size: 13.5px; color: var(--muted); }
+    .peek-meta { margin: 0 0 8px; font-size: 13px; color: var(--muted); }
+    .peek-links { display: flex; gap: 8px; margin-top: 16px; }
 </style>

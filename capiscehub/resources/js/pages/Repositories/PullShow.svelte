@@ -6,6 +6,7 @@
     import { parse_patch } from '@/lib/diff';
     import type { TreeFileItem } from '@/lib/file_tree';
     import { highlight_line } from '@/lib/highlight';
+    import { xsrf_headers } from '@/lib/http';
     import { render_markdown } from '@/lib/markdown';
     import { close_tab, open_tab, pin_tab, tab_labels, type OpenTabOptions, type TabState } from '@/lib/tabs';
     import type { GitHubPullDetail, GitHubPullFile, Repository, User } from '@/lib/types';
@@ -15,12 +16,16 @@
         pull,
         files,
         auto_viewed_paths,
+        viewed_paths = [],
+        pull_node_id = null,
         user,
     }: {
         repository: Repository;
         pull: GitHubPullDetail;
         files: GitHubPullFile[];
         auto_viewed_paths: string[];
+        viewed_paths?: string[];
+        pull_node_id?: string | null;
         user?: User | null;
     } = $props();
 
@@ -53,6 +58,9 @@
     let diff_scroll_el = $state<HTMLDivElement | null>(null);
 
     let flag_storage_key = $derived(`capisce:pr-flags:${repository.owner}/${repository.name}#${pull.number}`);
+    let viewed_storage_key = $derived(
+        `capisce:pr-viewed:${repository.owner}/${repository.name}#${pull.number}:${pull.head_sha}`,
+    );
     let view_storage_key = $derived(`capisce:pr-view:${repository.owner}/${repository.name}#${pull.number}`);
     let all_paths = $derived(files.map((file) => file.filename));
 
@@ -92,7 +100,20 @@
     $effect(() => {
         if (initialized_for !== pull.number) {
             const initial: Record<string, boolean> = {};
+            if (!user && typeof localStorage !== 'undefined') {
+                try {
+                    const raw = localStorage.getItem(viewed_storage_key);
+                    if (raw) {
+                        Object.assign(initial, JSON.parse(raw) as Record<string, boolean>);
+                    }
+                } catch {
+                    // ignore storage errors
+                }
+            }
             for (const path of auto_viewed_paths) {
+                initial[path] = true;
+            }
+            for (const path of viewed_paths) {
                 initial[path] = true;
             }
             viewed = initial;
@@ -227,8 +248,34 @@
         if (target) tab_state = open_tab(tab_state, target);
     }
 
+    function persist_viewed_remote(paths: string[], mark_viewed: boolean) {
+        if (typeof localStorage !== 'undefined') {
+            try {
+                localStorage.setItem(viewed_storage_key, JSON.stringify(viewed));
+            } catch {
+                // ignore storage errors
+            }
+        }
+        if (!user || paths.length === 0) return;
+        void fetch(
+            `/api/github/${encodeURIComponent(repository.owner)}/${encodeURIComponent(repository.name)}/pull/${pull.number}/viewed`,
+            {
+                method: 'POST',
+                headers: xsrf_headers({ 'content-type': 'application/json' }),
+                body: JSON.stringify({
+                    paths,
+                    viewed: mark_viewed,
+                    head_sha: pull.head_sha,
+                    pull_node_id,
+                }),
+            },
+        );
+    }
+
     function toggle_viewed(filename: string) {
-        viewed = { ...viewed, [filename]: !viewed[filename] };
+        const mark_viewed = !viewed[filename];
+        viewed = { ...viewed, [filename]: mark_viewed };
+        persist_viewed_remote([filename], mark_viewed);
     }
 
     function toggle_folder_viewed(paths: string[], mark_viewed: boolean) {
@@ -237,6 +284,7 @@
             next[path] = mark_viewed;
         }
         viewed = next;
+        persist_viewed_remote(paths, mark_viewed);
     }
 </script>
 

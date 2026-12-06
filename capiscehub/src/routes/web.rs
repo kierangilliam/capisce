@@ -22,6 +22,7 @@ pub fn routes(route: &mut Router) {
         route.delete("/repositories/{repository}", repositories::destroy);
         route.get("/github/{owner}/{name}/blob", repository_blobs::show_by_slug);
         route.get("/github/{owner}/{name}/raw", repository_blobs::raw_by_slug);
+        route.post("/github/{owner}/{name}/pull/{number}/viewed", repositories::pull_mark_viewed);
         route.get("/repositories/{repository}/blob", repository_blobs::show);
         route.post("/repositories/{repository}/reads", branch_reads::store);
         route.get("/repositories/{repository}/comments", comments::index);

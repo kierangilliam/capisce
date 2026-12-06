@@ -419,6 +419,109 @@ pub async fn list_pull_files(
         .map_err(|error| GitHubApiError::Request(error.to_string()))
 }
 
+async fn send_graphql(
+    token: &str,
+    query: &str,
+    variables: serde_json::Value,
+) -> Result<serde_json::Value, GitHubApiError> {
+    let url = format!("{GITHUB_API}/graphql");
+    let response = client::post(&url)
+        .token(token)
+        .header("user-agent", "capiscehub")
+        .header("accept", "application/vnd.github+json")
+        .json(&serde_json::json!({ "query": query, "variables": variables }))
+        .await
+        .map_err(|error| GitHubApiError::Request(error.to_string()))?;
+
+    let status = response.status().as_u16();
+    if !response.successful() {
+        return Err(GitHubApiError::Status(status));
+    }
+
+    response
+        .json()
+        .map_err(|error| GitHubApiError::Request(error.to_string()))
+}
+
+pub async fn get_pull_viewed_files(
+    token: &str,
+    owner: &str,
+    name: &str,
+    number: u64,
+) -> Result<(Option<String>, Vec<String>), GitHubApiError> {
+    const QUERY: &str = r#"
+        query($owner: String!, $name: String!, $number: Int!) {
+            repository(owner: $owner, name: $name) {
+                pullRequest(number: $number) {
+                    id
+                    files(first: 100) {
+                        nodes {
+                            path
+                            viewerViewedState
+                        }
+                    }
+                }
+            }
+        }
+    "#;
+
+    let body = send_graphql(
+        token,
+        QUERY,
+        serde_json::json!({ "owner": owner, "name": name, "number": number }),
+    )
+    .await?;
+
+    let pr = &body["data"]["repository"]["pullRequest"];
+    let node_id = pr["id"].as_str().map(str::to_string);
+    let viewed = pr["files"]["nodes"]
+        .as_array()
+        .map(|nodes| {
+            nodes
+                .iter()
+                .filter(|node| node["viewerViewedState"].as_str() == Some("VIEWED"))
+                .filter_map(|node| node["path"].as_str().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default();
+
+    Ok((node_id, viewed))
+}
+
+pub async fn set_pull_file_viewed(
+    token: &str,
+    pull_node_id: &str,
+    path: &str,
+    viewed: bool,
+) -> Result<(), GitHubApiError> {
+    let mutation = if viewed {
+        r#"
+            mutation($pullRequestId: ID!, $path: String!) {
+                markFileAsViewed(input: { pullRequestId: $pullRequestId, path: $path }) {
+                    pullRequest { id }
+                }
+            }
+        "#
+    } else {
+        r#"
+            mutation($pullRequestId: ID!, $path: String!) {
+                unmarkFileAsViewed(input: { pullRequestId: $pullRequestId, path: $path }) {
+                    pullRequest { id }
+                }
+            }
+        "#
+    };
+
+    send_graphql(
+        token,
+        mutation,
+        serde_json::json!({ "pullRequestId": pull_node_id, "path": path }),
+    )
+    .await?;
+
+    Ok(())
+}
+
 pub async fn list_user_repositories(
     token: &str,
 ) -> Result<Vec<GitHubUserRepository>, GitHubApiError> {

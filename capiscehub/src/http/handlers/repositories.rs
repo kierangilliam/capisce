@@ -2,11 +2,11 @@ use std::collections::HashMap;
 
 use laravel::auth::Auth;
 use laravel::inertia::{self, Page, props};
-use laravel::model::create;
+use laravel::model::{create, update};
 use laravel::prelude::*;
 use serde::Serialize;
 
-use crate::models::{BranchRead, Repository, User};
+use crate::models::{BranchRead, PrFileReview, Repository, User};
 use crate::services::capisce_config::CompiledCapisceConfig;
 use crate::services::comprehension::{ReadMark, summarize_comprehension};
 use crate::services::github_cache::{self, CacheScope};
@@ -25,6 +25,16 @@ pub struct NewRepository {
 #[laravel::query]
 pub struct PullsQuery {
     pub state: Option<String>,
+}
+
+#[laravel::input]
+#[validate(authenticated)]
+pub struct MarkPullFilesViewed {
+    pub paths: Vec<String>,
+    pub viewed: bool,
+    #[validate(required)]
+    pub head_sha: String,
+    pub pull_node_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -341,6 +351,36 @@ pub async fn pull_show(
         }
     }
 
+    let mut viewed_paths: Vec<String> = Vec::new();
+    let mut pull_node_id: Option<String> = None;
+
+    if let Some(signed_in) = user.as_ref() {
+        if let Some(gh_token) = &signed_in.github_token
+            && let Ok((node_id, gh_viewed)) =
+                github_client::get_pull_viewed_files(&gh_token.access, &owner, &name, number).await
+        {
+            pull_node_id = node_id;
+            viewed_paths.extend(gh_viewed);
+        }
+
+        if let Some(repo_id) = repository.id {
+            let db_reviews = PrFileReview::query()
+                .filter(
+                    PrFileReview::repository_id.eq(repo_id)
+                        & PrFileReview::user_id.eq(signed_in.id)
+                        & PrFileReview::pull_number.eq(number as i64)
+                        & PrFileReview::viewed_sha.eq(&pull.head_sha),
+                )
+                .get()
+                .await?;
+            for review in db_reviews {
+                if !viewed_paths.contains(&review.path) {
+                    viewed_paths.push(review.path);
+                }
+            }
+        }
+    }
+
     Ok(inertia::render(
         "Repositories/PullShow",
         props! {
@@ -348,6 +388,78 @@ pub async fn pull_show(
             pull,
             files,
             auto_viewed_paths,
+            viewed_paths,
+            pull_node_id,
         },
     ))
+}
+
+pub async fn pull_mark_viewed(
+    Params((owner, name, number)): Params<(String, String, u64)>,
+    Authenticated(user): Authenticated<User>,
+    Valid(input): Valid<MarkPullFilesViewed>,
+) -> laravel::Result<Json<serde_json::Value>> {
+    let repo_id = match Repository::query()
+        .filter(Repository::owner.eq(&owner) & Repository::name.eq(&name))
+        .first()
+        .await?
+    {
+        Some(repo) => Some(repo.id),
+        None => None,
+    };
+
+    if let Some(repository_id) = repo_id {
+        for path in &input.paths {
+            let existing = PrFileReview::query()
+                .filter(
+                    PrFileReview::repository_id.eq(repository_id)
+                        & PrFileReview::user_id.eq(user.id)
+                        & PrFileReview::pull_number.eq(number as i64)
+                        & PrFileReview::path.eq(path),
+                )
+                .first()
+                .await?;
+
+            if input.viewed {
+                if let Some(mut review) = existing {
+                    update!(review { viewed_sha: input.head_sha.clone() }).await?;
+                } else {
+                    create!(PrFileReview {
+                        repository_id,
+                        user_id: user.id,
+                        pull_number: number as i64,
+                        path: path.clone(),
+                        viewed_sha: input.head_sha.clone(),
+                    })
+                    .await?;
+                }
+            } else if let Some(review) = existing {
+                review.delete().await?;
+            }
+        }
+    }
+
+    let mut synced_to_github = false;
+    if let Some(gh_token) = &user.github_token {
+        let node_id = match input.pull_node_id {
+            Some(id) if !id.is_empty() => Some(id),
+            _ => github_client::get_pull_viewed_files(&gh_token.access, &owner, &name, number)
+                .await
+                .ok()
+                .and_then(|(id, _)| id),
+        };
+        if let Some(pr_id) = node_id {
+            synced_to_github = true;
+            for path in &input.paths {
+                if github_client::set_pull_file_viewed(&gh_token.access, &pr_id, path, input.viewed)
+                    .await
+                    .is_err()
+                {
+                    synced_to_github = false;
+                }
+            }
+        }
+    }
+
+    Ok(Json(serde_json::json!({ "ok": true, "synced_to_github": synced_to_github })))
 }

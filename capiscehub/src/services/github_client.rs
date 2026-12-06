@@ -27,6 +27,17 @@ pub struct GitHubRepository {
     pub html_url: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct GitHubUserRepository {
+    pub owner: String,
+    pub name: String,
+    pub full_name: String,
+    pub default_branch: String,
+    pub description: Option<String>,
+    pub private: bool,
+    pub updated_at: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GitHubPullRequest {
     pub number: u64,
@@ -112,6 +123,18 @@ struct PullRequestApiItem {
 #[derive(Deserialize)]
 struct PullUser {
     login: String,
+}
+
+#[derive(Deserialize)]
+struct UserRepoApiItem {
+    name: String,
+    full_name: String,
+    default_branch: String,
+    description: Option<String>,
+    #[serde(default)]
+    private: bool,
+    updated_at: String,
+    owner: PullUser,
 }
 
 #[derive(Deserialize)]
@@ -394,6 +417,37 @@ pub async fn list_pull_files(
     response
         .json()
         .map_err(|error| GitHubApiError::Request(error.to_string()))
+}
+
+pub async fn list_user_repositories(
+    token: &str,
+) -> Result<Vec<GitHubUserRepository>, GitHubApiError> {
+    let url = format!(
+        "{GITHUB_API}/user/repos?sort=updated&per_page=100&affiliation=owner,collaborator,organization_member"
+    );
+    let response = send_get(&url, Some(token), "application/vnd.github+json").await?;
+
+    let status = response.status().as_u16();
+    if !response.successful() {
+        return Err(GitHubApiError::Status(status));
+    }
+
+    let items: Vec<UserRepoApiItem> = response
+        .json()
+        .map_err(|error| GitHubApiError::Request(error.to_string()))?;
+
+    Ok(items
+        .into_iter()
+        .map(|item| GitHubUserRepository {
+            owner: item.owner.login,
+            name: item.name,
+            full_name: item.full_name,
+            default_branch: item.default_branch,
+            description: item.description,
+            private: item.private,
+            updated_at: item.updated_at,
+        })
+        .collect())
 }
 
 pub fn sha256_hex(text: &str) -> String {

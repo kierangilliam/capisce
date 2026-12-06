@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use crate::services::capisce_config::{CompiledCapisceConfig, TransformRule};
 use crate::services::github_client::{
     self, GitHubApiError, GitHubPullDetail, GitHubPullFile, GitHubPullRequest, GitHubRepository,
-    TreeEntry,
+    GitHubUserRepository, TreeEntry,
 };
 use crate::services::transform_sandbox::run_js_transform;
 
@@ -124,6 +124,24 @@ pub fn key_for_pull_files(
         scope.key_segment(),
         repo_hash(owner, name)
     )
+}
+
+pub fn key_for_user_repositories(user_id: u64) -> String {
+    format!("v1:gh:u{user_id}:user_repos")
+}
+
+pub async fn list_user_repositories(
+    user_id: u64,
+    token: &str,
+) -> Result<Vec<GitHubUserRepository>, GitHubApiError> {
+    let key = key_for_user_repositories(user_id);
+    if let Ok(Some(repos)) = cache::get::<Vec<GitHubUserRepository>>(&key).await {
+        return Ok(repos);
+    }
+
+    let repos = github_client::list_user_repositories(token).await?;
+    let _ = cache::put(&key, &repos, METADATA_TTL).await;
+    Ok(repos)
 }
 
 pub async fn get_repository(

@@ -19,6 +19,7 @@ pub fn routes(route: &mut Router) {
 
     route.prefix("/api").group(|route| {
         route.post("/repositories", repositories::store);
+        route.delete("/repositories/{repository}", repositories::destroy);
         route.get("/github/{owner}/{name}/blob", repository_blobs::show_by_slug);
         route.get("/github/{owner}/{name}/raw", repository_blobs::raw_by_slug);
         route.get("/repositories/{repository}/blob", repository_blobs::show);

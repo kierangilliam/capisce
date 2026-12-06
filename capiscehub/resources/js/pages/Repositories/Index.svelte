@@ -1,78 +1,216 @@
 <script lang="ts">
     import { inertia, router } from '@inertiajs/svelte';
     import { xsrf_headers } from '@/lib/http';
-    import type { Repository, User } from '@/lib/types';
+    import type { GitHubUserRepository, Repository, User } from '@/lib/types';
 
-    let { repositories, user }: { repositories: Repository[]; user?: User | null } = $props();
-    let slug = $state('');
-    let branch = $state('main');
-    let saving = $state(false);
+    let {
+        repositories,
+        github_repositories = [],
+        github_error = null,
+        user,
+    }: {
+        repositories: Repository[];
+        github_repositories?: GitHubUserRepository[];
+        github_error?: string | null;
+        user?: User | null;
+    } = $props();
+
+    let search = $state('');
+    let opening = $state<string | null>(null);
+    let removing = $state<number | null>(null);
     let error = $state('');
 
-    async function add_repository(event: SubmitEvent) {
-        event.preventDefault();
-        const parts = slug.trim().split('/').filter(Boolean);
-        if (parts.length !== 2) {
-            error = 'Enter a repository as owner/name.';
-            return;
-        }
-        saving = true;
+    let tracked_slugs = $derived(
+        new Set(repositories.map((repo) => `${repo.owner}/${repo.name}`.toLowerCase())),
+    );
+
+    let filtered_github = $derived(
+        github_repositories.filter((repo) => {
+            const needle = search.trim().toLowerCase();
+            if (!needle) return true;
+            return (
+                repo.full_name.toLowerCase().includes(needle) ||
+                (repo.description ?? '').toLowerCase().includes(needle)
+            );
+        }),
+    );
+
+    let manual_slug = $derived.by(() => {
+        const cleaned = search
+            .trim()
+            .replace(/^https?:\/\/(www\.)?github\.com\//i, '')
+            .replace(/\.git$/i, '')
+            .replace(/^\/+|\/+$/g, '');
+        const parts = cleaned.split('/').filter(Boolean);
+        return parts.length === 2 ? { owner: parts[0], name: parts[1] } : null;
+    });
+
+    async function track_and_open(owner: string, name: string, default_branch = 'main') {
+        const key = `${owner}/${name}`;
+        opening = key;
         error = '';
         try {
             const response = await fetch('/api/repositories', {
                 method: 'POST',
                 headers: xsrf_headers({ 'content-type': 'application/json' }),
-                body: JSON.stringify({ owner: parts[0], name: parts[1], default_branch: branch.trim() || 'main' }),
+                body: JSON.stringify({ owner, name, default_branch }),
             });
-            if (!response.ok) throw new Error('Could not add repository.');
-            slug = '';
-            router.reload();
+            if (!response.ok) throw new Error(`Could not add ${key}.`);
+            router.visit(`/${encodeURIComponent(owner)}/${encodeURIComponent(name)}`);
+        } catch (caught) {
+            error = caught instanceof Error ? caught.message : String(caught);
+            opening = null;
+        }
+    }
+
+    async function remove_repository(id: number | null) {
+        if (id === null) return;
+        removing = id;
+        error = '';
+        try {
+            const response = await fetch(`/api/repositories/${id}`, {
+                method: 'DELETE',
+                headers: xsrf_headers(),
+            });
+            if (!response.ok) throw new Error('Could not remove repository.');
+            router.reload({ only: ['repositories'] });
         } catch (caught) {
             error = caught instanceof Error ? caught.message : String(caught);
         } finally {
-            saving = false;
+            removing = null;
         }
     }
 </script>
 
 <svelte:head>
-    <title>Repositories · Capisce</title>
+    <title>Repositories · Capisce Hub</title>
 </svelte:head>
 
 <header class="topbar">
-    <a use:inertia href="/" class="brand">Capisce</a>
+    <a use:inertia href="/" class="brand">Capisce Hub</a>
     <span class="spacer"></span>
     {#if user}
         <span class="user">{user.github_login ?? user.name}</span>
+        <button type="button" class="signout-btn" onclick={() => router.post('/logout')}>Sign out</button>
     {:else}
-        <a href="/auth/github/redirect">Sign in with GitHub</a>
+        <a href="/auth/github/redirect" class="signin-link">Sign in with GitHub</a>
     {/if}
 </header>
 
 <main class="page">
-    <h1>Repositories</h1>
-    <form class="add-form" onsubmit={add_repository}>
-        <input type="text" placeholder="owner/repo" bind:value={slug} />
-        <input type="text" placeholder="main" bind:value={branch} class="branch-input" />
-        <button type="submit" disabled={saving || !slug.trim()}>
-            {saving ? 'Adding…' : 'Add repository'}
-        </button>
-    </form>
-    {#if error}
-        <p class="error">{error}</p>
-    {/if}
-    <div class="list">
-        {#if repositories.length === 0}
-            <p class="empty">No repositories yet. Add one above to explore its main branch.</p>
-        {:else}
-            {#each repositories as repo (repo.id)}
-                <a use:inertia href="/{repo.owner}/{repo.name}" class="row">
-                    <strong>{repo.owner}/{repo.name}</strong>
-                    <span class="branch">{repo.default_branch}</span>
-                </a>
-            {/each}
+    {#if !user}
+        <section class="signin-card">
+            <h1>Sign in to Capisce Hub</h1>
+            <p class="subtitle">
+                Connect your GitHub account to browse your repositories, track comprehension across <code>main</code>,
+                and review pull requests.
+            </p>
+            <a href="/auth/github/redirect" class="primary-btn">Sign in with GitHub</a>
+        </section>
+    {:else}
+        {#if error}
+            <p class="error">{error}</p>
         {/if}
-    </div>
+
+        {#if repositories.length > 0}
+            <section class="section">
+                <h2>Tracked repositories</h2>
+                <div class="list">
+                    {#each repositories as repo (repo.id)}
+                        <div class="row">
+                            <a use:inertia href="/{repo.owner}/{repo.name}" class="row-main">
+                                <strong>{repo.owner}/{repo.name}</strong>
+                                <span class="branch">{repo.default_branch}</span>
+                            </a>
+                            <button
+                                type="button"
+                                class="remove-btn"
+                                disabled={removing === repo.id}
+                                title="Remove from tracked list"
+                                onclick={() => void remove_repository(repo.id)}
+                            >
+                                {removing === repo.id ? 'Removing…' : 'Remove'}
+                            </button>
+                        </div>
+                    {/each}
+                </div>
+            </section>
+        {/if}
+
+        <section class="section">
+            <div class="section-header">
+                <h2>Your GitHub repositories</h2>
+                <input
+                    type="search"
+                    class="search-input"
+                    placeholder="Search repositories or paste owner/repo…"
+                    bind:value={search}
+                />
+            </div>
+
+            {#if github_error}
+                <p class="error">Could not load repositories from GitHub: {github_error}</p>
+            {/if}
+
+            {#if manual_slug && !filtered_github.some((r) => r.full_name.toLowerCase() === `${manual_slug.owner}/${manual_slug.name}`.toLowerCase())}
+                <div class="manual-banner">
+                    <span>Open <code>{manual_slug.owner}/{manual_slug.name}</code> directly</span>
+                    <button
+                        type="button"
+                        class="open-btn"
+                        disabled={opening === `${manual_slug.owner}/${manual_slug.name}`}
+                        onclick={() => void track_and_open(manual_slug.owner, manual_slug.name)}
+                    >
+                        {opening === `${manual_slug.owner}/${manual_slug.name}` ? 'Opening…' : 'Open'}
+                    </button>
+                </div>
+            {/if}
+
+            <div class="list">
+                {#if filtered_github.length === 0}
+                    <p class="empty">
+                        {github_repositories.length === 0
+                            ? 'No GitHub repositories found for this account.'
+                            : 'No repositories match that search.'}
+                    </p>
+                {:else}
+                    {#each filtered_github as repo (repo.full_name)}
+                        {@const is_tracked = tracked_slugs.has(repo.full_name.toLowerCase())}
+                        <div class="row">
+                            <button
+                                type="button"
+                                class="row-pick"
+                                disabled={opening === repo.full_name}
+                                onclick={() => void track_and_open(repo.owner, repo.name, repo.default_branch)}
+                            >
+                                <div class="repo-top">
+                                    <strong>{repo.full_name}</strong>
+                                    {#if repo.private}
+                                        <span class="pill private">Private</span>
+                                    {/if}
+                                    {#if is_tracked}
+                                        <span class="pill tracked">Tracked</span>
+                                    {/if}
+                                    <span class="branch">{repo.default_branch}</span>
+                                </div>
+                                {#if repo.description}
+                                    <p class="desc">{repo.description}</p>
+                                {/if}
+                            </button>
+                            <button
+                                type="button"
+                                class="open-btn"
+                                disabled={opening === repo.full_name}
+                                onclick={() => void track_and_open(repo.owner, repo.name, repo.default_branch)}
+                            >
+                                {opening === repo.full_name ? 'Opening…' : 'Open'}
+                            </button>
+                        </div>
+                    {/each}
+                {/if}
+            </div>
+        </section>
+    {/if}
 </main>
 
 <style>
@@ -83,66 +221,175 @@
         height: var(--topbar-height);
         padding: 0 16px;
         border-bottom: 1px solid var(--border);
+        background: var(--surface);
     }
-    .brand {
-        font-weight: 700;
-        color: var(--text);
-    }
+    .brand { font-weight: 700; color: var(--text); }
     .spacer { flex: 1; }
     .user { color: var(--muted); font-size: 13px; }
-    .page {
-        max-width: 820px;
-        margin: 0 auto;
-        padding: 24px 16px;
-    }
-    h1 { margin: 0 0 16px; font-size: 20px; }
-    .add-form {
-        display: flex;
-        gap: 8px;
-        margin-bottom: 16px;
-    }
-    .add-form input {
-        flex: 1;
-        height: 34px;
+    .signout-btn {
+        height: 28px;
         padding: 0 10px;
         border: 1px solid var(--border);
         border-radius: var(--radius);
+        background: var(--surface-muted);
+        color: var(--text);
+        font-size: 12px;
     }
-    .add-form .branch-input {
-        flex: 0 0 120px;
+    .signin-link { font-size: 13px; font-weight: 600; }
+    .page {
+        max-width: 860px;
+        margin: 0 auto;
+        padding: 28px 16px 56px;
     }
-    .add-form button {
-        height: 34px;
-        padding: 0 14px;
-        border: none;
+    .signin-card {
+        max-width: 460px;
+        margin: 64px auto 0;
+        padding: 32px;
+        border: 1px solid var(--border);
+        border-radius: 10px;
+        background: var(--surface);
+        text-align: center;
+    }
+    .signin-card h1 { margin: 0 0 10px; font-size: 22px; }
+    .subtitle { margin: 0 0 22px; color: var(--muted); font-size: 14px; }
+    .primary-btn {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        height: 38px;
+        padding: 0 18px;
         border-radius: var(--radius);
         background: var(--open);
         color: #fff;
         font-weight: 600;
+        font-size: 14px;
     }
-    .error { color: var(--danger); font-size: 13px; }
+    .primary-btn:hover { text-decoration: none; filter: brightness(0.95); }
+    .section { margin-bottom: 28px; }
+    .section-header {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+        margin-bottom: 12px;
+    }
+    h2 { margin: 0 0 12px; font-size: 16px; }
+    .section-header h2 { margin: 0; }
+    .search-input {
+        width: 320px;
+        max-width: 100%;
+        height: 34px;
+        padding: 0 10px;
+        border: 1px solid var(--border);
+        border-radius: var(--radius);
+        background: var(--surface);
+        font-size: 13px;
+    }
+    .manual-banner {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+        padding: 10px 14px;
+        margin-bottom: 12px;
+        border: 1px solid #54aeff;
+        border-radius: var(--radius);
+        background: #ddf4ff;
+        font-size: 13px;
+    }
+    .error { color: var(--danger); font-size: 13px; margin: 0 0 12px; }
     .list {
         border: 1px solid var(--border);
         border-radius: var(--radius);
         overflow: hidden;
+        background: var(--surface);
     }
-    .empty { padding: 16px; margin: 0; color: var(--muted); }
+    .empty { padding: 18px 16px; margin: 0; color: var(--muted); font-size: 13px; }
     .row {
         display: flex;
         align-items: center;
-        justify-content: space-between;
-        padding: 12px 16px;
-        color: var(--text);
+        gap: 12px;
+        padding: 10px 14px;
         border-bottom: 1px solid var(--border-muted);
     }
     .row:last-child { border-bottom: none; }
-    .row:hover { background: var(--surface-muted); text-decoration: none; }
+    .row:hover { background: var(--surface-muted); }
+    .row-main {
+        flex: 1;
+        min-width: 0;
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        color: var(--text);
+    }
+    .row-main:hover { text-decoration: none; }
+    .row-pick {
+        flex: 1;
+        min-width: 0;
+        border: none;
+        background: none;
+        padding: 0;
+        text-align: left;
+        color: var(--text);
+    }
+    .repo-top {
+        display: flex;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: 8px;
+    }
+    .desc {
+        margin: 4px 0 0;
+        font-size: 12.5px;
+        color: var(--muted);
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+    }
+    .pill {
+        padding: 1px 7px;
+        border-radius: 2em;
+        font-size: 11px;
+        font-weight: 600;
+    }
+    .pill.private {
+        border: 1px solid var(--border);
+        color: var(--muted);
+        background: var(--surface-muted);
+    }
+    .pill.tracked {
+        background: #dafbe1;
+        color: #1a7f37;
+    }
     .branch {
         padding: 1px 8px;
         border-radius: 2em;
         background: #ddf4ff;
         color: var(--accent);
         font-family: var(--mono);
-        font-size: 12px;
+        font-size: 11.5px;
     }
+    .open-btn {
+        flex: none;
+        height: 28px;
+        padding: 0 12px;
+        border: 1px solid var(--border);
+        border-radius: var(--radius);
+        background: var(--surface);
+        color: var(--text);
+        font-size: 12px;
+        font-weight: 600;
+    }
+    .open-btn:hover { background: var(--hover); }
+    .remove-btn {
+        flex: none;
+        height: 26px;
+        padding: 0 8px;
+        border: 1px solid var(--border);
+        border-radius: var(--radius);
+        background: var(--surface);
+        color: var(--muted);
+        font-size: 11.5px;
+    }
+    .remove-btn:hover { color: var(--danger); border-color: var(--danger); }
 </style>

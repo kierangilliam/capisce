@@ -4,11 +4,13 @@
     let {
         files,
         active,
+        can_track = true,
         on_select,
         on_toggle_read,
     }: {
         files: FileComprehension[];
         active: string | undefined;
+        can_track?: boolean;
         on_select: (path: string) => void;
         on_toggle_read: (file: FileComprehension) => void;
     } = $props();
@@ -20,21 +22,25 @@
             <div class="row-wrap" class:active={active === file.path} class:viewed={file.read}>
                 <button type="button" class="row-btn" title={file.path} onclick={() => on_select(file.path)}>
                     <span class="name">{file.path}</span>
-                    {#if file.changed_since_read}
-                        <span class="dot changed" title="Changed since last read"></span>
-                    {:else if !file.read}
-                        <span class="dot unread" title="Not read yet"></span>
+                    {#if can_track}
+                        {#if file.changed_since_read}
+                            <span class="dot changed" title="Changed since last read"></span>
+                        {:else if !file.read}
+                            <span class="dot unread" title="Not read yet"></span>
+                        {/if}
                     {/if}
                 </button>
-                <input
-                    type="checkbox"
-                    class="row-check"
-                    class:marked={file.read}
-                    checked={file.read}
-                    disabled={file.auto_viewed}
-                    title={file.auto_viewed ? 'Marked viewed by .capisce/config.toml' : 'Mark file as read'}
-                    onchange={() => on_toggle_read(file)}
-                />
+                {#if can_track}
+                    <input
+                        type="checkbox"
+                        class="row-check"
+                        class:marked={file.read}
+                        checked={file.read}
+                        disabled={file.auto_viewed}
+                        title={file.auto_viewed ? 'Marked viewed by .capisce/config.toml' : 'Mark file as read'}
+                        onchange={() => on_toggle_read(file)}
+                    />
+                {/if}
             </div>
         </li>
     {/each}

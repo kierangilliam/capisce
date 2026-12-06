@@ -75,12 +75,26 @@
             {#each filtered as pull (pull.number)}
                 <li class="pr-row">
                     <div class="pr-main">
-                        <a href={pull.html_url} target="_blank" rel="noreferrer" class="pr-title">
+                        <a
+                            use:inertia
+                            href="/{repository.owner}/{repository.name}/pull/{pull.number}"
+                            class="pr-title"
+                        >
                             {pull.title}
                         </a>
                         {#if pull.draft}
                             <span class="draft-badge">Draft</span>
                         {/if}
+                        <span class="pr-spacer"></span>
+                        <a
+                            href={pull.html_url}
+                            target="_blank"
+                            rel="noreferrer"
+                            class="gh-link"
+                            title="Open on GitHub"
+                        >
+                            GitHub ↗
+                        </a>
                     </div>
                     <div class="pr-meta">
                         <span>#{pull.number}</span>
@@ -184,6 +198,12 @@
         font-weight: 600;
         font-size: 14px;
         color: var(--text);
+    }
+    .pr-spacer { flex: 1; }
+    .gh-link {
+        font-size: 12px;
+        color: var(--muted);
+        white-space: nowrap;
     }
     .draft-badge {
         padding: 1px 7px;

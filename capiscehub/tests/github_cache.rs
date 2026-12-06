@@ -1,9 +1,10 @@
 use std::time::Duration;
 
 use app::services::github_cache::{
-    self, CacheScope, CachedBlob, is_commit_sha, key_for_file, key_for_rendered_blob, key_for_repo,
+    self, CacheScope, CachedBlob, is_commit_sha, key_for_file, key_for_pull, key_for_pull_files,
+    key_for_rendered_blob, key_for_repo,
 };
-use app::services::github_client::GitHubRepository;
+use app::services::github_client::{GitHubPullDetail, GitHubPullFile, GitHubRepository};
 use laravel::cache;
 use laravel::testing::prelude::*;
 
@@ -90,4 +91,48 @@ async fn public_blob_endpoint_serves_cached_transformed_blob_without_session_err
     .unwrap()
     .unwrap();
     assert_eq!(cached_direct, expected);
+
+    let pull = GitHubPullDetail {
+        number: 42,
+        title: "Add scheduler test".to_string(),
+        body: Some("Details here".to_string()),
+        state: "open".to_string(),
+        draft: false,
+        html_url: "https://github.com/acme/demo/pull/42".to_string(),
+        user_login: "alice".to_string(),
+        head_ref: "feat/scheduler".to_string(),
+        head_sha: sha.to_string(),
+        base_ref: "main".to_string(),
+        base_sha: sha.to_string(),
+        additions: 3,
+        deletions: 1,
+        changed_files: 1,
+        updated_at: "2026-12-06T17:00:00Z".to_string(),
+    };
+    cache::put(
+        &key_for_pull(CacheScope::Public, "acme", "demo", 42),
+        &pull,
+        Duration::from_secs(60),
+    )
+    .await
+    .unwrap();
+
+    let files = vec![GitHubPullFile {
+        filename: "src/lib.rs".to_string(),
+        status: "modified".to_string(),
+        additions: 3,
+        deletions: 1,
+        changes: 4,
+        patch: Some("@@ -1,1 +1,2 @@\n-old\n+new".to_string()),
+        previous_filename: None,
+    }];
+    cache::put(
+        &key_for_pull_files(CacheScope::Public, "acme", "demo", 42, sha),
+        &files,
+        Duration::from_secs(60),
+    )
+    .await
+    .unwrap();
+
+    app.get("/acme/demo/pull/42").await.assert_ok();
 }

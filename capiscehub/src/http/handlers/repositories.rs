@@ -208,3 +208,59 @@ pub async fn pulls(
         },
     ))
 }
+
+pub async fn pull_show(
+    Params((owner, name, number)): Params<(String, String, u64)>,
+    auth: Auth<User>,
+) -> laravel::Result<Page> {
+    let user = auth.user().await?;
+    let user_id = user.as_ref().map(|u| u.id);
+    let token = resolve_token(user.as_ref());
+    let (repository, scope) = resolve_repository(&owner, &name, token.as_deref(), user_id).await?;
+
+    let pull = match github_cache::get_pull(scope, token.as_deref(), &owner, &name, number).await {
+        Ok(Some(detail)) => detail,
+        Ok(None) | Err(github_client::GitHubApiError::Status(404)) => return Err(laravel::abort(404)),
+        Err(_) => return Err(laravel::abort(502)),
+    };
+
+    let files = github_cache::list_pull_files(
+        scope,
+        token.as_deref(),
+        &owner,
+        &name,
+        number,
+        &pull.head_sha,
+    )
+    .await
+    .unwrap_or_default();
+
+    let mut auto_viewed_paths: Vec<String> = Vec::new();
+    if let Ok(Some(toml_text)) = github_cache::read_file(
+        scope,
+        token.as_deref(),
+        &owner,
+        &name,
+        &pull.head_sha,
+        ".capisce/config.toml",
+    )
+    .await
+        && let Ok(config) = CompiledCapisceConfig::parse(&toml_text)
+    {
+        for file in &files {
+            if config.is_viewed_by_default(&file.filename) {
+                auto_viewed_paths.push(file.filename.clone());
+            }
+        }
+    }
+
+    Ok(inertia::render(
+        "Repositories/PullShow",
+        props! {
+            repository,
+            pull,
+            files,
+            auto_viewed_paths,
+        },
+    ))
+}

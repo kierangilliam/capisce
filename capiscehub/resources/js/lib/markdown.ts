@@ -7,7 +7,7 @@ marked.setOptions({
 });
 
 export function is_markdown_path(path: string): boolean {
-    return /\.(md|markdown|mdx)$/i.test(path);
+    return /\.(md|mkdn|mdown|markdown|mdx)$/i.test(path);
 }
 
 export function render_markdown(source: string): string {

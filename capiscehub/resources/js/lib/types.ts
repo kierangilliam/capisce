@@ -27,6 +27,34 @@ export type GitHubPullRequest = {
     updated_at: string;
 };
 
+export type GitHubPullDetail = {
+    number: number;
+    title: string;
+    body: string | null;
+    state: string;
+    draft: boolean;
+    html_url: string;
+    user_login: string;
+    head_ref: string;
+    head_sha: string;
+    base_ref: string;
+    base_sha: string;
+    additions: number;
+    deletions: number;
+    changed_files: number;
+    updated_at: string;
+};
+
+export type GitHubPullFile = {
+    filename: string;
+    status: string;
+    additions: number;
+    deletions: number;
+    changes: number;
+    patch: string | null;
+    previous_filename: string | null;
+};
+
 export type FileComprehension = {
     path: string;
     auto_viewed: boolean;

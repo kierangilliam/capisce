@@ -1,4 +1,5 @@
 pub mod capisce_config;
 pub mod comprehension;
+pub mod github_cache;
 pub mod github_client;
 pub mod transform_sandbox;

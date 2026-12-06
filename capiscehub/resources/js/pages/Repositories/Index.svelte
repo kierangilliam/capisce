@@ -1,5 +1,6 @@
 <script lang="ts">
     import { inertia, router } from '@inertiajs/svelte';
+    import { xsrf_headers } from '@/lib/http';
     import type { Repository, User } from '@/lib/types';
 
     let { repositories, user }: { repositories: Repository[]; user?: User | null } = $props();
@@ -20,7 +21,7 @@
         try {
             const response = await fetch('/api/repositories', {
                 method: 'POST',
-                headers: { 'content-type': 'application/json' },
+                headers: xsrf_headers({ 'content-type': 'application/json' }),
                 body: JSON.stringify({ owner: parts[0], name: parts[1], default_branch: branch.trim() || 'main' }),
             });
             if (!response.ok) throw new Error('Could not add repository.');

@@ -2,6 +2,7 @@
     import { inertia, router } from '@inertiajs/svelte';
     import CodeViewer from '@/components/CodeViewer.svelte';
     import FileTree from '@/components/FileTree.svelte';
+    import { xsrf_headers } from '@/lib/http';
     import { close_tab, open_tab, tab_labels, type TabState } from '@/lib/tabs';
     import type { BlobResponse, Comment, ComprehensionSummary, FileComprehension, Repository, User } from '@/lib/types';
 
@@ -36,8 +37,10 @@
     let active_comments = $derived(comments.filter((comment) => comment.path === tab_state.active));
 
     function pick_default_file(files: FileComprehension[]): FileComprehension | undefined {
-        const readme = files.find((file) => /^readme(\.(md|markdown|txt))?$/i.test(file.path));
-        if (readme) return readme;
+        const markdown_readme = files.find((file) => /^readme\.(md|markdown|mdx)$/i.test(file.path));
+        if (markdown_readme) return markdown_readme;
+        const any_readme = files.find((file) => /^readme(\.[^/]+)?$/i.test(file.path));
+        if (any_readme) return any_readme;
         return files.find((file) => !file.auto_viewed) ?? files[0];
     }
 
@@ -88,7 +91,7 @@
         if (!can_track || !repository.id || file.auto_viewed || !head_sha) return;
         await fetch(`/api/repositories/${repository.id}/reads`, {
             method: 'POST',
-            headers: { 'content-type': 'application/json' },
+            headers: xsrf_headers({ 'content-type': 'application/json' }),
             body: JSON.stringify({ branch, path: file.path, content_hash: head_sha, source: 'manual' }),
         });
         router.reload({ only: ['comprehension'] });
@@ -98,7 +101,7 @@
         if (!can_track || !repository.id || !tab_state.active) return;
         const response = await fetch(`/api/repositories/${repository.id}/comments`, {
             method: 'POST',
-            headers: { 'content-type': 'application/json' },
+            headers: xsrf_headers({ 'content-type': 'application/json' }),
             body: JSON.stringify({
                 branch,
                 path: tab_state.active,
@@ -115,7 +118,10 @@
     }
 
     async function resolve_comment(comment_id: number) {
-        const response = await fetch(`/api/comments/${comment_id}/resolve`, { method: 'POST' });
+        const response = await fetch(`/api/comments/${comment_id}/resolve`, {
+            method: 'POST',
+            headers: xsrf_headers(),
+        });
         if (response.ok) {
             const updated = (await response.json()) as Comment;
             comments = comments.map((entry) => (entry.id === updated.id ? updated : entry));

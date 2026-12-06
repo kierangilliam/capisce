@@ -1,11 +1,9 @@
 use laravel::auth::Auth;
 use laravel::prelude::*;
-use serde::Serialize;
 
 use crate::models::{Repository, User};
-use crate::services::capisce_config::{CompiledCapisceConfig, TransformRule};
+use crate::services::github_cache::{self, CacheScope, CachedBlob};
 use crate::services::github_client;
-use crate::services::transform_sandbox::run_js_transform;
 
 #[laravel::query]
 pub struct BlobQuery {
@@ -13,60 +11,25 @@ pub struct BlobQuery {
     pub path: Option<String>,
 }
 
-#[derive(Serialize)]
-pub struct BlobResponse {
-    pub path: String,
-    pub git_ref: String,
-    pub raw: String,
-    pub transformed: Option<String>,
-    pub transform_error: Option<String>,
-}
-
-async fn load_blob(
+async fn resolve_scope(
     token: Option<&str>,
+    user_id: Option<u64>,
     owner: &str,
     name: &str,
-    git_ref: String,
-    path: String,
-) -> laravel::Result<Json<BlobResponse>> {
-    let raw = github_client::read_file(token, owner, name, &git_ref, &path)
-        .await
-        .map_err(|_| laravel::abort(502))?
-        .ok_or_else(|| laravel::abort(404))?;
-
-    let mut transformed = None;
-    let mut transform_error = None;
-
-    if let Ok(Some(toml_text)) =
-        github_client::read_file(token, owner, name, &git_ref, ".capisce/config.toml").await
-        && let Ok(config) = CompiledCapisceConfig::parse(&toml_text)
-        && let Some(TransformRule::Script { script }) = config.transform_for(&path)
-    {
-        let script_path = format!(".capisce/{}", script.trim_start_matches('/'));
-        if let Ok(Some(js_source)) =
-            github_client::read_file(token, owner, name, &git_ref, &script_path).await
-        {
-            match run_js_transform(&js_source, &raw, &path) {
-                Ok(output) => transformed = Some(output.text),
-                Err(error) => transform_error = Some(error.to_string()),
-            }
-        }
+) -> laravel::Result<CacheScope> {
+    match github_cache::get_repository(token, user_id, owner, name).await {
+        Ok(Some(gh_repo)) => Ok(CacheScope::for_repository(gh_repo.private, user_id)),
+        Ok(None) => Err(laravel::abort(404)),
+        Err(github_client::GitHubApiError::Status(404)) => Err(laravel::abort(404)),
+        Err(_) => Ok(user_id.map_or(CacheScope::Public, CacheScope::User)),
     }
-
-    Ok(Json(BlobResponse {
-        path,
-        git_ref,
-        raw,
-        transformed,
-        transform_error,
-    }))
 }
 
 pub async fn show(
     repository: Repository,
     Authenticated(user): Authenticated<User>,
     Query(query): Query<BlobQuery>,
-) -> laravel::Result<Json<BlobResponse>> {
+) -> laravel::Result<Json<CachedBlob>> {
     let Some(path) = query.path.filter(|value| !value.is_empty()) else {
         return Err(laravel::abort(400));
     };
@@ -74,31 +37,58 @@ pub async fn show(
         return Err(laravel::abort(401));
     };
 
+    let scope = resolve_scope(
+        Some(token.access.as_str()),
+        Some(user.id),
+        &repository.owner,
+        &repository.name,
+    )
+    .await?;
+
     let git_ref = query.git_ref.unwrap_or(repository.default_branch);
-    load_blob(
+    let blob = github_cache::read_rendered_blob(
+        scope,
         Some(token.access.as_str()),
         &repository.owner,
         &repository.name,
-        git_ref,
-        path,
+        &git_ref,
+        &path,
     )
     .await
+    .map_err(|_| laravel::abort(502))?
+    .ok_or_else(|| laravel::abort(404))?;
+
+    Ok(Json(blob))
 }
 
 pub async fn show_by_slug(
     Params((owner, name)): Params<(String, String)>,
     auth: Auth<User>,
     Query(query): Query<BlobQuery>,
-) -> laravel::Result<Json<BlobResponse>> {
+) -> laravel::Result<Json<CachedBlob>> {
     let Some(path) = query.path.filter(|value| !value.is_empty()) else {
         return Err(laravel::abort(400));
     };
     let user = auth.user().await?;
+    let user_id = user.as_ref().map(|u| u.id);
     let token = user
         .as_ref()
         .and_then(|u| u.github_token.as_ref().map(|t| t.access.clone()))
         .or_else(github_client::public_token);
 
+    let scope = resolve_scope(token.as_deref(), user_id, &owner, &name).await?;
     let git_ref = query.git_ref.unwrap_or_else(|| "main".to_string());
-    load_blob(token.as_deref(), &owner, &name, git_ref, path).await
+    let blob = github_cache::read_rendered_blob(
+        scope,
+        token.as_deref(),
+        &owner,
+        &name,
+        &git_ref,
+        &path,
+    )
+    .await
+    .map_err(|_| laravel::abort(502))?
+    .ok_or_else(|| laravel::abort(404))?;
+
+    Ok(Json(blob))
 }

@@ -13,7 +13,7 @@ pub enum GitHubApiError {
     Status(u16),
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct TreeEntry {
     pub path: String,
     pub sha: String,

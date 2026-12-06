@@ -2,7 +2,9 @@ use laravel::auth::RedirectIfAuthenticated;
 use laravel::http::middleware::PreventRequestForgery;
 use laravel::prelude::*;
 
-use crate::http::handlers::{github_auth, repositories, welcome};
+use crate::http::handlers::{
+    branch_reads, comments, github_auth, repositories, repository_blobs, resolved_comments, welcome,
+};
 
 pub fn routes(route: &mut Router) {
     route.get("/", welcome::show);
@@ -14,6 +16,18 @@ pub fn routes(route: &mut Router) {
 
     route.post("/logout", github_auth::destroy);
     route.get("/repositories", repositories::index);
+
+    route.prefix("/api").group(|route| {
+        route.post("/repositories", repositories::store);
+        route.get("/github/{owner}/{name}/blob", repository_blobs::show_by_slug);
+        route.get("/repositories/{repository}/blob", repository_blobs::show);
+        route.post("/repositories/{repository}/reads", branch_reads::store);
+        route.get("/repositories/{repository}/comments", comments::index);
+        route.post("/repositories/{repository}/comments", comments::store);
+        route.post("/comments/{comment}/resolve", resolved_comments::store);
+        route.delete("/comments/{comment}/resolve", resolved_comments::destroy);
+    });
+
     route.get("/{owner}/{name}/pulls", repositories::pulls);
     route.get("/{owner}/{name}", repositories::show);
 

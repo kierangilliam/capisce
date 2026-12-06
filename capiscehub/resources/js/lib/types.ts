@@ -7,10 +7,24 @@ export type User = {
 };
 
 export type Repository = {
-    id: number;
+    id: number | null;
     owner: string;
     name: string;
     default_branch: string;
+    description?: string | null;
+    html_url?: string;
+};
+
+export type GitHubPullRequest = {
+    number: number;
+    title: string;
+    state: string;
+    draft: boolean;
+    html_url: string;
+    user_login: string;
+    head_ref: string;
+    base_ref: string;
+    updated_at: string;
 };
 
 export type FileComprehension = {

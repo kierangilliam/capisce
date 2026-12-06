@@ -5,9 +5,12 @@ use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]
 pub struct CapisceConfig {
+    /// Overrides the repository's primary branch tracked for main-branch comprehension (defaults to "main").
     pub default_branch: Option<String>,
+    /// File and folder globs automatically marked as viewed by default in PRs and excluded from unread comprehension counts.
     #[serde(default)]
     pub viewed_by_default: ViewedByDefault,
+    /// Maps file path globs (e.g. `"*.rs"`) to a built-in transform preset or a repo-local QuickJS script under `.capisce/`.
     #[serde(default)]
     pub transforms: BTreeMap<String, TransformRule>,
 }

@@ -3,7 +3,12 @@ set -eu
 
 host=$(rustc -vV | awk '/^host:/ { print $2 }')
 
-meta=$(cargo metadata --format-version 1 --offline --filter-platform "$host" 2>/dev/null || cargo metadata --format-version 1 --filter-platform "$host")
+manifest_arg=""
+if [ ! -f Cargo.toml ] && [ -f capiscehub/Cargo.toml ]; then
+    manifest_arg="--manifest-path capiscehub/Cargo.toml"
+fi
+
+meta=$(cargo metadata $manifest_arg --format-version 1 --offline --filter-platform "$host" 2>/dev/null || cargo metadata $manifest_arg --format-version 1 --filter-platform "$host")
 
 printf '%s' "$meta" | python3 -c '
 import json, os, sys

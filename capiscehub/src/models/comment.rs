@@ -1,0 +1,32 @@
+use laravel::model::{BelongsTo, model};
+use laravel::time::Timestamp;
+
+use crate::models::{Repository, User};
+
+#[model]
+pub struct Comment {
+    pub id: u64,
+    pub repository_id: u64,
+    pub user_id: u64,
+    pub pull_number: Option<i64>,
+    pub branch: String,
+    pub path: String,
+    pub item_key: Option<String>,
+    pub line: i64,
+    pub commit_sha: String,
+    pub code_snippet: Option<String>,
+    pub parent_id: Option<i64>,
+    #[default]
+    pub author_kind: String,
+    pub body: String,
+    #[default]
+    pub carried_to_main: bool,
+    pub resolved_at: Option<Timestamp>,
+    pub created_at: Timestamp,
+    pub updated_at: Timestamp,
+
+    #[belongs_to]
+    pub repository: BelongsTo<Repository>,
+    #[belongs_to]
+    pub user: BelongsTo<User>,
+}

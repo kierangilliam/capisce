@@ -1,0 +1,12 @@
+default_branch = "main"
+
+[viewed_by_default]
+globs = [
+    "*.lock",
+    "package-lock.json",
+    "Cargo.lock",
+    "database/migrations/**",
+]
+
+[transforms]
+"*.rs" = { preset = "rust-pseudocode" }

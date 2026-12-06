@@ -34,6 +34,7 @@
     const in_flight_blobs = new Set<string>();
 
     let flag_storage_key = $derived(`capisce:flags:${repository.owner}/${repository.name}`);
+    let view_storage_key = $derived(`capisce:repo-view:${repository.owner}/${repository.name}:${branch}`);
     let can_track = $derived(Boolean(user && repository.id !== null));
     let all_paths = $derived(comprehension.files.map((file) => file.path));
 
@@ -119,7 +120,18 @@
 
     $effect(() => {
         if (!tab_state.active && comprehension.files.length > 0) {
-            const initial = pick_default_file(comprehension.files);
+            let saved_path: string | undefined;
+            if (typeof sessionStorage !== 'undefined') {
+                try {
+                    saved_path = sessionStorage.getItem(view_storage_key) ?? undefined;
+                } catch {
+                    saved_path = undefined;
+                }
+            }
+            const restored = saved_path
+                ? comprehension.files.find((file) => file.path === saved_path)
+                : undefined;
+            const initial = restored ?? pick_default_file(comprehension.files);
             if (initial) select_file(initial.path);
         }
     });
@@ -165,6 +177,13 @@
 
     function select_file(path: string, options: OpenTabOptions = {}) {
         tab_state = open_tab(tab_state, path, options);
+        if (typeof sessionStorage !== 'undefined') {
+            try {
+                sessionStorage.setItem(view_storage_key, path);
+            } catch {
+                // ignore storage errors
+            }
+        }
         void load_blob(path);
     }
 

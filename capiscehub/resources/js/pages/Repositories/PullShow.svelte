@@ -1,4 +1,5 @@
 <script lang="ts">
+    import { tick } from 'svelte';
     import { inertia } from '@inertiajs/svelte';
     import FileTree from '@/components/FileTree.svelte';
     import IdeOverlays from '@/components/IdeOverlays.svelte';
@@ -32,6 +33,12 @@
         { id: 'flagged', label: 'Flagged' },
     ] as const;
 
+    type SavedPrView = {
+        ide_mode?: boolean;
+        active?: string;
+        scroll_top?: number;
+    };
+
     let ide_mode = $state(true);
     let sidebar_open = $state(true);
     let search = $state('');
@@ -40,9 +47,47 @@
     let viewed = $state<Record<string, boolean>>({});
     let flagged = $state<Record<string, boolean>>({});
     let initialized_for = $state<number | null>(null);
+    let active_scroll_file = $state<string | undefined>(undefined);
+    let restoring_scroll = $state(false);
+    let all_files_el = $state<HTMLDivElement | null>(null);
+    let diff_scroll_el = $state<HTMLDivElement | null>(null);
 
     let flag_storage_key = $derived(`capisce:pr-flags:${repository.owner}/${repository.name}#${pull.number}`);
+    let view_storage_key = $derived(`capisce:pr-view:${repository.owner}/${repository.name}#${pull.number}`);
     let all_paths = $derived(files.map((file) => file.filename));
+
+    function save_view_state(scroll_top?: number) {
+        if (typeof sessionStorage === 'undefined') return;
+        const current_scroll =
+            scroll_top ?? (ide_mode ? diff_scroll_el?.scrollTop : all_files_el?.scrollTop) ?? 0;
+        const payload: SavedPrView = {
+            ide_mode,
+            active: ide_mode ? tab_state.active : active_scroll_file,
+            scroll_top: current_scroll,
+        };
+        try {
+            sessionStorage.setItem(view_storage_key, JSON.stringify(payload));
+        } catch {
+            // ignore storage errors
+        }
+    }
+
+    function update_active_scroll_file() {
+        if (!all_files_el) return;
+        const container_top = all_files_el.getBoundingClientRect().top;
+        let current: string | undefined;
+        for (const file of filtered_files) {
+            const card = document.getElementById(`diff-${file.filename}`);
+            if (!card) continue;
+            if (card.getBoundingClientRect().top - container_top <= 48) {
+                current = file.filename;
+            } else {
+                break;
+            }
+        }
+        active_scroll_file = current;
+        save_view_state(all_files_el.scrollTop);
+    }
 
     $effect(() => {
         if (initialized_for !== pull.number) {
@@ -51,7 +96,28 @@
                 initial[path] = true;
             }
             viewed = initial;
-            tab_state = { tabs: [OVERVIEW_TAB], active: OVERVIEW_TAB };
+
+            let saved: SavedPrView | null = null;
+            if (typeof sessionStorage !== 'undefined') {
+                try {
+                    const raw = sessionStorage.getItem(view_storage_key);
+                    saved = raw ? (JSON.parse(raw) as SavedPrView) : null;
+                } catch {
+                    saved = null;
+                }
+            }
+
+            if (typeof saved?.ide_mode === 'boolean') {
+                ide_mode = saved.ide_mode;
+            }
+            if (saved?.active && saved.active !== OVERVIEW_TAB && files.some((f) => f.filename === saved.active)) {
+                tab_state = { tabs: [OVERVIEW_TAB, saved.active], active: saved.active };
+                active_scroll_file = saved.active;
+            } else {
+                tab_state = { tabs: [OVERVIEW_TAB], active: OVERVIEW_TAB };
+                active_scroll_file = undefined;
+            }
+
             if (typeof localStorage !== 'undefined') {
                 try {
                     const raw = localStorage.getItem(flag_storage_key);
@@ -61,6 +127,21 @@
                 }
             }
             initialized_for = pull.number;
+
+            const target_scroll = saved?.scroll_top ?? 0;
+            const target_file = saved?.active;
+            if (target_scroll > 0 || (!ide_mode && target_file)) {
+                restoring_scroll = true;
+                void tick().then(() => {
+                    const el = ide_mode ? diff_scroll_el : all_files_el;
+                    if (el && target_scroll > 0) {
+                        el.scrollTop = target_scroll;
+                    } else if (!ide_mode && target_file) {
+                        document.getElementById(`diff-${target_file}`)?.scrollIntoView({ behavior: 'instant', block: 'start' });
+                    }
+                    restoring_scroll = false;
+                });
+            }
         }
     });
 
@@ -123,10 +204,18 @@
     function select_file(filename: string, options: OpenTabOptions = {}) {
         if (ide_mode) {
             tab_state = open_tab(tab_state, filename, options);
+            save_view_state(0);
         } else {
+            active_scroll_file = filename;
             const target = document.getElementById(`diff-${filename}`);
             target?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+            save_view_state();
         }
+    }
+
+    function toggle_ide_mode() {
+        ide_mode = !ide_mode;
+        save_view_state(0);
     }
 
     function pin_file(filename: string) {
@@ -161,7 +250,7 @@
         class="mode-toggle"
         class:active={ide_mode}
         title="Toggle IDE / All files mode (⌘I)"
-        onclick={() => (ide_mode = !ide_mode)}
+        onclick={toggle_ide_mode}
     >
         {ide_mode ? 'IDE' : 'All files'}
     </button>
@@ -226,7 +315,7 @@
                 </div>
                 <FileTree
                     items={tree_items}
-                    active={ide_mode ? tab_state.active : undefined}
+                    active={ide_mode ? tab_state.active : active_scroll_file}
                     can_track={true}
                     default_expand_all={true}
                     force_expand={Boolean(search.trim()) || status_filter !== 'all'}
@@ -305,7 +394,12 @@
                     <span class="stat-add">+{active_file.additions}</span>
                     <span class="stat-del">−{active_file.deletions}</span>
                 </div>
-                <div class="diff-scroll">
+                <div
+                    class="diff-scroll"
+                    class:restoring={restoring_scroll}
+                    bind:this={diff_scroll_el}
+                    onscroll={() => save_view_state(diff_scroll_el?.scrollTop)}
+                >
                     {#if active_file.patch}
                         <table class="diff-table">
                             <tbody>
@@ -353,7 +447,12 @@
                 </div>
             {/if}
         {:else}
-            <div class="all-files-scroll">
+            <div
+                class="all-files-scroll"
+                class:restoring={restoring_scroll}
+                bind:this={all_files_el}
+                onscroll={update_active_scroll_file}
+            >
                 <article class="overview compact">
                     <h1>{pull.title}</h1>
                     <p class="overview-meta">
@@ -436,7 +535,7 @@
     on_select_tab_index={select_tab_index}
     on_select_filter={(id) => (status_filter = id as typeof status_filter)}
     on_toggle_sidebar={() => (sidebar_open = !sidebar_open)}
-    on_toggle_ide={() => (ide_mode = !ide_mode)}
+    on_toggle_ide={toggle_ide_mode}
 >
     {#snippet overview()}
         <article class="overview">
@@ -692,11 +791,13 @@
         overflow: auto;
     }
     .overview-scroll { padding: 28px 36px 48px; }
-    .all-files-scroll { padding: 16px 20px 48px; display: flex; flex-direction: column; gap: 16px; }
+    .all-files-scroll { display: block; padding: 16px 20px 48px; }
+    .restoring { visibility: hidden; }
     .overview { max-width: 820px; }
     .overview.compact {
         max-width: none;
         padding: 16px 20px;
+        margin-bottom: 16px;
         border: 1px solid var(--border);
         border-radius: var(--radius);
         background: var(--surface);
@@ -706,6 +807,7 @@
     .overview-meta { margin: 0 0 20px; font-size: 13px; color: var(--muted); }
     .empty-body { color: var(--muted); font-style: italic; }
     .file-card {
+        margin-bottom: 16px;
         border: 1px solid var(--border);
         border-radius: var(--radius);
         overflow: hidden;

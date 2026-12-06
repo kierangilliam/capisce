@@ -180,7 +180,7 @@
         <span class="stat-del">−{pull.deletions}</span>
         <span class="stat-viewed">{viewed_count}/{files.length} viewed</span>
     </span>
-    <a use:inertia href="/{repository.owner}/{repository.name}/pulls" class="topbar-btn">
+    <a use:inertia={{ prefetch: 'hover' }} href="/{repository.owner}/{repository.name}/pulls" class="topbar-btn">
         Pull requests
     </a>
     <a href={pull.html_url} target="_blank" rel="noreferrer" class="topbar-btn">

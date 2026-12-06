@@ -31,6 +31,7 @@
     let loading_path = $state<string | null>(null);
     let blob_error = $state<string | null>(null);
     let comments = $state<Comment[]>([]);
+    const in_flight_blobs = new Set<string>();
 
     let flag_storage_key = $derived(`capisce:flags:${repository.owner}/${repository.name}`);
     let can_track = $derived(Boolean(user && repository.id !== null));
@@ -135,10 +136,13 @@
         if (response.ok) comments = (await response.json()) as Comment[];
     }
 
-    async function load_blob(path: string) {
-        if (blobs[path]) return;
-        loading_path = path;
-        blob_error = null;
+    async function load_blob(path: string, silent = false) {
+        if (blobs[path] || in_flight_blobs.has(path)) return;
+        in_flight_blobs.add(path);
+        if (!silent) {
+            loading_path = path;
+            blob_error = null;
+        }
         try {
             const git_ref = head_sha ?? branch;
             const response = await fetch(
@@ -148,9 +152,14 @@
             const data = (await response.json()) as BlobResponse;
             blobs = { ...blobs, [path]: data };
         } catch (caught) {
-            blob_error = caught instanceof Error ? caught.message : String(caught);
+            if (!silent) {
+                blob_error = caught instanceof Error ? caught.message : String(caught);
+            }
         } finally {
-            loading_path = null;
+            in_flight_blobs.delete(path);
+            if (!silent && loading_path === path) {
+                loading_path = null;
+            }
         }
     }
 
@@ -247,7 +256,7 @@
             {/if}
         </span>
     {/if}
-    <a use:inertia href="/{repository.owner}/{repository.name}/pulls" class="topbar-btn">
+    <a use:inertia={{ prefetch: 'hover' }} href="/{repository.owner}/{repository.name}/pulls" class="topbar-btn">
         Pull requests
     </a>
     {#if !user}
@@ -282,6 +291,7 @@
                     force_expand={Boolean(search.trim()) || status_filter !== 'all'}
                     on_select={(path) => select_file(path)}
                     on_pin={pin_file}
+                    on_prefetch={(path) => void load_blob(path, true)}
                     on_toggle_viewed={(path) => void toggle_read_path(path)}
                     on_toggle_folder_viewed={(paths) => void mark_read_paths(paths)}
                     on_toggle_flag={toggle_flag}

@@ -12,6 +12,7 @@
         on_toggle_dir,
         on_select,
         on_pin,
+        on_prefetch,
         on_toggle_viewed,
         on_toggle_folder_viewed,
         on_toggle_flag,
@@ -25,10 +26,29 @@
         on_toggle_dir: (path: string) => void;
         on_select: (path: string) => void;
         on_pin?: (path: string) => void;
+        on_prefetch?: (path: string) => void;
         on_toggle_viewed: (path: string) => void;
         on_toggle_folder_viewed: (paths: string[], mark_viewed: boolean) => void;
         on_toggle_flag: (path: string) => void;
     } = $props();
+
+    let hover_timer: ReturnType<typeof setTimeout> | null = null;
+
+    function schedule_prefetch(path: string) {
+        if (!on_prefetch) return;
+        cancel_prefetch();
+        hover_timer = setTimeout(() => {
+            hover_timer = null;
+            on_prefetch(path);
+        }, 75);
+    }
+
+    function cancel_prefetch() {
+        if (hover_timer !== null) {
+            clearTimeout(hover_timer);
+            hover_timer = null;
+        }
+    }
 
     let is_expanded = $derived(
         node.kind === 'dir' ? force_expand || Boolean(expanded[node.path]) : false,
@@ -97,6 +117,7 @@
                         {on_toggle_dir}
                         {on_select}
                         {on_pin}
+                        {on_prefetch}
                         {on_toggle_viewed}
                         {on_toggle_folder_viewed}
                         {on_toggle_flag}
@@ -119,6 +140,8 @@
                 title={node.path}
                 onclick={() => on_select(node.path)}
                 ondblclick={() => on_pin?.(node.path)}
+                onmouseenter={() => schedule_prefetch(node.path)}
+                onmouseleave={cancel_prefetch}
             >
                 <span class="chevron-spacer"></span>
                 {#if node.item.status}

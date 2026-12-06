@@ -122,7 +122,7 @@
                 <div class="list">
                     {#each repositories as repo (repo.id)}
                         <div class="row">
-                            <a use:inertia href="/{repo.owner}/{repo.name}" class="row-main">
+                            <a use:inertia={{ prefetch: 'hover' }} href="/{repo.owner}/{repo.name}" class="row-main">
                                 <strong>{repo.owner}/{repo.name}</strong>
                                 <span class="branch">{repo.default_branch}</span>
                             </a>

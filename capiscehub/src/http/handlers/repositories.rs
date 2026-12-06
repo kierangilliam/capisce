@@ -9,6 +9,7 @@ use serde::Serialize;
 use crate::models::{BranchRead, Repository, User};
 use crate::services::capisce_config::CompiledCapisceConfig;
 use crate::services::comprehension::{ReadMark, summarize_comprehension};
+use crate::services::github_cache::{self, CacheScope};
 use crate::services::github_client;
 
 #[laravel::input]
@@ -54,24 +55,33 @@ async fn resolve_repository(
     owner: &str,
     name: &str,
     token: Option<&str>,
-) -> laravel::Result<RepositoryView> {
+    user_id: Option<u64>,
+) -> laravel::Result<(RepositoryView, CacheScope)> {
     if let Some(repository) = Repository::query()
         .filter(Repository::owner.eq(owner) & Repository::name.eq(name))
         .first()
         .await?
     {
-        return Ok(RepositoryView::from(repository));
+        let scope = match github_cache::get_repository(token, user_id, owner, name).await {
+            Ok(Some(gh_repo)) => CacheScope::for_repository(gh_repo.private, user_id),
+            _ => user_id.map_or(CacheScope::Public, CacheScope::User),
+        };
+        return Ok((RepositoryView::from(repository), scope));
     }
 
-    match github_client::get_repository(token, owner, name).await {
-        Ok(Some(gh_repo)) => Ok(RepositoryView {
-            id: None,
-            owner: owner.to_string(),
-            name: name.to_string(),
-            default_branch: gh_repo.default_branch,
-            description: gh_repo.description,
-            html_url: gh_repo.html_url,
-        }),
+    match github_cache::get_repository(token, user_id, owner, name).await {
+        Ok(Some(gh_repo)) => {
+            let scope = CacheScope::for_repository(gh_repo.private, user_id);
+            let view = RepositoryView {
+                id: None,
+                owner: owner.to_string(),
+                name: name.to_string(),
+                default_branch: gh_repo.default_branch,
+                description: gh_repo.description,
+                html_url: gh_repo.html_url,
+            };
+            Ok((view, scope))
+        }
         Ok(None) => Err(laravel::abort(404)),
         Err(github_client::GitHubApiError::Status(404)) => Err(laravel::abort(404)),
         Err(_) => Err(laravel::abort(502)),
@@ -109,8 +119,9 @@ pub async fn show(
     auth: Auth<User>,
 ) -> laravel::Result<Page> {
     let user = auth.user().await?;
+    let user_id = user.as_ref().map(|u| u.id);
     let token = resolve_token(user.as_ref());
-    let repository = resolve_repository(&owner, &name, token.as_deref()).await?;
+    let (repository, scope) = resolve_repository(&owner, &name, token.as_deref(), user_id).await?;
 
     let branch = repository.default_branch.clone();
     let mut head_sha: Option<String> = None;
@@ -119,10 +130,11 @@ pub async fn show(
     let mut config = CompiledCapisceConfig::default();
 
     if let Ok(sha) =
-        github_client::resolve_branch_sha(token.as_deref(), &owner, &name, &branch).await
+        github_cache::resolve_branch_sha(scope, token.as_deref(), &owner, &name, &branch).await
     {
         head_sha = Some(sha.clone());
-        if let Ok(Some(toml_text)) = github_client::read_file(
+        if let Ok(Some(toml_text)) = github_cache::read_file(
+            scope,
             token.as_deref(),
             &owner,
             &name,
@@ -135,7 +147,7 @@ pub async fn show(
             config = parsed;
         }
         if let Ok(tree) =
-            github_client::list_tree(token.as_deref(), &owner, &name, &sha).await
+            github_cache::list_tree(scope, token.as_deref(), &owner, &name, &sha).await
         {
             for entry in tree {
                 hashes.insert(entry.path.clone(), entry.sha);
@@ -177,13 +189,15 @@ pub async fn pulls(
     auth: Auth<User>,
 ) -> laravel::Result<Page> {
     let user = auth.user().await?;
+    let user_id = user.as_ref().map(|u| u.id);
     let token = resolve_token(user.as_ref());
-    let repository = resolve_repository(&owner, &name, token.as_deref()).await?;
+    let (repository, scope) = resolve_repository(&owner, &name, token.as_deref(), user_id).await?;
 
-    let (pulls, error) = match github_client::list_pulls(token.as_deref(), &owner, &name).await {
-        Ok(list) => (list, None),
-        Err(err) => (Vec::new(), Some(err.to_string())),
-    };
+    let (pulls, error) =
+        match github_cache::list_pulls(scope, token.as_deref(), &owner, &name).await {
+            Ok(list) => (list, None),
+            Err(err) => (Vec::new(), Some(err.to_string())),
+        };
 
     Ok(inertia::render(
         "Repositories/Pulls",

@@ -1,0 +1,254 @@
+use std::time::Duration;
+
+use laravel::cache;
+use serde::{Deserialize, Serialize};
+
+use crate::services::capisce_config::{CompiledCapisceConfig, TransformRule};
+use crate::services::github_client::{
+    self, GitHubApiError, GitHubPullRequest, GitHubRepository, TreeEntry,
+};
+use crate::services::transform_sandbox::run_js_transform;
+
+const METADATA_TTL: Duration = Duration::from_secs(60);
+const IMMUTABLE_TTL: Duration = Duration::from_secs(60 * 60 * 24);
+const ERROR_TTL: Duration = Duration::from_secs(30);
+
+/// Cache isolation boundary so private repositories are never shared across users.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CacheScope {
+    Public,
+    User(u64),
+}
+
+impl CacheScope {
+    pub fn key_segment(self) -> String {
+        match self {
+            Self::Public => "pub".to_string(),
+            Self::User(user_id) => format!("u{user_id}"),
+        }
+    }
+
+    pub fn for_repository(private: bool, user_id: Option<u64>) -> Self {
+        if private {
+            match user_id {
+                Some(id) => Self::User(id),
+                None => Self::Public,
+            }
+        } else {
+            Self::Public
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct CachedBlob {
+    pub path: String,
+    pub git_ref: String,
+    pub raw: String,
+    pub transformed: Option<String>,
+    pub transform_error: Option<String>,
+}
+
+pub fn is_commit_sha(git_ref: &str) -> bool {
+    git_ref.len() == 40 && git_ref.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
+fn ttl_for_ref(git_ref: &str) -> Duration {
+    if is_commit_sha(git_ref) {
+        IMMUTABLE_TTL
+    } else {
+        METADATA_TTL
+    }
+}
+
+fn repo_hash(owner: &str, name: &str) -> String {
+    let slug = format!("{}/{}", owner.to_ascii_lowercase(), name.to_ascii_lowercase());
+    github_client::sha256_hex(&slug)[..16].to_string()
+}
+
+pub fn key_for_repo(scope: CacheScope, owner: &str, name: &str) -> String {
+    format!("v1:gh:{}:repo:{}", scope.key_segment(), repo_hash(owner, name))
+}
+
+pub fn key_for_branch_sha(scope: CacheScope, owner: &str, name: &str, branch: &str) -> String {
+    let branch_hash = &github_client::sha256_hex(branch)[..16];
+    format!("v1:gh:{}:ref:{}:{branch_hash}", scope.key_segment(), repo_hash(owner, name))
+}
+
+pub fn key_for_tree(scope: CacheScope, owner: &str, name: &str, sha: &str) -> String {
+    format!("v1:gh:{}:tree:{}:{sha}", scope.key_segment(), repo_hash(owner, name))
+}
+
+pub fn key_for_file(scope: CacheScope, owner: &str, name: &str, git_ref: &str, path: &str) -> String {
+    let path_hash = &github_client::sha256_hex(path)[..24];
+    format!("v1:gh:{}:file:{}:{git_ref}:{path_hash}", scope.key_segment(), repo_hash(owner, name))
+}
+
+pub fn key_for_rendered_blob(
+    scope: CacheScope,
+    owner: &str,
+    name: &str,
+    git_ref: &str,
+    path: &str,
+) -> String {
+    let path_hash = &github_client::sha256_hex(path)[..24];
+    format!(
+        "v1:gh:{}:blob:{}:{git_ref}:{path_hash}",
+        scope.key_segment(),
+        repo_hash(owner, name)
+    )
+}
+
+pub fn key_for_pulls(scope: CacheScope, owner: &str, name: &str) -> String {
+    format!("v1:gh:{}:pulls:{}", scope.key_segment(), repo_hash(owner, name))
+}
+
+pub async fn get_repository(
+    token: Option<&str>,
+    user_id: Option<u64>,
+    owner: &str,
+    name: &str,
+) -> Result<Option<GitHubRepository>, GitHubApiError> {
+    let public_key = key_for_repo(CacheScope::Public, owner, name);
+    if let Ok(Some(repo)) = cache::get::<GitHubRepository>(&public_key).await {
+        return Ok(Some(repo));
+    }
+
+    if let Some(uid) = user_id {
+        let user_key = key_for_repo(CacheScope::User(uid), owner, name);
+        if let Ok(Some(repo)) = cache::get::<GitHubRepository>(&user_key).await {
+            return Ok(Some(repo));
+        }
+    }
+
+    let fetched = github_client::get_repository(token, owner, name).await?;
+    if let Some(repo) = &fetched {
+        let scope = CacheScope::for_repository(repo.private, user_id);
+        let key = key_for_repo(scope, owner, name);
+        let _ = cache::put(&key, repo, METADATA_TTL).await;
+    }
+
+    Ok(fetched)
+}
+
+pub async fn resolve_branch_sha(
+    scope: CacheScope,
+    token: Option<&str>,
+    owner: &str,
+    name: &str,
+    branch: &str,
+) -> Result<String, GitHubApiError> {
+    let key = key_for_branch_sha(scope, owner, name, branch);
+    if let Ok(Some(sha)) = cache::get::<String>(&key).await {
+        return Ok(sha);
+    }
+
+    let sha = github_client::resolve_branch_sha(token, owner, name, branch).await?;
+    let _ = cache::put(&key, &sha, METADATA_TTL).await;
+    Ok(sha)
+}
+
+pub async fn list_tree(
+    scope: CacheScope,
+    token: Option<&str>,
+    owner: &str,
+    name: &str,
+    sha: &str,
+) -> Result<Vec<TreeEntry>, GitHubApiError> {
+    let key = key_for_tree(scope, owner, name, sha);
+    if let Ok(Some(tree)) = cache::get::<Vec<TreeEntry>>(&key).await {
+        return Ok(tree);
+    }
+
+    let tree = github_client::list_tree(token, owner, name, sha).await?;
+    let _ = cache::put(&key, &tree, ttl_for_ref(sha)).await;
+    Ok(tree)
+}
+
+pub async fn read_file(
+    scope: CacheScope,
+    token: Option<&str>,
+    owner: &str,
+    name: &str,
+    git_ref: &str,
+    path: &str,
+) -> Result<Option<String>, GitHubApiError> {
+    let key = key_for_file(scope, owner, name, git_ref, path);
+    if let Ok(Some(cached)) = cache::get::<Option<String>>(&key).await {
+        return Ok(cached);
+    }
+
+    let contents = github_client::read_file(token, owner, name, git_ref, path).await?;
+    let _ = cache::put(&key, &contents, ttl_for_ref(git_ref)).await;
+    Ok(contents)
+}
+
+pub async fn list_pulls(
+    scope: CacheScope,
+    token: Option<&str>,
+    owner: &str,
+    name: &str,
+) -> Result<Vec<GitHubPullRequest>, GitHubApiError> {
+    let key = key_for_pulls(scope, owner, name);
+    if let Ok(Some(pulls)) = cache::get::<Vec<GitHubPullRequest>>(&key).await {
+        return Ok(pulls);
+    }
+
+    let pulls = github_client::list_pulls(token, owner, name).await?;
+    let _ = cache::put(&key, &pulls, METADATA_TTL).await;
+    Ok(pulls)
+}
+
+pub async fn read_rendered_blob(
+    scope: CacheScope,
+    token: Option<&str>,
+    owner: &str,
+    name: &str,
+    git_ref: &str,
+    path: &str,
+) -> Result<Option<CachedBlob>, GitHubApiError> {
+    let key = key_for_rendered_blob(scope, owner, name, git_ref, path);
+    if let Ok(Some(cached)) = cache::get::<CachedBlob>(&key).await {
+        return Ok(Some(cached));
+    }
+
+    let Some(raw) = read_file(scope, token, owner, name, git_ref, path).await? else {
+        return Ok(None);
+    };
+
+    let mut transformed = None;
+    let mut transform_error = None;
+
+    if let Ok(Some(toml_text)) =
+        read_file(scope, token, owner, name, git_ref, ".capisce/config.toml").await
+        && let Ok(config) = CompiledCapisceConfig::parse(&toml_text)
+        && let Some(TransformRule::Script { script }) = config.transform_for(path)
+    {
+        let script_path = format!(".capisce/{}", script.trim_start_matches('/'));
+        if let Ok(Some(js_source)) =
+            read_file(scope, token, owner, name, git_ref, &script_path).await
+        {
+            match run_js_transform(&js_source, &raw, path) {
+                Ok(output) => transformed = Some(output.text),
+                Err(error) => transform_error = Some(error.to_string()),
+            }
+        }
+    }
+
+    let blob = CachedBlob {
+        path: path.to_string(),
+        git_ref: git_ref.to_string(),
+        raw,
+        transformed,
+        transform_error,
+    };
+
+    let ttl = if blob.transform_error.is_some() {
+        ERROR_TTL
+    } else {
+        ttl_for_ref(git_ref)
+    };
+    let _ = cache::put(&key, &blob, ttl).await;
+
+    Ok(Some(blob))
+}

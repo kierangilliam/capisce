@@ -65,21 +65,25 @@ services:
   capiscehub:
     image: ghcr.io/kierangilliam/capiscehub:latest
     restart: unless-stopped
-    ports:
-      - "8080"
+    networks:
+      - dokploy-network
     volumes:
       - capiscehub_data:/data
     environment:
-      APP_URL: https://hub.example.com
-      APP_KEY: base64:REPLACE_WITH_YOUR_KEY
-      GITHUB_CLIENT_ID: REPLACE_ME
-      GITHUB_CLIENT_SECRET: REPLACE_ME
+      APP_URL: ${APP_URL}
+      APP_KEY: ${APP_KEY}
+      GITHUB_CLIENT_ID: ${GITHUB_CLIENT_ID}
+      GITHUB_CLIENT_SECRET: ${GITHUB_CLIENT_SECRET}
       SELF_HOSTED: "true"
       # Optional: jump straight into your main repository on `/`
       # DEFAULT_REPOSITORY: acme/app
 
 volumes:
   capiscehub_data:
+
+networks:
+  dokploy-network:
+    external: true
 ```
 
 Point your Dokploy domain (`hub.example.com`) at port `8080` with health check path `/up`.

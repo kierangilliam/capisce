@@ -93,10 +93,38 @@ async fn resolve_repository(
     }
 }
 
-pub async fn index() -> laravel::Result<Page> {
-    let repositories = Repository::query().order_by(Repository::name.asc()).get().await?;
+pub async fn index(auth: Auth<User>) -> laravel::Result<Page> {
+    let user = auth.user().await?;
+    let repositories = if user.is_some() {
+        Repository::query()
+            .order_by(Repository::name.asc())
+            .get()
+            .await?
+    } else {
+        Vec::new()
+    };
 
-    Ok(inertia::render("Repositories/Index", props! { repositories }))
+    let (github_repositories, github_error) = match user.as_ref() {
+        Some(signed_in) => match &signed_in.github_token {
+            Some(token) => {
+                match github_cache::list_user_repositories(signed_in.id, &token.access).await {
+                    Ok(repos) => (repos, None),
+                    Err(err) => (Vec::new(), Some(err.to_string())),
+                }
+            }
+            None => (Vec::new(), None),
+        },
+        None => (Vec::new(), None),
+    };
+
+    Ok(inertia::render(
+        "Repositories/Index",
+        props! {
+            repositories,
+            github_repositories,
+            github_error,
+        },
+    ))
 }
 
 pub async fn store(Valid(input): Valid<NewRepository>) -> laravel::Result<Json<Repository>> {
@@ -117,6 +145,15 @@ pub async fn store(Valid(input): Valid<NewRepository>) -> laravel::Result<Json<R
     .await?;
 
     Ok(Json(repository))
+}
+
+pub async fn destroy(
+    repository: Repository,
+    Authenticated(_user): Authenticated<User>,
+) -> laravel::Result<StatusCode> {
+    repository.delete().await?;
+
+    Ok(StatusCode::NO_CONTENT)
 }
 
 pub async fn show(

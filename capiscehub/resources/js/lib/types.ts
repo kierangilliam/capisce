@@ -15,6 +15,16 @@ export type Repository = {
     html_url?: string;
 };
 
+export type GitHubUserRepository = {
+    owner: string;
+    name: string;
+    full_name: string;
+    default_branch: string;
+    description: string | null;
+    private: boolean;
+    updated_at: string;
+};
+
 export type GitHubPullRequest = {
     number: number;
     title: string;

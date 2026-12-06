@@ -210,18 +210,15 @@ pub async fn show(
         github_cache::resolve_branch_sha(scope, token.as_deref(), &owner, &name, &branch).await
     {
         head_sha = Some(sha.clone());
-        if let Ok(Some(toml_text)) = github_cache::read_file(
-            scope,
-            token.as_deref(),
-            &owner,
-            &name,
-            &sha,
-            ".capisce/config.toml",
-        )
-        .await
-            && let Ok(parsed) = CompiledCapisceConfig::parse(&toml_text)
-        {
-            config = parsed;
+        for config_path in [".capisce/hub/config.toml", ".capisce/config.toml"] {
+            if let Ok(Some(toml_text)) =
+                github_cache::read_file(scope, token.as_deref(), &owner, &name, &sha, config_path)
+                    .await
+                && let Ok(parsed) = CompiledCapisceConfig::parse(&toml_text)
+            {
+                config = parsed;
+                break;
+            }
         }
         if let Ok(tree) =
             github_cache::list_tree(scope, token.as_deref(), &owner, &name, &sha).await
@@ -323,21 +320,24 @@ pub async fn pull_show(
     .unwrap_or_default();
 
     let mut auto_viewed_paths: Vec<String> = Vec::new();
-    if let Ok(Some(toml_text)) = github_cache::read_file(
-        scope,
-        token.as_deref(),
-        &owner,
-        &name,
-        &pull.head_sha,
-        ".capisce/config.toml",
-    )
-    .await
-        && let Ok(config) = CompiledCapisceConfig::parse(&toml_text)
-    {
-        for file in &files {
-            if config.is_viewed_by_default(&file.filename) {
-                auto_viewed_paths.push(file.filename.clone());
+    for config_path in [".capisce/hub/config.toml", ".capisce/config.toml"] {
+        if let Ok(Some(toml_text)) = github_cache::read_file(
+            scope,
+            token.as_deref(),
+            &owner,
+            &name,
+            &pull.head_sha,
+            config_path,
+        )
+        .await
+            && let Ok(config) = CompiledCapisceConfig::parse(&toml_text)
+        {
+            for file in &files {
+                if config.is_viewed_by_default(&file.filename) {
+                    auto_viewed_paths.push(file.filename.clone());
+                }
             }
+            break;
         }
     }
 

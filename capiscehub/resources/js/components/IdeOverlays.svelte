@@ -1,0 +1,482 @@
+<script lang="ts">
+    import type { Snippet } from 'svelte';
+    import { router } from '@inertiajs/svelte';
+
+    type CommandAction = {
+        id: string;
+        label: string;
+        hint?: string;
+        run: () => void;
+    };
+
+    let {
+        owner,
+        name,
+        files,
+        can_toggle_ide = false,
+        on_select_file,
+        on_select_tab_index,
+        on_toggle_sidebar,
+        on_toggle_ide,
+        overview,
+    }: {
+        owner: string;
+        name: string;
+        files: string[];
+        can_toggle_ide?: boolean;
+        on_select_file: (path: string) => void;
+        on_select_tab_index: (index: number) => void;
+        on_toggle_sidebar: () => void;
+        on_toggle_ide?: () => void;
+        overview?: Snippet;
+    } = $props();
+
+    let modal = $state<'none' | 'quick_open' | 'command' | 'shortcuts'>('none');
+    let query = $state('');
+    let selected_index = $state(0);
+    let peek_pinned = $state(false);
+    let peek_hover = $state(false);
+    let input_el = $state<HTMLInputElement | null>(null);
+
+    let peek_open = $derived(peek_pinned || peek_hover);
+
+    let quick_open_matches = $derived.by(() => {
+        const needle = query.trim().toLowerCase();
+        const filtered = needle
+            ? files.filter((path) => path.toLowerCase().includes(needle))
+            : files;
+        return filtered.slice(0, 40);
+    });
+
+    let commands = $derived.by((): CommandAction[] => {
+        const trimmed = query.trim();
+        const list: CommandAction[] = [];
+
+        const pr_match = trimmed.match(/^#?(\d+)$/);
+        if (pr_match?.[1]) {
+            const pr_num = pr_match[1];
+            list.push({
+                id: `pr-${pr_num}`,
+                label: `Jump to PR #${pr_num}`,
+                hint: `/${owner}/${name}/pull/${pr_num}`,
+                run: () => router.visit(`/${encodeURIComponent(owner)}/${encodeURIComponent(name)}/pull/${pr_num}`),
+            });
+        }
+
+        const base: CommandAction[] = [
+            {
+                id: 'pulls',
+                label: 'Go to Pull requests',
+                hint: `/${owner}/${name}/pulls`,
+                run: () => router.visit(`/${encodeURIComponent(owner)}/${encodeURIComponent(name)}/pulls`),
+            },
+            {
+                id: 'repo',
+                label: 'Go to Repository code',
+                hint: `/${owner}/${name}`,
+                run: () => router.visit(`/${encodeURIComponent(owner)}/${encodeURIComponent(name)}`),
+            },
+            {
+                id: 'sidebar',
+                label: 'Toggle sidebar',
+                hint: '⌘B',
+                run: () => on_toggle_sidebar(),
+            },
+            {
+                id: 'peek',
+                label: 'Peek overview',
+                hint: '⌘O',
+                run: () => (peek_pinned = !peek_pinned),
+            },
+            ...(can_toggle_ide && on_toggle_ide
+                ? [
+                      {
+                          id: 'ide',
+                          label: 'Toggle IDE mode',
+                          hint: '⌘I',
+                          run: () => on_toggle_ide(),
+                      },
+                  ]
+                : []),
+            {
+                id: 'shortcuts',
+                label: 'Show keyboard shortcuts',
+                hint: '⌘K',
+                run: () => open_modal('shortcuts'),
+            },
+        ];
+
+        const needle = trimmed.toLowerCase();
+        for (const cmd of base) {
+            if (!needle || cmd.label.toLowerCase().includes(needle) || (cmd.hint ?? '').toLowerCase().includes(needle)) {
+                list.push(cmd);
+            }
+        }
+        return list;
+    });
+
+    function open_modal(next: 'quick_open' | 'command' | 'shortcuts') {
+        modal = modal === next ? 'none' : next;
+        query = '';
+        selected_index = 0;
+        if (modal === 'quick_open' || modal === 'command') {
+            queueMicrotask(() => input_el?.focus());
+        }
+    }
+
+    function close_all() {
+        modal = 'none';
+        peek_pinned = false;
+        peek_hover = false;
+    }
+
+    function handle_keydown(event: KeyboardEvent) {
+        if (event.key === 'Escape') {
+            if (modal !== 'none' || peek_open) {
+                event.preventDefault();
+                close_all();
+            }
+            return;
+        }
+
+        const mod = event.metaKey || event.ctrlKey;
+        if (!mod) return;
+
+        const key = event.key.toLowerCase();
+
+        if (!event.shiftKey && key >= '1' && key <= '9') {
+            event.preventDefault();
+            on_select_tab_index(Number(key) - 1);
+            return;
+        }
+
+        if (key === 'b' && !event.shiftKey) {
+            event.preventDefault();
+            on_toggle_sidebar();
+            return;
+        }
+
+        if (key === 'p' && event.shiftKey) {
+            event.preventDefault();
+            open_modal('command');
+            return;
+        }
+
+        if (key === 'p' && !event.shiftKey) {
+            event.preventDefault();
+            open_modal('quick_open');
+            return;
+        }
+
+        if (key === 'o' && !event.shiftKey) {
+            event.preventDefault();
+            peek_pinned = !peek_pinned;
+            peek_hover = false;
+            return;
+        }
+
+        if (key === 'k' && !event.shiftKey) {
+            event.preventDefault();
+            open_modal('shortcuts');
+            return;
+        }
+
+        if (key === 'i' && !event.shiftKey && can_toggle_ide && on_toggle_ide) {
+            event.preventDefault();
+            on_toggle_ide();
+        }
+    }
+
+    function handle_modal_keydown(event: KeyboardEvent) {
+        const count = modal === 'quick_open' ? quick_open_matches.length : commands.length;
+        if (event.key === 'ArrowDown') {
+            event.preventDefault();
+            selected_index = count > 0 ? (selected_index + 1) % count : 0;
+        } else if (event.key === 'ArrowUp') {
+            event.preventDefault();
+            selected_index = count > 0 ? (selected_index - 1 + count) % count : 0;
+        } else if (event.key === 'Enter') {
+            event.preventDefault();
+            if (modal === 'quick_open') {
+                const pick = quick_open_matches[selected_index];
+                if (pick) {
+                    on_select_file(pick);
+                    modal = 'none';
+                }
+            } else if (modal === 'command') {
+                const pick = commands[selected_index];
+                if (pick) {
+                    modal = 'none';
+                    pick.run();
+                }
+            }
+        }
+    }
+</script>
+
+<svelte:window onkeydown={handle_keydown} />
+
+{#if overview}
+    <!-- Right-edge hover trigger strip for RHS Peek Overview -->
+    <div
+        class="peek-trigger"
+        aria-hidden="true"
+        onmouseenter={() => (peek_hover = true)}
+    ></div>
+
+    {#if peek_open}
+        <!-- svelte-ignore a11y_no_static_element_interactions -->
+        <aside
+            class="peek-drawer"
+            onmouseenter={() => (peek_hover = true)}
+            onmouseleave={() => (peek_hover = false)}
+        >
+            <div class="peek-header">
+                <span class="peek-title">Overview</span>
+                <span class="peek-hint">⌘O</span>
+                <button type="button" class="peek-close" aria-label="Close overview" onclick={() => { peek_pinned = false; peek_hover = false; }}>
+                    ×
+                </button>
+            </div>
+            <div class="peek-body">
+                {@render overview()}
+            </div>
+        </aside>
+    {/if}
+{/if}
+
+{#if modal !== 'none'}
+    <div class="backdrop" role="presentation" onclick={() => (modal = 'none')}>
+        <!-- svelte-ignore a11y_click_events_have_key_events a11y_no_noninteractive_element_interactions -->
+        <div class="modal" role="dialog" aria-modal="true" tabindex="-1" onclick={(event) => event.stopPropagation()}>
+            {#if modal === 'quick_open'}
+                <input
+                    bind:this={input_el}
+                    type="search"
+                    class="modal-input"
+                    placeholder="Search project files…"
+                    bind:value={query}
+                    oninput={() => (selected_index = 0)}
+                    onkeydown={handle_modal_keydown}
+                />
+                <ul class="modal-list">
+                    {#if quick_open_matches.length === 0}
+                        <li class="modal-empty">No matching files.</li>
+                    {:else}
+                        {#each quick_open_matches as path, index (path)}
+                            <li>
+                                <button
+                                    type="button"
+                                    class="modal-item"
+                                    class:selected={index === selected_index}
+                                    onclick={() => {
+                                        on_select_file(path);
+                                        modal = 'none';
+                                    }}
+                                >
+                                    <span class="mono">{path}</span>
+                                </button>
+                            </li>
+                        {/each}
+                    {/if}
+                </ul>
+            {:else if modal === 'command'}
+                <input
+                    bind:this={input_el}
+                    type="search"
+                    class="modal-input"
+                    placeholder="Type #123 to jump to a PR, or a command (e.g. pull requests)…"
+                    bind:value={query}
+                    oninput={() => (selected_index = 0)}
+                    onkeydown={handle_modal_keydown}
+                />
+                <ul class="modal-list">
+                    {#each commands as cmd, index (cmd.id)}
+                        <li>
+                            <button
+                                type="button"
+                                class="modal-item"
+                                class:selected={index === selected_index}
+                                onclick={() => {
+                                    modal = 'none';
+                                    cmd.run();
+                                }}
+                            >
+                                <span>{cmd.label}</span>
+                                {#if cmd.hint}<span class="item-hint">{cmd.hint}</span>{/if}
+                            </button>
+                        </li>
+                    {/each}
+                </ul>
+            {:else if modal === 'shortcuts'}
+                <div class="shortcuts-header">
+                    <strong>Keyboard shortcuts</strong>
+                    <button type="button" class="peek-close" onclick={() => (modal = 'none')}>×</button>
+                </div>
+                <dl class="shortcuts-grid">
+                    <dt><kbd>⌘1</kbd>–<kbd>⌘9</kbd></dt><dd>Switch to tab 1–9</dd>
+                    <dt><kbd>⌘B</kbd></dt><dd>Toggle sidebar</dd>
+                    <dt><kbd>⌘P</kbd></dt><dd>Quick open file</dd>
+                    <dt><kbd>⌘⇧P</kbd></dt><dd>Command palette (<code>#123</code> for PRs, <code>pull requests</code>)</dd>
+                    <dt><kbd>⌘O</kbd></dt><dd>Peek overview drawer (or hover right edge)</dd>
+                    <dt><kbd>⌘K</kbd></dt><dd>Show keyboard shortcuts</dd>
+                    {#if can_toggle_ide}
+                        <dt><kbd>⌘I</kbd></dt><dd>Toggle IDE / All files mode</dd>
+                    {/if}
+                </dl>
+            {/if}
+        </div>
+    </div>
+{/if}
+
+<style>
+    .peek-trigger {
+        position: fixed;
+        top: var(--topbar-height);
+        right: 0;
+        bottom: 0;
+        width: 12px;
+        z-index: 35;
+    }
+    .peek-drawer {
+        position: fixed;
+        top: var(--topbar-height);
+        right: 0;
+        bottom: 0;
+        width: min(460px, 90vw);
+        z-index: 40;
+        display: flex;
+        flex-direction: column;
+        background: var(--surface);
+        border-left: 1px solid var(--border);
+        box-shadow: -8px 0 28px rgba(15, 23, 42, 0.14);
+    }
+    .peek-header {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        padding: 10px 14px;
+        border-bottom: 1px solid var(--border);
+        background: var(--surface-muted);
+    }
+    .peek-title { font-size: 13px; font-weight: 600; flex: 1; }
+    .peek-hint { font: 11px var(--mono); color: var(--muted); }
+    .peek-close {
+        border: none;
+        background: none;
+        font-size: 16px;
+        color: var(--muted);
+        padding: 0 4px;
+        cursor: pointer;
+    }
+    .peek-body {
+        flex: 1;
+        overflow: auto;
+        padding: 18px 20px 32px;
+    }
+    .backdrop {
+        position: fixed;
+        inset: 0;
+        z-index: 50;
+        background: rgba(15, 23, 42, 0.28);
+        display: flex;
+        align-items: flex-start;
+        justify-content: center;
+        padding-top: 12vh;
+    }
+    .modal {
+        width: min(560px, calc(100vw - 32px));
+        background: var(--surface);
+        border: 1px solid var(--border);
+        border-radius: 10px;
+        box-shadow: 0 20px 50px rgba(15, 23, 42, 0.24);
+        overflow: hidden;
+    }
+    .modal-input {
+        width: 100%;
+        height: 44px;
+        padding: 0 14px;
+        border: none;
+        border-bottom: 1px solid var(--border);
+        background: var(--surface);
+        font-size: 14px;
+        outline: none;
+    }
+    .modal-list {
+        list-style: none;
+        margin: 0;
+        padding: 6px;
+        max-height: 360px;
+        overflow: auto;
+    }
+    .modal-empty {
+        padding: 14px;
+        color: var(--muted);
+        font-size: 13px;
+    }
+    .modal-item {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+        width: 100%;
+        padding: 8px 10px;
+        border: none;
+        border-radius: 6px;
+        background: none;
+        text-align: left;
+        font-size: 13px;
+        color: var(--text);
+    }
+    .modal-item:hover,
+    .modal-item.selected {
+        background: #dbeafe;
+        color: #1e3a8a;
+    }
+    .mono {
+        font-family: var(--mono);
+        font-size: 12.5px;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+    }
+    .item-hint {
+        font: 11.5px var(--mono);
+        color: var(--muted);
+        white-space: nowrap;
+    }
+    .shortcuts-header {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        padding: 12px 16px;
+        border-bottom: 1px solid var(--border);
+        font-size: 14px;
+    }
+    .shortcuts-grid {
+        display: grid;
+        grid-template-columns: auto 1fr;
+        gap: 10px 18px;
+        margin: 0;
+        padding: 16px;
+        font-size: 13px;
+    }
+    .shortcuts-grid dt {
+        font-family: var(--mono);
+        white-space: nowrap;
+    }
+    .shortcuts-grid dd {
+        margin: 0;
+        color: var(--muted);
+    }
+    kbd {
+        display: inline-block;
+        padding: 2px 6px;
+        border: 1px solid var(--border);
+        border-bottom-width: 2px;
+        border-radius: 4px;
+        background: var(--surface-muted);
+        font: 600 11.5px/1.2 var(--mono);
+        color: var(--text);
+    }
+</style>

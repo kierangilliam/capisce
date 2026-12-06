@@ -1,4 +1,13 @@
-import type { FileComprehension } from '@/lib/types';
+export type TreeFileItem = {
+    path: string;
+    viewed: boolean;
+    auto_viewed?: boolean;
+    changed?: boolean;
+    flagged?: boolean;
+    status?: string;
+    additions?: number;
+    deletions?: number;
+};
 
 export type TreeNode =
     | {
@@ -11,31 +20,14 @@ export type TreeNode =
           kind: 'file';
           name: string;
           path: string;
-          file: FileComprehension;
-      };
-
-export type VisibleRow =
-    | {
-          kind: 'dir';
-          name: string;
-          path: string;
-          depth: number;
-          expanded: boolean;
-          file_count: number;
-      }
-    | {
-          kind: 'file';
-          name: string;
-          path: string;
-          depth: number;
-          file: FileComprehension;
+          item: TreeFileItem;
       };
 
 type MutableDir = {
     name: string;
     path: string;
     dirs: Map<string, MutableDir>;
-    files: { name: string; file: FileComprehension }[];
+    files: { name: string; item: TreeFileItem }[];
 };
 
 function compact_dir(dir: MutableDir): TreeNode {
@@ -58,8 +50,8 @@ function compact_dir(dir: MutableDir): TreeNode {
         .map((entry) => ({
             kind: 'file',
             name: entry.name,
-            path: entry.file.path,
-            file: entry.file,
+            path: entry.item.path,
+            item: entry.item,
         }));
 
     return {
@@ -70,11 +62,11 @@ function compact_dir(dir: MutableDir): TreeNode {
     };
 }
 
-export function build_file_tree(files: FileComprehension[]): TreeNode[] {
+export function build_file_tree(items: TreeFileItem[]): TreeNode[] {
     const root: MutableDir = { name: '', path: '', dirs: new Map(), files: [] };
 
-    for (const file of files) {
-        const parts = file.path.split('/').filter(Boolean);
+    for (const item of items) {
+        const parts = item.path.split('/').filter(Boolean);
         const filename = parts.pop();
         if (!filename) continue;
 
@@ -89,7 +81,7 @@ export function build_file_tree(files: FileComprehension[]): TreeNode[] {
             }
             current = next;
         }
-        current.files.push({ name: filename, file });
+        current.files.push({ name: filename, item });
     }
 
     const top_dirs = [...root.dirs.values()]
@@ -101,54 +93,20 @@ export function build_file_tree(files: FileComprehension[]): TreeNode[] {
         .map((entry) => ({
             kind: 'file',
             name: entry.name,
-            path: entry.file.path,
-            file: entry.file,
+            path: entry.item.path,
+            item: entry.item,
         }));
 
     return [...top_dirs, ...top_files];
 }
 
-function count_files(node: TreeNode): number {
-    if (node.kind === 'file') return 1;
-    let total = 0;
-    for (const child of node.children) total += count_files(child);
-    return total;
-}
-
-export function flatten_tree(
-    nodes: TreeNode[],
-    expanded_paths: Set<string>,
-    force_expand: boolean,
-    depth = 0,
-): VisibleRow[] {
-    const rows: VisibleRow[] = [];
-
-    for (const node of nodes) {
-        if (node.kind === 'dir') {
-            const expanded = force_expand || expanded_paths.has(node.path);
-            rows.push({
-                kind: 'dir',
-                name: node.name,
-                path: node.path,
-                depth,
-                expanded,
-                file_count: count_files(node),
-            });
-            if (expanded) {
-                rows.push(...flatten_tree(node.children, expanded_paths, force_expand, depth + 1));
-            }
-        } else {
-            rows.push({
-                kind: 'file',
-                name: node.name,
-                path: node.path,
-                depth,
-                file: node.file,
-            });
-        }
+export function collect_dir_files(node: TreeNode): TreeFileItem[] {
+    if (node.kind === 'file') return [node.item];
+    const items: TreeFileItem[] = [];
+    for (const child of node.children) {
+        items.push(...collect_dir_files(child));
     }
-
-    return rows;
+    return items;
 }
 
 export function ancestor_dir_paths(nodes: TreeNode[], target_file: string): string[] {

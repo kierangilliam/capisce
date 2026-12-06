@@ -8,7 +8,7 @@ use crate::services::github_client::{
     self, GitHubApiError, GitHubPullDetail, GitHubPullFile, GitHubPullRequest, GitHubRepository,
     GitHubUserRepository, TreeEntry,
 };
-use crate::services::transform_sandbox::run_js_transform;
+use crate::services::transform_sandbox::{run_js_transform, run_preset_transform};
 
 const METADATA_TTL: Duration = Duration::from_secs(60);
 const IMMUTABLE_TTL: Duration = Duration::from_secs(60 * 60 * 24);
@@ -94,7 +94,7 @@ pub fn key_for_rendered_blob(
 ) -> String {
     let path_hash = &github_client::sha256_hex(path)[..24];
     format!(
-        "v1:gh:{}:blob:{}:{git_ref}:{path_hash}",
+        "v2:gh:{}:blob:{}:{git_ref}:{path_hash}",
         scope.key_segment(),
         repo_hash(owner, name)
     )
@@ -298,20 +298,64 @@ pub async fn read_rendered_blob(
     let mut transformed = None;
     let mut transform_error = None;
 
-    if let Ok(Some(toml_text)) =
-        read_file(scope, token, owner, name, git_ref, ".capisce/config.toml").await
-        && let Ok(config) = CompiledCapisceConfig::parse(&toml_text)
-        && let Some(TransformRule::Script { script }) = config.transform_for(path)
-    {
-        let script_path = format!(".capisce/{}", script.trim_start_matches('/'));
-        if let Ok(Some(js_source)) =
-            read_file(scope, token, owner, name, git_ref, &script_path).await
-        {
-            match run_js_transform(&js_source, &raw, path) {
-                Ok(output) => transformed = Some(output.text),
-                Err(error) => transform_error = Some(error.to_string()),
+    // Walk from nearest ancestor directory to repo root so monorepos with `<subdir>/.capisce/config.toml` work.
+    let mut candidate_dirs: Vec<String> = Vec::new();
+    let mut current_dir = path.rsplit_once('/').map(|(dir, _)| dir);
+    while let Some(dir) = current_dir {
+        candidate_dirs.push(dir.to_string());
+        current_dir = dir.rsplit_once('/').map(|(parent, _)| parent);
+    }
+    candidate_dirs.push(String::new());
+
+    for base_dir in candidate_dirs {
+        let config_path = if base_dir.is_empty() {
+            ".capisce/config.toml".to_string()
+        } else {
+            format!("{base_dir}/.capisce/config.toml")
+        };
+
+        let Ok(Some(toml_text)) =
+            read_file(scope, token, owner, name, git_ref, &config_path).await
+        else {
+            continue;
+        };
+
+        let Ok(config) = CompiledCapisceConfig::parse(&toml_text) else {
+            break;
+        };
+
+        let relative_path = if base_dir.is_empty() {
+            path
+        } else {
+            path.strip_prefix(&format!("{base_dir}/")).unwrap_or(path)
+        };
+
+        if let Some(rule) = config.transform_for(relative_path).or_else(|| config.transform_for(path)) {
+            match rule {
+                TransformRule::Preset { preset } => {
+                    if let Some(output) = run_preset_transform(preset, &raw) {
+                        transformed = Some(output.text);
+                    }
+                }
+                TransformRule::Script { script } => {
+                    let clean_script = script.trim_start_matches('/');
+                    let script_path = if base_dir.is_empty() {
+                        format!(".capisce/{clean_script}")
+                    } else {
+                        format!("{base_dir}/.capisce/{clean_script}")
+                    };
+                    if let Ok(Some(js_source)) =
+                        read_file(scope, token, owner, name, git_ref, &script_path).await
+                    {
+                        match run_js_transform(&js_source, &raw, path) {
+                            Ok(output) => transformed = Some(output.text),
+                            Err(error) => transform_error = Some(error.to_string()),
+                        }
+                    }
+                }
             }
         }
+        break;
     }
 
     let blob = CachedBlob {

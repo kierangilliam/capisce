@@ -1,5 +1,6 @@
 <script lang="ts">
     import { inertia } from '@inertiajs/svelte';
+    import IdeOverlays from '@/components/IdeOverlays.svelte';
     import type { GitHubPullRequest, Repository, User } from '@/lib/types';
 
     let {
@@ -134,6 +135,8 @@
         </ul>
     {/if}
 </main>
+
+<IdeOverlays owner={repository.owner} name={repository.name} />
 
 <style>
     .topbar {

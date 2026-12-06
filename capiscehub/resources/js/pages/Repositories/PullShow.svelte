@@ -6,7 +6,7 @@
     import type { TreeFileItem } from '@/lib/file_tree';
     import { highlight_line } from '@/lib/highlight';
     import { render_markdown } from '@/lib/markdown';
-    import { close_tab, open_tab, tab_labels, type TabState } from '@/lib/tabs';
+    import { close_tab, open_tab, pin_tab, tab_labels, type OpenTabOptions, type TabState } from '@/lib/tabs';
     import type { GitHubPullDetail, GitHubPullFile, Repository, User } from '@/lib/types';
 
     let {
@@ -113,13 +113,17 @@
             : '',
     );
 
-    function select_file(filename: string) {
+    function select_file(filename: string, options: OpenTabOptions = {}) {
         if (ide_mode) {
-            tab_state = open_tab(tab_state, filename);
+            tab_state = open_tab(tab_state, filename, options);
         } else {
             const target = document.getElementById(`diff-${filename}`);
             target?.scrollIntoView({ behavior: 'smooth', block: 'start' });
         }
+    }
+
+    function pin_file(filename: string) {
+        select_file(filename, { pin: true });
     }
 
     function select_tab_index(index: number) {
@@ -220,7 +224,8 @@
                     can_track={true}
                     default_expand_all={true}
                     force_expand={Boolean(search.trim()) || status_filter !== 'all'}
-                    on_select={select_file}
+                    on_select={(path) => select_file(path)}
+                    on_pin={pin_file}
                     on_toggle_viewed={toggle_viewed}
                     on_toggle_folder_viewed={toggle_folder_viewed}
                     on_toggle_flag={toggle_flag}
@@ -241,7 +246,9 @@
                         aria-selected={tab_state.active === path}
                         class="tab"
                         class:active={tab_state.active === path}
+                        class:preview={!is_overview && tab_state.preview === path}
                         onclick={() => (tab_state = open_tab(tab_state, path))}
+                        ondblclick={() => !is_overview && (tab_state = pin_tab(tab_state, path))}
                         onkeydown={(event) => event.key === 'Enter' && (tab_state = open_tab(tab_state, path))}
                     >
                         <span>{label.name}</span>
@@ -418,7 +425,7 @@
     name={repository.name}
     files={all_paths}
     can_toggle_ide={true}
-    on_select_file={select_file}
+    on_select_file={(path) => select_file(path, { pin: true, pin_current: true })}
     on_select_tab_index={select_tab_index}
     on_toggle_sidebar={() => (sidebar_open = !sidebar_open)}
     on_toggle_ide={() => (ide_mode = !ide_mode)}
@@ -635,6 +642,9 @@
         color: var(--text);
         font-weight: 600;
         box-shadow: inset 0 2px 0 var(--accent);
+    }
+    .tab.preview {
+        font-style: italic;
     }
     .tab-folder { font-size: 11px; color: var(--muted); font-weight: 400; }
     .tab-close { border: none; background: none; color: var(--muted); padding: 0 2px; }

@@ -12,7 +12,7 @@
     let {
         owner,
         name,
-        files,
+        files = [],
         can_toggle_ide = false,
         on_select_file,
         on_select_tab_index,
@@ -20,13 +20,13 @@
         on_toggle_ide,
         overview,
     }: {
-        owner: string;
-        name: string;
-        files: string[];
+        owner?: string;
+        name?: string;
+        files?: string[];
         can_toggle_ide?: boolean;
-        on_select_file: (path: string) => void;
-        on_select_tab_index: (index: number) => void;
-        on_toggle_sidebar: () => void;
+        on_select_file?: (path: string) => void;
+        on_select_tab_index?: (index: number) => void;
+        on_toggle_sidebar?: () => void;
         on_toggle_ide?: () => void;
         overview?: Snippet;
     } = $props();
@@ -52,42 +52,74 @@
         const trimmed = query.trim();
         const list: CommandAction[] = [];
 
-        const pr_match = trimmed.match(/^#?(\d+)$/);
-        if (pr_match?.[1]) {
-            const pr_num = pr_match[1];
+        if (owner && name) {
+            const pr_match = trimmed.match(/^#?(\d+)$/);
+            if (pr_match?.[1]) {
+                const pr_num = pr_match[1];
+                list.push({
+                    id: `pr-${pr_num}`,
+                    label: `Jump to PR #${pr_num}`,
+                    hint: `/${owner}/${name}/pull/${pr_num}`,
+                    run: () => router.visit(`/${encodeURIComponent(owner)}/${encodeURIComponent(name)}/pull/${pr_num}`),
+                });
+            }
+        }
+
+        const repo_match = trimmed.match(/^([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)$/);
+        if (repo_match?.[1] && repo_match?.[2]) {
+            const target_owner = repo_match[1];
+            const target_name = repo_match[2];
             list.push({
-                id: `pr-${pr_num}`,
-                label: `Jump to PR #${pr_num}`,
-                hint: `/${owner}/${name}/pull/${pr_num}`,
-                run: () => router.visit(`/${encodeURIComponent(owner)}/${encodeURIComponent(name)}/pull/${pr_num}`),
+                id: `repo-${target_owner}-${target_name}`,
+                label: `Open ${target_owner}/${target_name}`,
+                hint: `/${target_owner}/${target_name}`,
+                run: () => router.visit(`/${encodeURIComponent(target_owner)}/${encodeURIComponent(target_name)}`),
             });
         }
 
         const base: CommandAction[] = [
+            ...(owner && name
+                ? [
+                      {
+                          id: 'pulls',
+                          label: 'Go to Pull requests',
+                          hint: `/${owner}/${name}/pulls`,
+                          run: () => router.visit(`/${encodeURIComponent(owner)}/${encodeURIComponent(name)}/pulls`),
+                      },
+                      {
+                          id: 'repo',
+                          label: 'Go to Repository code',
+                          hint: `/${owner}/${name}`,
+                          run: () => router.visit(`/${encodeURIComponent(owner)}/${encodeURIComponent(name)}`),
+                      },
+                  ]
+                : []),
             {
-                id: 'pulls',
-                label: 'Go to Pull requests',
-                hint: `/${owner}/${name}/pulls`,
-                run: () => router.visit(`/${encodeURIComponent(owner)}/${encodeURIComponent(name)}/pulls`),
+                id: 'repositories',
+                label: 'Go to Repositories',
+                hint: '/repositories',
+                run: () => router.visit('/repositories'),
             },
-            {
-                id: 'repo',
-                label: 'Go to Repository code',
-                hint: `/${owner}/${name}`,
-                run: () => router.visit(`/${encodeURIComponent(owner)}/${encodeURIComponent(name)}`),
-            },
-            {
-                id: 'sidebar',
-                label: 'Toggle sidebar',
-                hint: '⌘B',
-                run: () => on_toggle_sidebar(),
-            },
-            {
-                id: 'peek',
-                label: 'Peek overview',
-                hint: '⌘O',
-                run: () => (peek_pinned = !peek_pinned),
-            },
+            ...(on_toggle_sidebar
+                ? [
+                      {
+                          id: 'sidebar',
+                          label: 'Toggle sidebar',
+                          hint: '⌘B',
+                          run: () => on_toggle_sidebar(),
+                      },
+                  ]
+                : []),
+            ...(overview
+                ? [
+                      {
+                          id: 'peek',
+                          label: 'Peek overview',
+                          hint: '⌘O',
+                          run: () => (peek_pinned = !peek_pinned),
+                      },
+                  ]
+                : []),
             ...(can_toggle_ide && on_toggle_ide
                 ? [
                       {
@@ -144,13 +176,13 @@
 
         const key = event.key.toLowerCase();
 
-        if (!event.shiftKey && key >= '1' && key <= '9') {
+        if (!event.shiftKey && key >= '1' && key <= '9' && on_select_tab_index) {
             event.preventDefault();
             on_select_tab_index(Number(key) - 1);
             return;
         }
 
-        if (key === 'b' && !event.shiftKey) {
+        if (key === 'b' && !event.shiftKey && on_toggle_sidebar) {
             event.preventDefault();
             on_toggle_sidebar();
             return;
@@ -162,13 +194,13 @@
             return;
         }
 
-        if (key === 'p' && !event.shiftKey) {
+        if (key === 'p' && !event.shiftKey && on_select_file && files.length > 0) {
             event.preventDefault();
             open_modal('quick_open');
             return;
         }
 
-        if (key === 'o' && !event.shiftKey) {
+        if (key === 'o' && !event.shiftKey && overview) {
             event.preventDefault();
             peek_pinned = !peek_pinned;
             peek_hover = false;
@@ -199,7 +231,7 @@
             event.preventDefault();
             if (modal === 'quick_open') {
                 const pick = quick_open_matches[selected_index];
-                if (pick) {
+                if (pick && on_select_file) {
                     on_select_file(pick);
                     modal = 'none';
                 }
@@ -270,7 +302,7 @@
                                     class="modal-item"
                                     class:selected={index === selected_index}
                                     onclick={() => {
-                                        on_select_file(path);
+                                        on_select_file?.(path);
                                         modal = 'none';
                                     }}
                                 >

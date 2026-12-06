@@ -9,6 +9,7 @@
         force_expand = false,
         default_expand_all = false,
         on_select,
+        on_pin,
         on_toggle_viewed,
         on_toggle_folder_viewed,
         on_toggle_flag,
@@ -19,6 +20,7 @@
         force_expand?: boolean;
         default_expand_all?: boolean;
         on_select: (path: string) => void;
+        on_pin?: (path: string) => void;
         on_toggle_viewed: (path: string) => void;
         on_toggle_folder_viewed: (paths: string[], mark_viewed: boolean) => void;
         on_toggle_flag: (path: string) => void;
@@ -77,6 +79,7 @@
             {can_track}
             on_toggle_dir={toggle_dir}
             {on_select}
+            {on_pin}
             {on_toggle_viewed}
             {on_toggle_folder_viewed}
             {on_toggle_flag}

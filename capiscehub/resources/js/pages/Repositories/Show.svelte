@@ -5,7 +5,7 @@
     import IdeOverlays from '@/components/IdeOverlays.svelte';
     import type { TreeFileItem } from '@/lib/file_tree';
     import { xsrf_headers } from '@/lib/http';
-    import { close_tab, open_tab, tab_labels, type TabState } from '@/lib/tabs';
+    import { close_tab, open_tab, pin_tab, tab_labels, type OpenTabOptions, type TabState } from '@/lib/tabs';
     import type { BlobResponse, Comment, ComprehensionSummary, FileComprehension, Repository, User } from '@/lib/types';
 
     let {
@@ -140,9 +140,13 @@
         }
     }
 
-    function select_file(path: string) {
-        tab_state = open_tab(tab_state, path);
+    function select_file(path: string, options: OpenTabOptions = {}) {
+        tab_state = open_tab(tab_state, path, options);
         void load_blob(path);
+    }
+
+    function pin_file(path: string) {
+        select_file(path, { pin: true });
     }
 
     function select_tab_index(index: number) {
@@ -151,15 +155,26 @@
     }
 
     async function mark_read_paths(paths: string[]) {
-        if (!can_track || !repository.id || !head_sha || paths.length === 0) return;
+        if (!can_track || !repository.id || paths.length === 0) return;
+        const hash_by_path = new Map(
+            comprehension.files.map((file) => [file.path, file.content_hash ?? head_sha ?? '']),
+        );
         await Promise.all(
-            paths.map((path) =>
-                fetch(`/api/repositories/${repository.id}/reads`, {
-                    method: 'POST',
-                    headers: xsrf_headers({ 'content-type': 'application/json' }),
-                    body: JSON.stringify({ branch, path, content_hash: head_sha, source: 'manual' }),
-                }),
-            ),
+            paths
+                .map((path) => ({ path, content_hash: hash_by_path.get(path) ?? head_sha ?? '' }))
+                .filter((entry) => entry.content_hash.length > 0)
+                .map((entry) =>
+                    fetch(`/api/repositories/${repository.id}/reads`, {
+                        method: 'POST',
+                        headers: xsrf_headers({ 'content-type': 'application/json' }),
+                        body: JSON.stringify({
+                            branch,
+                            path: entry.path,
+                            content_hash: entry.content_hash,
+                            source: 'manual',
+                        }),
+                    }),
+                ),
         );
         router.reload({ only: ['comprehension'] });
     }
@@ -259,7 +274,8 @@
                     active={tab_state.active}
                     {can_track}
                     force_expand={Boolean(search.trim()) || status_filter !== 'all'}
-                    on_select={select_file}
+                    on_select={(path) => select_file(path)}
+                    on_pin={pin_file}
                     on_toggle_viewed={(path) => void toggle_read_path(path)}
                     on_toggle_folder_viewed={(paths) => void mark_read_paths(paths)}
                     on_toggle_flag={toggle_flag}
@@ -278,7 +294,9 @@
                     aria-selected={tab_state.active === path}
                     class="tab"
                     class:active={tab_state.active === path}
+                    class:preview={tab_state.preview === path}
                     onclick={() => select_file(path)}
+                    ondblclick={() => (tab_state = pin_tab(tab_state, path))}
                     onkeydown={(event) => event.key === 'Enter' && select_file(path)}
                 >
                     <span>{label.name}</span>
@@ -341,7 +359,7 @@
     owner={repository.owner}
     name={repository.name}
     files={all_paths}
-    on_select_file={select_file}
+    on_select_file={(path) => select_file(path, { pin: true, pin_current: true })}
     on_select_tab_index={select_tab_index}
     on_toggle_sidebar={() => (sidebar_open = !sidebar_open)}
 >
@@ -496,6 +514,9 @@
         color: var(--text);
         font-weight: 600;
         box-shadow: inset 0 2px 0 var(--accent);
+    }
+    .tab.preview {
+        font-style: italic;
     }
     .tab-folder { font-size: 11px; color: var(--muted); font-weight: 400; }
     .tab-close { border: none; background: none; color: var(--muted); padding: 0 2px; }

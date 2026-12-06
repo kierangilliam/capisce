@@ -1,5 +1,6 @@
 <script lang="ts">
     import { inertia, router } from '@inertiajs/svelte';
+    import IdeOverlays from '@/components/IdeOverlays.svelte';
     import { xsrf_headers } from '@/lib/http';
     import type { GitHubUserRepository, Repository, User } from '@/lib/types';
 
@@ -215,6 +216,8 @@
         </section>
     {/if}
 </main>
+
+<IdeOverlays />
 
 <style>
     .topbar {

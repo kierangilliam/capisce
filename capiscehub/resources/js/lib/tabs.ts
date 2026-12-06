@@ -1,6 +1,14 @@
 export type TabState = {
     tabs: string[];
     active: string | undefined;
+    preview?: string;
+};
+
+export type OpenTabOptions = {
+    /** Pin the target tab so future single-clicks do not replace it. */
+    pin?: boolean;
+    /** Pin the currently active tab before opening the target (e.g. jump-to-definition / quick open). */
+    pin_current?: boolean;
 };
 
 export type TabLabel = {
@@ -8,19 +16,45 @@ export type TabLabel = {
     folder?: string;
 };
 
-export function open_tab(state: TabState, path: string): TabState {
-    if (state.tabs.includes(path)) {
-        return state.active === path ? state : { tabs: state.tabs, active: path };
+export function open_tab(state: TabState, path: string, options: OpenTabOptions = {}): TabState {
+    let preview = state.preview;
+    if (options.pin_current && preview && preview === state.active) {
+        preview = undefined;
     }
-    return { tabs: [...state.tabs, path], active: path };
+
+    if (state.tabs.includes(path)) {
+        const next_preview = options.pin && preview === path ? undefined : preview;
+        return { tabs: state.tabs, active: path, preview: next_preview };
+    }
+
+    if (options.pin) {
+        return { tabs: [...state.tabs, path], active: path, preview };
+    }
+
+    if (preview) {
+        const preview_index = state.tabs.indexOf(preview);
+        if (preview_index >= 0) {
+            const tabs = [...state.tabs];
+            tabs[preview_index] = path;
+            return { tabs, active: path, preview: path };
+        }
+    }
+
+    return { tabs: [...state.tabs, path], active: path, preview: path };
+}
+
+export function pin_tab(state: TabState, path: string): TabState {
+    if (state.preview !== path) return state;
+    return { tabs: state.tabs, active: state.active, preview: undefined };
 }
 
 export function close_tab(state: TabState, path: string): TabState {
     const index = state.tabs.indexOf(path);
     if (index < 0) return state;
     const tabs = state.tabs.filter((entry) => entry !== path);
-    if (state.active !== path) return { tabs, active: state.active };
-    return { tabs, active: tabs[index] ?? tabs[index - 1] };
+    const preview = state.preview === path ? undefined : state.preview;
+    if (state.active !== path) return { tabs, active: state.active, preview };
+    return { tabs, active: tabs[index] ?? tabs[index - 1], preview };
 }
 
 export function tab_labels(paths: string[]): Map<string, TabLabel> {

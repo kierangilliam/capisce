@@ -8,6 +8,7 @@ use crate::services::capisce_config::CompiledCapisceConfig;
 #[derive(Debug, Clone, Serialize)]
 pub struct FileComprehension {
     pub path: String,
+    pub content_hash: Option<String>,
     pub auto_viewed: bool,
     pub read: bool,
     pub changed_since_read: bool,
@@ -59,11 +60,13 @@ pub fn summarize_comprehension(
     let mut files = Vec::with_capacity(paths.len());
 
     for path in paths {
+        let current_hash = hashes.get(path);
         let auto_viewed = config.is_viewed_by_default(path);
         if auto_viewed {
             auto_viewed_files += 1;
             files.push(FileComprehension {
                 path: path.clone(),
+                content_hash: current_hash.cloned(),
                 auto_viewed: true,
                 read: true,
                 changed_since_read: false,
@@ -72,7 +75,6 @@ pub fn summarize_comprehension(
         }
 
         total_files += 1;
-        let current_hash = hashes.get(path);
         let recorded = file_reads.get(path.as_str());
         let (read, changed) = match (recorded, current_hash) {
             (Some(entry), Some(hash)) if entry.content_hash == *hash => (true, false),
@@ -90,6 +92,7 @@ pub fn summarize_comprehension(
 
         files.push(FileComprehension {
             path: path.clone(),
+            content_hash: current_hash.cloned(),
             auto_viewed: false,
             read,
             changed_since_read: changed,

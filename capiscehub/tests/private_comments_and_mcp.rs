@@ -1,5 +1,5 @@
 use app::models::{AgentToken, Comment, Repository, User};
-use app::services::git_repository::content_hash;
+use app::services::github_client::sha256_hex;
 use laravel::model::{create, update};
 use laravel::testing::prelude::*;
 
@@ -59,7 +59,7 @@ async fn private_comments_are_scoped_to_user_and_accessible_via_mcp(app: Applica
     create!(AgentToken {
         user_id: alice.id,
         name: "Local agent",
-        token_hash: content_hash(raw_token),
+        token_hash: sha256_hex(raw_token),
     })
     .await
     .unwrap();

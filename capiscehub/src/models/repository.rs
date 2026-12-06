@@ -8,7 +8,6 @@ pub struct Repository {
     pub name: String,
     #[default]
     pub default_branch: String,
-    pub local_path: Option<String>,
     pub github_installation_id: Option<i64>,
     pub last_synced_sha: Option<String>,
     pub created_at: Timestamp,

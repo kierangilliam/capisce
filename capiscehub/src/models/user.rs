@@ -1,5 +1,6 @@
-use laravel::auth::social::Provider;
+use laravel::auth::social::{Provider, Token};
 use laravel::auth::{Authenticatable, RememberToken};
+use laravel::crypt::Encrypted;
 use laravel::hash::PasswordHash;
 use laravel::model::{Faker, IntoCreate, create, factory, model};
 use laravel::time::Timestamp;
@@ -17,6 +18,8 @@ pub struct User {
     pub provider_id: Option<String>,
     pub github_login: Option<String>,
     pub avatar_url: Option<String>,
+    #[serde(skip)]
+    pub github_token: Option<Encrypted<Token>>,
     #[serde(skip)]
     pub remember_token: Option<RememberToken>,
     pub created_at: Timestamp,

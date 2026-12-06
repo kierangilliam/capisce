@@ -9,7 +9,7 @@ use crate::models::User;
 #[laravel::auth::page(login)]
 pub async fn redirect() -> laravel::Result<Redirect> {
     social::provider(Provider::GITHUB)
-        .scopes(["read:user", "user:email"])
+        .scopes(["read:user", "user:email", "repo"])
         .redirect()
 }
 
@@ -45,6 +45,7 @@ async fn find_or_create_user(profile: &social::User) -> laravel::Result<Option<U
             name,
             github_login,
             avatar_url,
+            github_token: Some(profile.token.clone()),
         })
         .await?;
         return Ok(Some(existing));
@@ -60,6 +61,7 @@ async fn find_or_create_user(profile: &social::User) -> laravel::Result<Option<U
             provider_id: Some(profile.id.clone()),
             github_login,
             avatar_url,
+            github_token: Some(profile.token.clone()),
             email_verified_at: Some(laravel::now()),
         })
         .await?;
@@ -74,6 +76,7 @@ async fn find_or_create_user(profile: &social::User) -> laravel::Result<Option<U
         provider_id: Some(profile.id.clone()),
         github_login,
         avatar_url,
+        github_token: Some(profile.token.clone()),
     })
     .await?;
 

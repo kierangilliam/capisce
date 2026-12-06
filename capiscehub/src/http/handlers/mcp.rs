@@ -4,7 +4,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::models::{AgentToken, Comment, Repository};
-use crate::services::git_repository::content_hash;
+use crate::services::github_client::sha256_hex;
 
 #[derive(Debug, Deserialize)]
 struct JsonRpcRequest {
@@ -49,7 +49,7 @@ async fn authenticate_token(request: &Request) -> laravel::Result<u64> {
         .and_then(|value| value.strip_prefix("Bearer "))
         .ok_or_else(|| laravel::abort(401))?;
 
-    let hash = content_hash(header.trim());
+    let hash = sha256_hex(header.trim());
     let Some(mut token) = AgentToken::query()
         .filter(AgentToken::token_hash.eq(hash))
         .first()

@@ -12,6 +12,7 @@ pub async fn migrate(tx: &mut AnyTransaction<'_>) -> laravel::Result<()> {
             table.string("provider_id").nullable();
             table.string("github_login").nullable();
             table.string("avatar_url").nullable();
+            table.text("github_token").nullable();
             table.remember_token();
             table.timestamps();
 

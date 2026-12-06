@@ -127,24 +127,59 @@ pub async fn index(auth: Auth<User>) -> laravel::Result<Page> {
     ))
 }
 
-pub async fn store(Valid(input): Valid<NewRepository>) -> laravel::Result<Json<Repository>> {
+pub async fn store(
+    Authenticated(user): Authenticated<User>,
+    Valid(input): Valid<NewRepository>,
+) -> laravel::Result<Response> {
+    let owner = input.owner.trim().to_string();
+    let name = input.name.trim().to_string();
+    let token = resolve_token(Some(&user));
+
+    let gh_repo =
+        match github_cache::get_repository(token.as_deref(), Some(user.id), &owner, &name).await {
+            Ok(Some(repo)) => repo,
+            Ok(None) | Err(github_client::GitHubApiError::Status(404)) => {
+                return Ok((
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    Json(serde_json::json!({
+                        "message": format!(
+                            "Repository {owner}/{name} was not found on GitHub, or your account does not have access to it."
+                        )
+                    })),
+                )
+                    .into_response());
+            }
+            Err(_) => {
+                return Ok((
+                    StatusCode::BAD_GATEWAY,
+                    Json(serde_json::json!({
+                        "message": "Could not verify the repository with GitHub right now. Try again in a moment."
+                    })),
+                )
+                    .into_response());
+            }
+        };
+
     let existing = Repository::query()
-        .filter(Repository::owner.eq(&input.owner) & Repository::name.eq(&input.name))
+        .filter(Repository::owner.eq(&owner) & Repository::name.eq(&name))
         .first()
         .await?;
 
     if let Some(repo) = existing {
-        return Ok(Json(repo));
+        return Ok(Json(repo).into_response());
     }
 
     let repository = create!(Repository {
-        owner: input.owner,
-        name: input.name,
-        default_branch: input.default_branch.unwrap_or_else(|| "main".to_string()),
+        owner,
+        name,
+        default_branch: input
+            .default_branch
+            .filter(|branch| !branch.trim().is_empty())
+            .unwrap_or(gh_repo.default_branch),
     })
     .await?;
 
-    Ok(Json(repository))
+    Ok(Json(repository).into_response())
 }
 
 pub async fn destroy(

@@ -100,8 +100,12 @@ pub fn key_for_rendered_blob(
     )
 }
 
-pub fn key_for_pulls(scope: CacheScope, owner: &str, name: &str) -> String {
-    format!("v1:gh:{}:pulls:{}", scope.key_segment(), repo_hash(owner, name))
+pub fn key_for_pulls(scope: CacheScope, owner: &str, name: &str, state: &str) -> String {
+    format!(
+        "v1:gh:{}:pulls:{}:{state}",
+        scope.key_segment(),
+        repo_hash(owner, name)
+    )
 }
 
 pub fn key_for_pull(scope: CacheScope, owner: &str, name: &str, number: u64) -> String {
@@ -207,13 +211,14 @@ pub async fn list_pulls(
     token: Option<&str>,
     owner: &str,
     name: &str,
+    state: &str,
 ) -> Result<Vec<GitHubPullRequest>, GitHubApiError> {
-    let key = key_for_pulls(scope, owner, name);
+    let key = key_for_pulls(scope, owner, name, state);
     if let Ok(Some(pulls)) = cache::get::<Vec<GitHubPullRequest>>(&key).await {
         return Ok(pulls);
     }
 
-    let pulls = github_client::list_pulls(token, owner, name).await?;
+    let pulls = github_client::list_pulls(token, owner, name, state).await?;
     let _ = cache::put(&key, &pulls, METADATA_TTL).await;
     Ok(pulls)
 }

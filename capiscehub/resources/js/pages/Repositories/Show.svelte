@@ -22,6 +22,8 @@
 
     let ide_mode = $state(true);
     let search = $state('');
+    let status_filter = $state<'all' | 'unread' | 'changed'>('all');
+    let collapse_token = $state(0);
     let tab_state = $state<TabState>({ tabs: [], active: undefined });
     let blobs = $state<Record<string, BlobResponse>>({});
     let loading_path = $state<string | null>(null);
@@ -30,11 +32,27 @@
 
     let can_track = $derived(Boolean(user && repository.id !== null));
     let filtered_files = $derived(
-        comprehension.files.filter((file) => file.path.toLowerCase().includes(search.trim().toLowerCase())),
+        comprehension.files.filter((file) => {
+            if (can_track && status_filter === 'unread' && file.read) return false;
+            if (can_track && status_filter === 'changed' && !file.changed_since_read) return false;
+            const needle = search.trim().toLowerCase();
+            if (!needle) return true;
+            return file.path.toLowerCase().includes(needle);
+        }),
     );
     let labels = $derived(tab_labels(tab_state.tabs));
     let active_file = $derived(comprehension.files.find((file) => file.path === tab_state.active));
     let active_comments = $derived(comments.filter((comment) => comment.path === tab_state.active));
+    let asset_context = $derived(
+        active_file
+            ? {
+                  owner: repository.owner,
+                  name: repository.name,
+                  git_ref: head_sha ?? branch,
+                  file_path: active_file.path,
+              }
+            : undefined,
+    );
 
     function pick_default_file(files: FileComprehension[]): FileComprehension | undefined {
         const markdown_readme = files.find((file) => /^readme\.(md|markdown|mdx)$/i.test(file.path));
@@ -163,13 +181,54 @@
 
 <div class="workbench" class:ide={ide_mode}>
     <aside class="sidebar">
-        <div class="sidebar-search">
+        <div class="sidebar-header">
+            <div class="sidebar-title-row">
+                <span class="sidebar-title">Explorer</span>
+                <button
+                    type="button"
+                    class="collapse-btn"
+                    title="Collapse all folders"
+                    onclick={() => (collapse_token += 1)}
+                >
+                    Collapse
+                </button>
+            </div>
             <input type="search" placeholder="Filter files…" bind:value={search} />
+            {#if can_track}
+                <div class="filter-pills" role="group" aria-label="Filter by read status">
+                    <button
+                        type="button"
+                        class="filter-pill"
+                        class:active={status_filter === 'all'}
+                        onclick={() => (status_filter = 'all')}
+                    >
+                        All
+                    </button>
+                    <button
+                        type="button"
+                        class="filter-pill"
+                        class:active={status_filter === 'unread'}
+                        onclick={() => (status_filter = 'unread')}
+                    >
+                        Unread
+                    </button>
+                    <button
+                        type="button"
+                        class="filter-pill"
+                        class:active={status_filter === 'changed'}
+                        onclick={() => (status_filter = 'changed')}
+                    >
+                        Changed
+                    </button>
+                </div>
+            {/if}
         </div>
         <FileTree
             files={filtered_files}
             active={tab_state.active}
             {can_track}
+            force_expand={Boolean(search.trim()) || status_filter !== 'all'}
+            {collapse_token}
             on_select={select_file}
             on_toggle_read={(file) => void toggle_read(file)}
         />
@@ -228,6 +287,7 @@
                 error={blob_error}
                 comments={active_comments}
                 can_comment={can_track}
+                {asset_context}
                 on_add_comment={add_comment}
                 on_resolve_comment={resolve_comment}
             />
@@ -310,20 +370,67 @@
         border-right: 1px solid var(--border);
         background: var(--surface-muted);
     }
-    .sidebar-search {
-        padding: 12px;
+    .sidebar-header {
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+        padding: 10px 10px 8px;
         position: sticky;
         top: 0;
         background: var(--surface-muted);
+        border-bottom: 1px solid var(--border-muted);
         z-index: 1;
     }
-    .sidebar-search input {
+    .sidebar-title-row {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+    }
+    .sidebar-title {
+        font-size: 11px;
+        font-weight: 700;
+        letter-spacing: 0.06em;
+        text-transform: uppercase;
+        color: var(--muted);
+    }
+    .collapse-btn {
+        border: none;
+        background: none;
+        padding: 0 4px;
+        font-size: 11px;
+        color: var(--muted);
+        cursor: pointer;
+    }
+    .collapse-btn:hover { color: var(--text); }
+    .sidebar-header input {
         width: 100%;
-        height: 30px;
-        padding: 0 10px;
+        height: 28px;
+        padding: 0 9px;
         border: 1px solid var(--border);
         border-radius: var(--radius);
         background: var(--surface);
+        font-size: 12.5px;
+    }
+    .filter-pills {
+        display: flex;
+        gap: 4px;
+    }
+    .filter-pill {
+        flex: 1;
+        height: 24px;
+        border: 1px solid var(--border);
+        border-radius: var(--radius);
+        background: var(--surface);
+        color: var(--muted);
+        font-size: 11.5px;
+        font-weight: 500;
+        cursor: pointer;
+    }
+    .filter-pill.active {
+        background: #ddf4ff;
+        border-color: #54aeff;
+        color: var(--accent);
+        font-weight: 600;
     }
     .editor-area {
         display: flex;

@@ -33,6 +33,7 @@ pub struct GitHubPullRequest {
     pub title: String,
     pub state: String,
     pub draft: bool,
+    pub merged: bool,
     pub html_url: String,
     pub user_login: String,
     pub head_ref: String,
@@ -100,6 +101,7 @@ struct PullRequestApiItem {
     state: String,
     #[serde(default)]
     draft: bool,
+    merged_at: Option<String>,
     html_url: String,
     updated_at: String,
     user: Option<PullUser>,
@@ -259,12 +261,39 @@ pub async fn read_file(
     Ok(Some(response.text().to_string()))
 }
 
+pub async fn read_file_bytes(
+    token: Option<&str>,
+    owner: &str,
+    name: &str,
+    git_ref: &str,
+    path: &str,
+) -> Result<Option<Vec<u8>>, GitHubApiError> {
+    let url = format!("{GITHUB_API}/repos/{owner}/{name}/contents/{path}?ref={git_ref}");
+    let response = send_get(&url, token, "application/vnd.github.raw+json").await?;
+
+    let status = response.status().as_u16();
+    if status == 404 {
+        return Ok(None);
+    }
+    if !response.successful() {
+        return Err(GitHubApiError::Status(status));
+    }
+
+    Ok(Some(response.bytes().to_vec()))
+}
+
 pub async fn list_pulls(
     token: Option<&str>,
     owner: &str,
     name: &str,
+    state_filter: &str,
 ) -> Result<Vec<GitHubPullRequest>, GitHubApiError> {
-    let url = format!("{GITHUB_API}/repos/{owner}/{name}/pulls?state=open&per_page=50");
+    let api_state = match state_filter {
+        "closed" | "merged" => "closed",
+        "all" => "all",
+        _ => "open",
+    };
+    let url = format!("{GITHUB_API}/repos/{owner}/{name}/pulls?state={api_state}&per_page=50");
     let response = send_get(&url, token, "application/vnd.github+json").await?;
 
     let status = response.status().as_u16();
@@ -276,13 +305,14 @@ pub async fn list_pulls(
         .json()
         .map_err(|error| GitHubApiError::Request(error.to_string()))?;
 
-    Ok(items
+    let mut pulls: Vec<GitHubPullRequest> = items
         .into_iter()
         .map(|item| GitHubPullRequest {
             number: item.number,
             title: item.title,
             state: item.state,
             draft: item.draft,
+            merged: item.merged_at.is_some(),
             html_url: item.html_url,
             user_login: item
                 .user
@@ -292,7 +322,16 @@ pub async fn list_pulls(
             base_ref: item.base.git_ref,
             updated_at: item.updated_at,
         })
-        .collect())
+        .collect();
+
+    match state_filter {
+        "merged" => pulls.retain(|pull| pull.merged),
+        "closed" => pulls.retain(|pull| !pull.merged),
+        "open" => pulls.retain(|pull| pull.state == "open" && !pull.merged),
+        _ => {}
+    }
+
+    Ok(pulls)
 }
 
 pub async fn get_pull(

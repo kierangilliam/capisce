@@ -51,7 +51,16 @@
             ? files.find((file) => file.filename === tab_state.active) ?? null
             : null,
     );
-    let rendered_body = $derived(pull.body ? render_markdown(pull.body) : '');
+    let rendered_body = $derived(
+        pull.body
+            ? render_markdown(pull.body, {
+                  owner: repository.owner,
+                  name: repository.name,
+                  git_ref: pull.head_sha,
+                  file_path: 'README.md',
+              })
+            : '',
+    );
 
     function select_file(filename: string) {
         if (ide_mode) {

@@ -1,5 +1,6 @@
 <script lang="ts">
     import { highlight_line } from '@/lib/highlight';
+    import { is_markdown_path, render_markdown } from '@/lib/markdown';
     import type { BlobResponse, Comment } from '@/lib/types';
 
     let {
@@ -7,6 +8,7 @@
         loading,
         error,
         comments,
+        can_comment = true,
         on_add_comment,
         on_resolve_comment,
     }: {
@@ -14,6 +16,7 @@
         loading: boolean;
         error: string | null;
         comments: Comment[];
+        can_comment?: boolean;
         on_add_comment: (line: number, body: string, parent_id?: number) => Promise<void>;
         on_resolve_comment: (comment_id: number) => Promise<void>;
     } = $props();
@@ -23,6 +26,15 @@
     let draft = $state('');
     let saving = $state(false);
 
+    $effect(() => {
+        if (blob?.path) {
+            show_raw = false;
+            composing_line = null;
+        }
+    });
+
+    let is_markdown = $derived(blob ? is_markdown_path(blob.path) && !blob.transformed : false);
+    let rendered_markdown = $derived(blob && is_markdown && !show_raw ? render_markdown(blob.raw) : '');
     let displayed = $derived(blob ? (show_raw || !blob.transformed ? blob.raw : blob.transformed) : '');
     let lines = $derived(displayed ? displayed.split('\n') : []);
 
@@ -55,90 +67,108 @@
                 {show_raw ? 'Show Pseudocode' : 'Show Raw'}
             </button>
         </div>
+    {:else if is_markdown}
+        <div class="transform-bar">
+            <span>Markdown</span>
+            <button type="button" class="toggle-raw" onclick={() => (show_raw = !show_raw)}>
+                {show_raw ? 'Preview' : 'Raw'}
+            </button>
+        </div>
     {/if}
     {#if blob.transform_error}
         <p class="note error">Transform error: {blob.transform_error}</p>
     {/if}
-    <div class="code-scroll">
-        <table class="code-table">
-            <tbody>
-                {#each lines as line_text, index (index)}
-                    {@const line_number = index + 1}
-                    {@const line_comments = comments_for(line_number)}
-                    <tr class="code-row">
-                        <td class="gutter">{line_number}</td>
-                        <td class="code-cell">
-                            <button
-                                type="button"
-                                class="comment-btn"
-                                title="Leave a private note for your agent on line {line_number}"
-                                onclick={() => {
-                                    composing_line = line_number;
-                                    draft = '';
-                                }}
-                            >
-                                +
-                            </button>
-                            <!-- eslint-disable-next-line svelte/no-at-html-tags -->
-                            {@html highlight_line(line_text) || '&nbsp;'}
-                        </td>
-                    </tr>
-                    {#if line_comments.length > 0 || composing_line === line_number}
-                        <tr class="comment-row">
-                            <td colspan="2">
-                                <div class="comment-stack">
-                                    {#each line_comments as comment (comment.id)}
-                                        <div class="comment-card">
-                                            <div class="comment-meta">
-                                                <span class="badge">{comment.author_kind === 'agent' ? 'Agent' : 'Private note'}</span>
-                                                <button
-                                                    type="button"
-                                                    class="resolve-btn"
-                                                    onclick={() => void on_resolve_comment(comment.id)}
-                                                >
-                                                    Resolve
-                                                </button>
-                                            </div>
-                                            <div class="comment-body">{comment.body}</div>
-                                        </div>
-                                    {/each}
-                                    {#if composing_line === line_number}
-                                        <div class="comment-card composer">
-                                            <textarea
-                                                rows="2"
-                                                placeholder="Leave a private comment for your agent… (⌘Enter to save)"
-                                                bind:value={draft}
-                                                onkeydown={(event) => {
-                                                    if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) {
-                                                        event.preventDefault();
-                                                        void submit_comment(line_number);
-                                                    }
-                                                    if (event.key === 'Escape') composing_line = null;
-                                                }}
-                                            ></textarea>
-                                            <div class="composer-actions">
-                                                <button type="button" class="cancel-btn" onclick={() => (composing_line = null)}>
-                                                    Cancel
-                                                </button>
-                                                <button
-                                                    type="button"
-                                                    class="save-btn"
-                                                    disabled={!draft.trim() || saving}
-                                                    onclick={() => void submit_comment(line_number)}
-                                                >
-                                                    {saving ? 'Saving…' : 'Save for agent'}
-                                                </button>
-                                            </div>
-                                        </div>
-                                    {/if}
-                                </div>
+    {#if is_markdown && !show_raw}
+        <div class="markdown-scroll">
+            <article class="markdown-body">
+                <!-- eslint-disable-next-line svelte/no-at-html-tags -->
+                {@html rendered_markdown}
+            </article>
+        </div>
+    {:else}
+        <div class="code-scroll">
+            <table class="code-table">
+                <tbody>
+                    {#each lines as line_text, index (index)}
+                        {@const line_number = index + 1}
+                        {@const line_comments = comments_for(line_number)}
+                        <tr class="code-row">
+                            <td class="gutter">{line_number}</td>
+                            <td class="code-cell">
+                                {#if can_comment}
+                                    <button
+                                        type="button"
+                                        class="comment-btn"
+                                        title="Leave a private note for your agent on line {line_number}"
+                                        onclick={() => {
+                                            composing_line = line_number;
+                                            draft = '';
+                                        }}
+                                    >
+                                        +
+                                    </button>
+                                {/if}
+                                <!-- eslint-disable-next-line svelte/no-at-html-tags -->
+                                {@html highlight_line(line_text) || '&nbsp;'}
                             </td>
                         </tr>
-                    {/if}
-                {/each}
-            </tbody>
-        </table>
-    </div>
+                        {#if line_comments.length > 0 || composing_line === line_number}
+                            <tr class="comment-row">
+                                <td colspan="2">
+                                    <div class="comment-stack">
+                                        {#each line_comments as comment (comment.id)}
+                                            <div class="comment-card">
+                                                <div class="comment-meta">
+                                                    <span class="badge">{comment.author_kind === 'agent' ? 'Agent' : 'Private note'}</span>
+                                                    <button
+                                                        type="button"
+                                                        class="resolve-btn"
+                                                        onclick={() => void on_resolve_comment(comment.id)}
+                                                    >
+                                                        Resolve
+                                                    </button>
+                                                </div>
+                                                <div class="comment-body">{comment.body}</div>
+                                            </div>
+                                        {/each}
+                                        {#if composing_line === line_number}
+                                            <div class="comment-card composer">
+                                                <textarea
+                                                    rows="2"
+                                                    placeholder="Leave a private comment for your agent… (⌘Enter to save)"
+                                                    bind:value={draft}
+                                                    onkeydown={(event) => {
+                                                        if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) {
+                                                            event.preventDefault();
+                                                            void submit_comment(line_number);
+                                                        }
+                                                        if (event.key === 'Escape') composing_line = null;
+                                                    }}
+                                                ></textarea>
+                                                <div class="composer-actions">
+                                                    <button type="button" class="cancel-btn" onclick={() => (composing_line = null)}>
+                                                        Cancel
+                                                    </button>
+                                                    <button
+                                                        type="button"
+                                                        class="save-btn"
+                                                        disabled={!draft.trim() || saving}
+                                                        onclick={() => void submit_comment(line_number)}
+                                                    >
+                                                        {saving ? 'Saving…' : 'Save for agent'}
+                                                    </button>
+                                                </div>
+                                            </div>
+                                        {/if}
+                                    </div>
+                                </td>
+                            </tr>
+                        {/if}
+                    {/each}
+                </tbody>
+            </table>
+        </div>
+    {/if}
 {/if}
 
 <style>
@@ -161,6 +191,88 @@
         background: var(--surface);
         font-size: 12px;
     }
+    .markdown-scroll {
+        flex: 1;
+        min-height: 0;
+        overflow: auto;
+        padding: 28px 36px 48px;
+        background: var(--surface);
+    }
+    .markdown-body {
+        max-width: 820px;
+        font-size: 15px;
+        line-height: 1.65;
+        color: var(--text);
+    }
+    .markdown-body :global(h1),
+    .markdown-body :global(h2),
+    .markdown-body :global(h3),
+    .markdown-body :global(h4) {
+        margin: 1.4em 0 0.6em;
+        line-height: 1.25;
+        font-weight: 600;
+    }
+    .markdown-body :global(h1) {
+        font-size: 28px;
+        padding-bottom: 0.3em;
+        border-bottom: 1px solid var(--border-muted);
+        margin-top: 0;
+    }
+    .markdown-body :global(h2) {
+        font-size: 21px;
+        padding-bottom: 0.25em;
+        border-bottom: 1px solid var(--border-muted);
+    }
+    .markdown-body :global(h3) { font-size: 17px; }
+    .markdown-body :global(p) { margin: 0 0 1em; }
+    .markdown-body :global(ul),
+    .markdown-body :global(ol) {
+        margin: 0 0 1em;
+        padding-left: 1.6em;
+    }
+    .markdown-body :global(li) { margin-bottom: 0.25em; }
+    .markdown-body :global(code) {
+        padding: 0.15em 0.35em;
+        border-radius: 4px;
+        background: var(--surface-muted);
+        font-family: var(--mono);
+        font-size: 0.88em;
+    }
+    .markdown-body :global(pre) {
+        overflow-x: auto;
+        padding: 12px 14px;
+        margin: 0 0 1em;
+        border: 1px solid var(--border-muted);
+        border-radius: var(--radius);
+        background: var(--surface-muted);
+        font-family: var(--mono);
+        font-size: 12.5px;
+        line-height: 1.5;
+    }
+    .markdown-body :global(pre code) {
+        padding: 0;
+        background: transparent;
+        font-size: inherit;
+    }
+    .markdown-body :global(blockquote) {
+        margin: 0 0 1em;
+        padding: 0 1em;
+        border-left: 3px solid var(--border);
+        color: var(--muted);
+    }
+    .markdown-body :global(table) {
+        border-collapse: collapse;
+        margin: 0 0 1em;
+        width: 100%;
+    }
+    .markdown-body :global(th),
+    .markdown-body :global(td) {
+        padding: 6px 12px;
+        border: 1px solid var(--border);
+        text-align: left;
+    }
+    .markdown-body :global(th) { background: var(--surface-muted); font-weight: 600; }
+    .markdown-body :global(img) { max-width: 100%; height: auto; }
     .code-scroll {
         flex: 1;
         min-height: 0;

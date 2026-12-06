@@ -1,8 +1,10 @@
 use std::collections::HashMap;
 
+use laravel::auth::Auth;
 use laravel::inertia::{self, Page, props};
 use laravel::model::create;
 use laravel::prelude::*;
+use serde::Serialize;
 
 use crate::models::{BranchRead, Repository, User};
 use crate::services::capisce_config::CompiledCapisceConfig;
@@ -17,6 +19,63 @@ pub struct NewRepository {
     #[validate(required)]
     pub name: String,
     pub default_branch: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct RepositoryView {
+    pub id: Option<u64>,
+    pub owner: String,
+    pub name: String,
+    pub default_branch: String,
+    pub description: Option<String>,
+    pub html_url: String,
+}
+
+impl From<Repository> for RepositoryView {
+    fn from(repo: Repository) -> Self {
+        let html_url = format!("https://github.com/{}/{}", repo.owner, repo.name);
+        Self {
+            id: Some(repo.id),
+            owner: repo.owner,
+            name: repo.name,
+            default_branch: repo.default_branch,
+            description: None,
+            html_url,
+        }
+    }
+}
+
+fn resolve_token(user: Option<&User>) -> Option<String> {
+    user.and_then(|u| u.github_token.as_ref().map(|token| token.access.clone()))
+        .or_else(github_client::public_token)
+}
+
+async fn resolve_repository(
+    owner: &str,
+    name: &str,
+    token: Option<&str>,
+) -> laravel::Result<RepositoryView> {
+    if let Some(repository) = Repository::query()
+        .filter(Repository::owner.eq(owner) & Repository::name.eq(name))
+        .first()
+        .await?
+    {
+        return Ok(RepositoryView::from(repository));
+    }
+
+    match github_client::get_repository(token, owner, name).await {
+        Ok(Some(gh_repo)) => Ok(RepositoryView {
+            id: None,
+            owner: owner.to_string(),
+            name: name.to_string(),
+            default_branch: gh_repo.default_branch,
+            description: gh_repo.description,
+            html_url: gh_repo.html_url,
+        }),
+        Ok(None) => Err(laravel::abort(404)),
+        Err(github_client::GitHubApiError::Status(404)) => Err(laravel::abort(404)),
+        Err(_) => Err(laravel::abort(502)),
+    }
 }
 
 pub async fn index() -> laravel::Result<Page> {
@@ -47,15 +106,11 @@ pub async fn store(Valid(input): Valid<NewRepository>) -> laravel::Result<Json<R
 
 pub async fn show(
     Params((owner, name)): Params<(String, String)>,
-    Authenticated(user): Authenticated<User>,
+    auth: Auth<User>,
 ) -> laravel::Result<Page> {
-    let Some(repository) = Repository::query()
-        .filter(Repository::owner.eq(&owner) & Repository::name.eq(&name))
-        .first()
-        .await?
-    else {
-        return Err(laravel::abort(404));
-    };
+    let user = auth.user().await?;
+    let token = resolve_token(user.as_ref());
+    let repository = resolve_repository(&owner, &name, token.as_deref()).await?;
 
     let branch = repository.default_branch.clone();
     let mut head_sha: Option<String> = None;
@@ -63,17 +118,25 @@ pub async fn show(
     let mut hashes: HashMap<String, String> = HashMap::new();
     let mut config = CompiledCapisceConfig::default();
 
-    if let Some(token) = &user.github_token
-        && let Ok(sha) = github_client::resolve_branch_sha(&token.access, &owner, &name, &branch).await
+    if let Ok(sha) =
+        github_client::resolve_branch_sha(token.as_deref(), &owner, &name, &branch).await
     {
         head_sha = Some(sha.clone());
-        if let Ok(Some(toml_text)) =
-            github_client::read_file(&token.access, &owner, &name, &sha, ".capisce/config.toml").await
+        if let Ok(Some(toml_text)) = github_client::read_file(
+            token.as_deref(),
+            &owner,
+            &name,
+            &sha,
+            ".capisce/config.toml",
+        )
+        .await
             && let Ok(parsed) = CompiledCapisceConfig::parse(&toml_text)
         {
             config = parsed;
         }
-        if let Ok(tree) = github_client::list_tree(&token.access, &owner, &name, &sha).await {
+        if let Ok(tree) =
+            github_client::list_tree(token.as_deref(), &owner, &name, &sha).await
+        {
             for entry in tree {
                 hashes.insert(entry.path.clone(), entry.sha);
                 paths.push(entry.path);
@@ -81,16 +144,21 @@ pub async fn show(
         }
     }
 
-    let reads = BranchRead::query()
-        .filter(
-            BranchRead::repository_id.eq(repository.id)
-                & BranchRead::user_id.eq(user.id)
-                & BranchRead::branch.eq(&branch),
-        )
-        .get()
-        .await?;
+    let marks: Vec<ReadMark> = match (user.as_ref(), repository.id) {
+        (Some(signed_in), Some(repo_id)) => BranchRead::query()
+            .filter(
+                BranchRead::repository_id.eq(repo_id)
+                    & BranchRead::user_id.eq(signed_in.id)
+                    & BranchRead::branch.eq(&branch),
+            )
+            .get()
+            .await?
+            .iter()
+            .map(ReadMark::from)
+            .collect(),
+        _ => Vec::new(),
+    };
 
-    let marks: Vec<ReadMark> = reads.iter().map(ReadMark::from).collect();
     let comprehension = summarize_comprehension(&paths, &hashes, &marks, &config);
 
     Ok(inertia::render(
@@ -100,6 +168,29 @@ pub async fn show(
             branch,
             head_sha,
             comprehension,
+        },
+    ))
+}
+
+pub async fn pulls(
+    Params((owner, name)): Params<(String, String)>,
+    auth: Auth<User>,
+) -> laravel::Result<Page> {
+    let user = auth.user().await?;
+    let token = resolve_token(user.as_ref());
+    let repository = resolve_repository(&owner, &name, token.as_deref()).await?;
+
+    let (pulls, error) = match github_client::list_pulls(token.as_deref(), &owner, &name).await {
+        Ok(list) => (list, None),
+        Err(err) => (Vec::new(), Some(err.to_string())),
+    };
+
+    Ok(inertia::render(
+        "Repositories/Pulls",
+        props! {
+            repository,
+            pulls,
+            error,
         },
     ))
 }

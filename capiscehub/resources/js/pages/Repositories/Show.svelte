@@ -3,18 +3,20 @@
     import CodeViewer from '@/components/CodeViewer.svelte';
     import FileTree from '@/components/FileTree.svelte';
     import { close_tab, open_tab, tab_labels, type TabState } from '@/lib/tabs';
-    import type { BlobResponse, Comment, ComprehensionSummary, FileComprehension, Repository } from '@/lib/types';
+    import type { BlobResponse, Comment, ComprehensionSummary, FileComprehension, Repository, User } from '@/lib/types';
 
     let {
         repository,
         branch,
         head_sha,
         comprehension,
+        user,
     }: {
         repository: Repository;
         branch: string;
         head_sha: string | null;
         comprehension: ComprehensionSummary;
+        user?: User | null;
     } = $props();
 
     let ide_mode = $state(true);
@@ -25,6 +27,7 @@
     let blob_error = $state<string | null>(null);
     let comments = $state<Comment[]>([]);
 
+    let can_track = $derived(Boolean(user && repository.id !== null));
     let filtered_files = $derived(
         comprehension.files.filter((file) => file.path.toLowerCase().includes(search.trim().toLowerCase())),
     );
@@ -32,18 +35,27 @@
     let active_file = $derived(comprehension.files.find((file) => file.path === tab_state.active));
     let active_comments = $derived(comments.filter((comment) => comment.path === tab_state.active));
 
+    function pick_default_file(files: FileComprehension[]): FileComprehension | undefined {
+        const readme = files.find((file) => /^readme(\.(md|markdown|txt))?$/i.test(file.path));
+        if (readme) return readme;
+        return files.find((file) => !file.auto_viewed) ?? files[0];
+    }
+
     $effect(() => {
         if (!tab_state.active && comprehension.files.length > 0) {
-            const first = comprehension.files.find((file) => !file.auto_viewed) ?? comprehension.files[0];
-            if (first) select_file(first.path);
+            const initial = pick_default_file(comprehension.files);
+            if (initial) select_file(initial.path);
         }
     });
 
     $effect(() => {
-        void load_comments();
+        if (can_track) {
+            void load_comments();
+        }
     });
 
     async function load_comments() {
+        if (!repository.id) return;
         const response = await fetch(`/api/repositories/${repository.id}/comments?branch=${encodeURIComponent(branch)}`);
         if (response.ok) comments = (await response.json()) as Comment[];
     }
@@ -55,7 +67,7 @@
         try {
             const git_ref = head_sha ?? branch;
             const response = await fetch(
-                `/api/repositories/${repository.id}/blob?git_ref=${encodeURIComponent(git_ref)}&path=${encodeURIComponent(path)}`,
+                `/api/github/${encodeURIComponent(repository.owner)}/${encodeURIComponent(repository.name)}/blob?git_ref=${encodeURIComponent(git_ref)}&path=${encodeURIComponent(path)}`,
             );
             if (!response.ok) throw new Error(`Could not load ${path}.`);
             const data = (await response.json()) as BlobResponse;
@@ -73,7 +85,7 @@
     }
 
     async function toggle_read(file: FileComprehension) {
-        if (file.auto_viewed || !head_sha) return;
+        if (!can_track || !repository.id || file.auto_viewed || !head_sha) return;
         await fetch(`/api/repositories/${repository.id}/reads`, {
             method: 'POST',
             headers: { 'content-type': 'application/json' },
@@ -83,7 +95,7 @@
     }
 
     async function add_comment(line: number, body: string, parent_id?: number) {
-        if (!tab_state.active) return;
+        if (!can_track || !repository.id || !tab_state.active) return;
         const response = await fetch(`/api/repositories/${repository.id}/comments`, {
             method: 'POST',
             headers: { 'content-type': 'application/json' },
@@ -112,7 +124,7 @@
 </script>
 
 <svelte:head>
-    <title>{repository.owner}/{repository.name} · Capisce</title>
+    <title>{repository.owner}/{repository.name} · Capisce Hub</title>
 </svelte:head>
 
 <header class="topbar">
@@ -124,15 +136,23 @@
     >
         IDE
     </button>
-    <a use:inertia href="/repositories" class="repo-link">{repository.owner}/{repository.name}</a>
+    <a use:inertia href={user ? '/repositories' : '/'} class="repo-link">{repository.owner}/{repository.name}</a>
     <code class="branch-pill">{branch}</code>
     <span class="spacer"></span>
-    <span class="comprehension">
-        <strong>{comprehension.percent}%</strong> comprehended ({comprehension.read_files}/{comprehension.total_files})
-        {#if comprehension.changed_since_read > 0}
-            · <span class="changed">{comprehension.changed_since_read} changed</span>
-        {/if}
-    </span>
+    {#if can_track}
+        <span class="comprehension">
+            <strong>{comprehension.percent}%</strong> comprehended ({comprehension.read_files}/{comprehension.total_files})
+            {#if comprehension.changed_since_read > 0}
+                · <span class="changed">{comprehension.changed_since_read} changed</span>
+            {/if}
+        </span>
+    {/if}
+    <a use:inertia href="/{repository.owner}/{repository.name}/pulls" class="topbar-btn">
+        Pull requests
+    </a>
+    {#if !user}
+        <a href="/auth/github/redirect" class="topbar-btn primary">Sign in</a>
+    {/if}
 </header>
 
 <div class="workbench" class:ide={ide_mode}>
@@ -182,15 +202,17 @@
 
         {#if active_file}
             <div class="file-header">
-                <label class="viewed-btn" class:checked={active_file.read}>
-                    <input
-                        type="checkbox"
-                        checked={active_file.read}
-                        disabled={active_file.auto_viewed}
-                        onchange={() => void toggle_read(active_file)}
-                    />
-                    Viewed
-                </label>
+                {#if can_track}
+                    <label class="viewed-btn" class:checked={active_file.read}>
+                        <input
+                            type="checkbox"
+                            checked={active_file.read}
+                            disabled={active_file.auto_viewed}
+                            onchange={() => void toggle_read(active_file)}
+                        />
+                        Viewed
+                    </label>
+                {/if}
                 <span class="file-path">{active_file.path}</span>
             </div>
             <CodeViewer
@@ -198,6 +220,7 @@
                 loading={loading_path === active_file.path}
                 error={blob_error}
                 comments={active_comments}
+                can_comment={can_track}
                 on_add_comment={add_comment}
                 on_resolve_comment={resolve_comment}
             />
@@ -243,6 +266,32 @@
     .comprehension { font-size: 12px; color: var(--muted); }
     .comprehension strong { color: var(--text); }
     .changed { color: var(--attention); font-weight: 600; }
+    .topbar-btn {
+        display: inline-flex;
+        align-items: center;
+        height: 28px;
+        padding: 0 10px;
+        border: 1px solid var(--border);
+        border-radius: var(--radius);
+        background: var(--surface-muted);
+        color: var(--text);
+        font-size: 12px;
+        font-weight: 600;
+        white-space: nowrap;
+    }
+    .topbar-btn:hover {
+        background: var(--hover);
+        text-decoration: none;
+    }
+    .topbar-btn.primary {
+        border-color: transparent;
+        background: var(--open);
+        color: #fff;
+    }
+    .topbar-btn.primary:hover {
+        filter: brightness(0.95);
+        background: var(--open);
+    }
     .workbench {
         display: grid;
         grid-template-columns: var(--sidebar-width) minmax(0, 1fr);

@@ -15,11 +15,14 @@
         "@inertiajs/svelte": "^3.11.0",
         "@inertiajs/vite": "^3.11.0",
         "@sveltejs/vite-plugin-svelte": "^7.3.3",
+        "dompurify": "^3.5.1",
+        "marked": "^18.4.0",
         "svelte": "^5.60.2",
         "typescript": "^5.9.3",
         "vite": "npm:@voidzero-dev/vite-plus-core@8.3.8001"
     },
     "devDependencies": {
+        "@types/dompurify": "^3.0.5",
         "@types/node": "^22.13.5",
         "concurrently": "^10.0.6",
         "laravel-vite-plugin": "^3.2.0",

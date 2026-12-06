@@ -22,6 +22,11 @@ pub struct NewRepository {
     pub default_branch: Option<String>,
 }
 
+#[laravel::query]
+pub struct PullsQuery {
+    pub state: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct RepositoryView {
     pub id: Option<u64>,
@@ -187,14 +192,23 @@ pub async fn show(
 pub async fn pulls(
     Params((owner, name)): Params<(String, String)>,
     auth: Auth<User>,
+    Query(query): Query<PullsQuery>,
 ) -> laravel::Result<Page> {
     let user = auth.user().await?;
     let user_id = user.as_ref().map(|u| u.id);
     let token = resolve_token(user.as_ref());
     let (repository, scope) = resolve_repository(&owner, &name, token.as_deref(), user_id).await?;
 
+    let state = match query.state.as_deref() {
+        Some("closed") => "closed",
+        Some("merged") => "merged",
+        Some("all") => "all",
+        _ => "open",
+    }
+    .to_string();
+
     let (pulls, error) =
-        match github_cache::list_pulls(scope, token.as_deref(), &owner, &name).await {
+        match github_cache::list_pulls(scope, token.as_deref(), &owner, &name, &state).await {
             Ok(list) => (list, None),
             Err(err) => (Vec::new(), Some(err.to_string())),
         };
@@ -204,6 +218,7 @@ pub async fn pulls(
         props! {
             repository,
             pulls,
+            state,
             error,
         },
     ))

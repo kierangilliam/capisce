@@ -5,14 +5,23 @@
     let {
         repository,
         pulls,
+        state: pr_state = 'open',
         error,
         user,
     }: {
         repository: Repository;
         pulls: GitHubPullRequest[];
+        state?: string;
         error: string | null;
         user?: User | null;
     } = $props();
+
+    const STATES = [
+        { id: 'open', label: 'Open' },
+        { id: 'merged', label: 'Merged' },
+        { id: 'closed', label: 'Closed' },
+        { id: 'all', label: 'All' },
+    ] as const;
 
     let query = $state('');
     let filtered = $derived(
@@ -31,6 +40,12 @@
         const date = new Date(iso);
         if (Number.isNaN(date.getTime())) return iso;
         return date.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
+    }
+
+    function state_label(pull: GitHubPullRequest): string {
+        if (pull.merged) return 'Merged';
+        if (pull.draft) return 'Draft';
+        return pull.state === 'open' ? 'Open' : 'Closed';
     }
 </script>
 
@@ -55,7 +70,20 @@
 
 <main class="page">
     <div class="header-row">
-        <h1>Open pull requests</h1>
+        <div class="state-tabs" role="tablist" aria-label="Pull request state">
+            {#each STATES as tab (tab.id)}
+                <a
+                    use:inertia
+                    href="/{repository.owner}/{repository.name}/pulls{tab.id === 'open' ? '' : `?state=${tab.id}`}"
+                    role="tab"
+                    aria-selected={pr_state === tab.id}
+                    class="state-tab"
+                    class:active={pr_state === tab.id}
+                >
+                    {tab.label}
+                </a>
+            {/each}
+        </div>
         <input
             type="search"
             class="filter"
@@ -68,13 +96,15 @@
         <p class="error">Could not load pull requests from GitHub: {error}</p>
     {:else if filtered.length === 0}
         <p class="empty">
-            {pulls.length === 0 ? 'No open pull requests.' : 'No pull requests match that filter.'}
+            {pulls.length === 0 ? `No ${pr_state === 'all' ? '' : `${pr_state} `}pull requests.` : 'No pull requests match that filter.'}
         </p>
     {:else}
         <ul class="pr-list">
             {#each filtered as pull (pull.number)}
+                {@const badge = state_label(pull)}
                 <li class="pr-row">
                     <div class="pr-main">
+                        <span class="state-badge {badge.toLowerCase()}">{badge}</span>
                         <a
                             use:inertia
                             href="/{repository.owner}/{repository.name}/pull/{pull.number}"
@@ -82,9 +112,6 @@
                         >
                             {pull.title}
                         </a>
-                        {#if pull.draft}
-                            <span class="draft-badge">Draft</span>
-                        {/if}
                         <span class="pr-spacer"></span>
                         <a
                             href={pull.html_url}
@@ -162,7 +189,31 @@
         gap: 12px;
         margin-bottom: 16px;
     }
-    h1 { margin: 0; font-size: 20px; }
+    .state-tabs {
+        display: inline-flex;
+        border: 1px solid var(--border);
+        border-radius: var(--radius);
+        overflow: hidden;
+        background: var(--surface-muted);
+    }
+    .state-tab {
+        display: inline-flex;
+        align-items: center;
+        height: 30px;
+        padding: 0 12px;
+        border-right: 1px solid var(--border);
+        font-size: 12.5px;
+        font-weight: 500;
+        color: var(--muted);
+        text-decoration: none;
+    }
+    .state-tab:last-child { border-right: none; }
+    .state-tab:hover { background: var(--hover); color: var(--text); text-decoration: none; }
+    .state-tab.active {
+        background: var(--surface);
+        color: var(--text);
+        font-weight: 600;
+    }
     .filter {
         width: 260px;
         height: 32px;
@@ -194,6 +245,17 @@
         gap: 8px;
         margin-bottom: 4px;
     }
+    .state-badge {
+        padding: 1px 7px;
+        border-radius: 2em;
+        font-size: 11px;
+        font-weight: 600;
+        white-space: nowrap;
+    }
+    .state-badge.open { background: #dafbe1; color: #1a7f37; }
+    .state-badge.merged { background: #fbefff; color: #8250df; }
+    .state-badge.closed { background: #ffebe9; color: var(--danger); }
+    .state-badge.draft { background: var(--surface-muted); color: var(--muted); border: 1px solid var(--border); }
     .pr-title {
         font-weight: 600;
         font-size: 14px;
@@ -204,14 +266,6 @@
         font-size: 12px;
         color: var(--muted);
         white-space: nowrap;
-    }
-    .draft-badge {
-        padding: 1px 7px;
-        border: 1px solid var(--border);
-        border-radius: 2em;
-        font-size: 11px;
-        color: var(--muted);
-        background: var(--surface-muted);
     }
     .pr-meta {
         display: flex;

@@ -20,6 +20,7 @@ pub fn routes(route: &mut Router) {
     route.prefix("/api").group(|route| {
         route.post("/repositories", repositories::store);
         route.get("/github/{owner}/{name}/blob", repository_blobs::show_by_slug);
+        route.get("/github/{owner}/{name}/raw", repository_blobs::raw_by_slug);
         route.get("/repositories/{repository}/blob", repository_blobs::show);
         route.post("/repositories/{repository}/reads", branch_reads::store);
         route.get("/repositories/{repository}/comments", comments::index);

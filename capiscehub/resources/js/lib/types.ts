@@ -20,6 +20,7 @@ export type GitHubPullRequest = {
     title: string;
     state: string;
     draft: boolean;
+    merged: boolean;
     html_url: string;
     user_login: string;
     head_ref: string;

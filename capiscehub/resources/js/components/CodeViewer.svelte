@@ -1,6 +1,6 @@
 <script lang="ts">
     import { highlight_line } from '@/lib/highlight';
-    import { is_markdown_path, render_markdown } from '@/lib/markdown';
+    import { is_markdown_path, render_markdown, type MarkdownAssetContext } from '@/lib/markdown';
     import type { BlobResponse, Comment } from '@/lib/types';
 
     let {
@@ -9,6 +9,7 @@
         error,
         comments,
         can_comment = true,
+        asset_context,
         on_add_comment,
         on_resolve_comment,
     }: {
@@ -17,6 +18,7 @@
         error: string | null;
         comments: Comment[];
         can_comment?: boolean;
+        asset_context?: MarkdownAssetContext;
         on_add_comment: (line: number, body: string, parent_id?: number) => Promise<void>;
         on_resolve_comment: (comment_id: number) => Promise<void>;
     } = $props();
@@ -34,7 +36,9 @@
     });
 
     let is_markdown = $derived(blob ? is_markdown_path(blob.path) && !blob.transformed : false);
-    let rendered_markdown = $derived(blob && is_markdown && !show_raw ? render_markdown(blob.raw) : '');
+    let rendered_markdown = $derived(
+        blob && is_markdown && !show_raw ? render_markdown(blob.raw, asset_context) : '',
+    );
     let displayed = $derived(blob ? (show_raw || !blob.transformed ? blob.raw : blob.transformed) : '');
     let lines = $derived(displayed ? displayed.split('\n') : []);
 

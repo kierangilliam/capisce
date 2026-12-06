@@ -45,7 +45,7 @@
         return parts.length === 2 ? { owner: parts[0], name: parts[1] } : null;
     });
 
-    async function track_and_open(owner: string, name: string, default_branch = 'main') {
+    async function track_and_open(owner: string, name: string, default_branch?: string) {
         const key = `${owner}/${name}`;
         opening = key;
         error = '';
@@ -53,9 +53,12 @@
             const response = await fetch('/api/repositories', {
                 method: 'POST',
                 headers: xsrf_headers({ 'content-type': 'application/json' }),
-                body: JSON.stringify({ owner, name, default_branch }),
+                body: JSON.stringify({ owner, name, default_branch: default_branch ?? null }),
             });
-            if (!response.ok) throw new Error(`Could not add ${key}.`);
+            if (!response.ok) {
+                const payload = (await response.json().catch(() => null)) as { message?: string } | null;
+                throw new Error(payload?.message ?? `Could not add ${key}.`);
+            }
             router.visit(`/${encodeURIComponent(owner)}/${encodeURIComponent(name)}`);
         } catch (caught) {
             error = caught instanceof Error ? caught.message : String(caught);

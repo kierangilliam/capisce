@@ -8,7 +8,7 @@ use crate::services::github_client::{
     self, GitHubApiError, GitHubPullDetail, GitHubPullFile, GitHubPullRequest, GitHubRepository,
     GitHubUserRepository, TreeEntry,
 };
-use crate::services::transform_sandbox::{run_js_transform, run_preset_transform};
+use crate::services::transform_sandbox::run_js_transform;
 
 const METADATA_TTL: Duration = Duration::from_secs(60);
 const IMMUTABLE_TTL: Duration = Duration::from_secs(60 * 60 * 24);
@@ -94,7 +94,7 @@ pub fn key_for_rendered_blob(
 ) -> String {
     let path_hash = &github_client::sha256_hex(path)[..24];
     format!(
-        "v3:gh:{}:blob:{}:{git_ref}:{path_hash}",
+        "v4:gh:{}:blob:{}:{git_ref}:{path_hash}",
         scope.key_segment(),
         repo_hash(owner, name)
     )
@@ -297,7 +297,6 @@ pub async fn read_rendered_blob(
 
     let mut transformed = None;
     let mut transform_error = None;
-    let mut matched_rule = false;
 
     // Walk from nearest ancestor directory to repo root, preferring `.capisce/hub/config.toml`
     // (with `.capisce/config.toml` as fallback).
@@ -333,40 +332,25 @@ pub async fn read_rendered_blob(
                 path.strip_prefix(&format!("{base_dir}/")).unwrap_or(path)
             };
 
-            if let Some(rule) = config.transform_for(relative_path).or_else(|| config.transform_for(path)) {
-                matched_rule = true;
-                match rule {
-                    TransformRule::Preset { preset } => {
-                        if let Some(output) = run_preset_transform(preset, &raw) {
-                            transformed = Some(output.text);
-                        }
-                    }
-                    TransformRule::Script { script } => {
-                        let clean_script = script.trim_start_matches('/');
-                        let script_path = if base_dir.is_empty() {
-                            format!("{config_subdir}/{clean_script}")
-                        } else {
-                            format!("{base_dir}/{config_subdir}/{clean_script}")
-                        };
-                        if let Ok(Some(js_source)) =
-                            read_file(scope, token, owner, name, git_ref, &script_path).await
-                        {
-                            match run_js_transform(&js_source, &raw, path) {
-                                Ok(output) => transformed = Some(output.text),
-                                Err(error) => transform_error = Some(error.to_string()),
-                            }
-                        }
+            if let Some(TransformRule::Script { script }) =
+                config.transform_for(relative_path).or_else(|| config.transform_for(path))
+            {
+                let clean_script = script.trim_start_matches('/');
+                let script_path = if base_dir.is_empty() {
+                    format!("{config_subdir}/{clean_script}")
+                } else {
+                    format!("{base_dir}/{config_subdir}/{clean_script}")
+                };
+                if let Ok(Some(js_source)) =
+                    read_file(scope, token, owner, name, git_ref, &script_path).await
+                {
+                    match run_js_transform(&js_source, &raw, path) {
+                        Ok(output) => transformed = Some(output.text),
+                        Err(error) => transform_error = Some(error.to_string()),
                     }
                 }
             }
             break 'search;
-        }
-    }
-
-    // Default pseudocode transform for Rust files when no custom `.capisce/hub/` rule overrides it.
-    if !matched_rule && path.ends_with(".rs") {
-        if let Some(output) = run_preset_transform("rust-pseudocode", &raw) {
-            transformed = Some(output.text);
         }
     }
 

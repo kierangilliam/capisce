@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 
 use laravel::inertia::{self, Page, props};
+use laravel::model::create;
 use laravel::prelude::*;
 
 use crate::models::{BranchRead, Repository, User};
@@ -8,10 +9,40 @@ use crate::services::capisce_config::CompiledCapisceConfig;
 use crate::services::comprehension::{ReadMark, summarize_comprehension};
 use crate::services::github_client;
 
+#[laravel::input]
+#[validate(authenticated)]
+pub struct NewRepository {
+    #[validate(required)]
+    pub owner: String,
+    #[validate(required)]
+    pub name: String,
+    pub default_branch: Option<String>,
+}
+
 pub async fn index() -> laravel::Result<Page> {
     let repositories = Repository::query().order_by(Repository::name.asc()).get().await?;
 
     Ok(inertia::render("Repositories/Index", props! { repositories }))
+}
+
+pub async fn store(Valid(input): Valid<NewRepository>) -> laravel::Result<Json<Repository>> {
+    let existing = Repository::query()
+        .filter(Repository::owner.eq(&input.owner) & Repository::name.eq(&input.name))
+        .first()
+        .await?;
+
+    if let Some(repo) = existing {
+        return Ok(Json(repo));
+    }
+
+    let repository = create!(Repository {
+        owner: input.owner,
+        name: input.name,
+        default_branch: input.default_branch.unwrap_or_else(|| "main".to_string()),
+    })
+    .await?;
+
+    Ok(Json(repository))
 }
 
 pub async fn show(

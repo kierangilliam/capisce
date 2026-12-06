@@ -2,15 +2,13 @@ use laravel::model::update;
 use laravel::prelude::*;
 use laravel::time::Timestamp;
 
-use crate::models::{Comment, User};
+use crate::models::{Comment, CommentPolicy, User};
 
 pub async fn store(
     mut comment: Comment,
     Authenticated(user): Authenticated<User>,
 ) -> laravel::Result<Json<Comment>> {
-    if comment.user_id != user.id {
-        return Err(laravel::abort(404));
-    }
+    user.authorize(CommentPolicy::update, &comment).await?;
 
     update!(comment {
         resolved_at: Some(laravel::now()),
@@ -24,9 +22,7 @@ pub async fn destroy(
     mut comment: Comment,
     Authenticated(user): Authenticated<User>,
 ) -> laravel::Result<Json<Comment>> {
-    if comment.user_id != user.id {
-        return Err(laravel::abort(404));
-    }
+    user.authorize(CommentPolicy::update, &comment).await?;
 
     update!(comment {
         resolved_at: None::<Timestamp>,

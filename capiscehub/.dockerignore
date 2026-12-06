@@ -1,0 +1,7 @@
+node_modules
+target
+public/build
+.env
+*.sqlite
+*.sqlite-shm
+*.sqlite-wal

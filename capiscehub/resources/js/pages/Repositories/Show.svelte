@@ -3,9 +3,12 @@
     import CodeViewer from '@/components/CodeViewer.svelte';
     import FileTree from '@/components/FileTree.svelte';
     import IdeOverlays from '@/components/IdeOverlays.svelte';
+    import ShortcutHint from '@/components/ShortcutHint.svelte';
     import type { TreeFileItem } from '@/lib/file_tree';
     import { xsrf_headers } from '@/lib/http';
     import { build_blob_url, parse_line_hash, type LineRange } from '@/lib/line_links';
+    import { shortcut_label } from '@/lib/shortcut_hints.svelte';
+    import { is_typing_target } from '@/lib/shortcuts';
     import { close_tab, open_tab, pin_tab, tab_labels, type OpenTabOptions, type TabState } from '@/lib/tabs';
     import type { BlobResponse, Comment, ComprehensionSummary, FileComprehension, Repository, User } from '@/lib/types';
 
@@ -276,6 +279,18 @@
         select_file(path, { pin: true });
     }
 
+    // Cmd/Ctrl+W only reaches the page in installed-app windows; Alt+W (by physical key) works in a normal tab.
+    function handle_window_keydown(event: KeyboardEvent) {
+        const mod = event.metaKey || event.ctrlKey;
+        const close_combo =
+            (mod && !event.shiftKey && !event.altKey && event.key.toLowerCase() === 'w') ||
+            (event.altKey && !mod && !event.shiftKey && event.code === 'KeyW' && !is_typing_target(event.target));
+        if (close_combo && tab_state.active) {
+            event.preventDefault();
+            handle_close_tab(tab_state.active);
+        }
+    }
+
     function select_tab_index(index: number) {
         const path = tab_state.tabs[index];
         if (path) select_file(path);
@@ -379,6 +394,8 @@
     }
 </script>
 
+<svelte:window onkeydown={handle_window_keydown} />
+
 <svelte:head>
     <title>{repository.owner}/{repository.name} · Capisce Hub</title>
 </svelte:head>
@@ -426,6 +443,7 @@
                             onclick={() => (status_filter = option.id)}
                         >
                             {option.label}
+                            <ShortcutHint combo={String(index + 1)} />
                         </button>
                     {/each}
                 </div>
@@ -464,10 +482,12 @@
                 >
                     <span>{label.name}</span>
                     {#if label.folder}<span class="tab-folder">{label.folder}</span>{/if}
+                    {#if tab_state.active === path}<ShortcutHint combo="alt+w" placement="inline" />{/if}
                     <button
                         type="button"
                         class="tab-close"
                         aria-label="Close {label.name}"
+                        title="Close ({shortcut_label('mod+w')} in an app window, {shortcut_label('alt+w')} in a browser tab)"
                         onclick={(event) => {
                             event.stopPropagation();
                             handle_close_tab(path);
@@ -659,6 +679,7 @@
         gap: 4px;
     }
     .filter-pill {
+        position: relative;
         flex: 1;
         min-width: fit-content;
         height: 23px;

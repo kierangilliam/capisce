@@ -40,6 +40,110 @@ pub struct MarkPullFilesViewed {
 
 #[laravel::input]
 #[validate(authenticated)]
+pub struct CreatePullComment {
+    #[validate(required)]
+    pub path: String,
+    pub line: u64,
+    #[validate(required)]
+    pub side: String,
+    #[validate(required)]
+    pub body: String,
+    #[validate(required)]
+    pub commit_id: String,
+    pub in_reply_to: Option<u64>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct PullStackEntry {
+    pub number: u64,
+    pub title: String,
+    pub head_ref: String,
+    pub draft: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct PullStack {
+    pub position: usize,
+    pub base_branch: String,
+    pub pulls: Vec<PullStackEntry>,
+}
+
+fn detect_pull_stack(
+    current: &github_client::GitHubPullDetail,
+    open_pulls: &[github_client::GitHubPullRequest],
+) -> Option<PullStack> {
+    use std::collections::HashSet;
+    let by_head: HashMap<&str, &github_client::GitHubPullRequest> =
+        open_pulls.iter().map(|pr| (pr.head_ref.as_str(), pr)).collect();
+    let by_base: HashMap<&str, Vec<&github_client::GitHubPullRequest>> = {
+        let mut map: HashMap<&str, Vec<&github_client::GitHubPullRequest>> = HashMap::new();
+        for pr in open_pulls {
+            map.entry(pr.base_ref.as_str()).or_default().push(pr);
+        }
+        map
+    };
+
+    let mut seen = HashSet::new();
+    let mut below: Vec<PullStackEntry> = Vec::new();
+    let mut base_ref = current.base_ref.as_str();
+    seen.insert(current.number);
+    while let Some(parent) = by_head.get(base_ref) {
+        if !seen.insert(parent.number) {
+            break;
+        }
+        below.push(PullStackEntry {
+            number: parent.number,
+            title: parent.title.clone(),
+            head_ref: parent.head_ref.clone(),
+            draft: parent.draft,
+        });
+        base_ref = parent.base_ref.as_str();
+    }
+    below.reverse();
+    let root_base = base_ref.to_string();
+
+    let mut above: Vec<PullStackEntry> = Vec::new();
+    let mut head_ref = current.head_ref.as_str();
+    while let Some(children) = by_base.get(head_ref) {
+        if children.len() != 1 {
+            break;
+        }
+        let child = children[0];
+        if !seen.insert(child.number) {
+            break;
+        }
+        above.push(PullStackEntry {
+            number: child.number,
+            title: child.title.clone(),
+            head_ref: child.head_ref.clone(),
+            draft: child.draft,
+        });
+        head_ref = child.head_ref.as_str();
+    }
+
+    if below.is_empty() && above.is_empty() {
+        return None;
+    }
+
+    let position = below.len() + 1;
+    let mut pulls = below;
+    pulls.push(PullStackEntry {
+        number: current.number,
+        title: current.title.clone(),
+        head_ref: current.head_ref.clone(),
+        draft: current.draft,
+    });
+    pulls.extend(above);
+
+    Some(PullStack {
+        position,
+        base_branch: root_base,
+        pulls,
+    })
+}
+
+#[laravel::input]
+#[validate(authenticated)]
 pub struct UpdateRepositorySettings {
     #[validate(required)]
     pub default_branch: String,
@@ -636,6 +740,7 @@ pub async fn pull_show(
         .collect();
 
     let mut viewed_paths: Vec<String> = Vec::new();
+    let mut changed_since_viewed_shas: HashMap<String, String> = HashMap::new();
     let mut pull_node_id: Option<String> = None;
 
     if let Some(uid) = session.user_id() {
@@ -658,18 +763,33 @@ pub async fn pull_show(
                 .filter(
                     PrFileReview::repository_id.eq(repo_id)
                         & PrFileReview::user_id.eq(uid)
-                        & PrFileReview::pull_number.eq(number as i64)
-                        & PrFileReview::viewed_sha.eq(&pull.head_sha),
+                        & PrFileReview::pull_number.eq(number as i64),
                 )
                 .get()
                 .await?;
             for review in db_reviews {
-                if !viewed_paths.contains(&review.path) {
-                    viewed_paths.push(review.path);
+                if review.viewed_sha == pull.head_sha {
+                    if !viewed_paths.contains(&review.path) {
+                        viewed_paths.push(review.path);
+                    }
+                } else {
+                    changed_since_viewed_shas.insert(review.path, review.viewed_sha);
                 }
             }
         }
     }
+
+    let open_pulls = session
+        .call_scoped(&mut scope, |scope, token| {
+            let owner = owner.clone();
+            let name = name.clone();
+            async move {
+                github_cache::list_pulls(scope, token.as_deref(), &owner, &name, "open").await
+            }
+        })
+        .await
+        .unwrap_or_default();
+    let stack = detect_pull_stack(&pull, &open_pulls);
 
     let github_connected = session.github_connected();
 
@@ -681,7 +801,9 @@ pub async fn pull_show(
             files,
             auto_viewed_paths,
             viewed_paths,
+            changed_since_viewed_shas,
             pull_node_id,
+            stack,
             github_connected,
         },
     ))
@@ -771,4 +893,71 @@ pub async fn pull_mark_viewed(
     }
 
     Ok(Json(serde_json::json!({ "ok": true, "synced_to_github": synced_to_github })))
+}
+
+pub async fn pull_comments_index(
+    Params((owner, name, number)): Params<(String, String, u64)>,
+    auth: Auth<User>,
+) -> laravel::Result<Json<Vec<github_client::GitHubPullComment>>> {
+    let user = auth.user().await?;
+    let mut session = GitHubSession::from_user(user).await;
+    let (_, mut scope) = resolve_repository(&owner, &name, &mut session).await?;
+
+    let comments = session
+        .call_scoped(&mut scope, |_scope, token| {
+            let owner = owner.clone();
+            let name = name.clone();
+            async move {
+                github_client::list_pull_comments(token.as_deref(), &owner, &name, number).await
+            }
+        })
+        .await
+        .unwrap_or_default();
+
+    Ok(Json(comments))
+}
+
+pub async fn pull_comments_store(
+    Params((owner, name, number)): Params<(String, String, u64)>,
+    Authenticated(user): Authenticated<User>,
+    Valid(input): Valid<CreatePullComment>,
+) -> laravel::Result<Json<github_client::GitHubPullComment>> {
+    let mut session = GitHubSession::from_user(Some(user)).await;
+    if !session.using_user_token() {
+        return Err(laravel::abort(403));
+    }
+
+    let comment = session
+        .call_authenticated(|token| {
+            let owner = owner.clone();
+            let name = name.clone();
+            let commit_id = input.commit_id.clone();
+            let path = input.path.clone();
+            let side = input.side.clone();
+            let body = input.body.clone();
+            let line = input.line;
+            let in_reply_to = input.in_reply_to;
+            async move {
+                github_client::create_pull_comment(
+                    &token,
+                    &owner,
+                    &name,
+                    number,
+                    &commit_id,
+                    &path,
+                    line,
+                    &side,
+                    &body,
+                    in_reply_to,
+                )
+                .await
+            }
+        })
+        .await
+        .map_err(|err| {
+            tracing::warn!(owner = %owner, name = %name, number, error = %err, "Failed to post PR review comment");
+            laravel::abort(502)
+        })?;
+
+    Ok(Json(comment))
 }

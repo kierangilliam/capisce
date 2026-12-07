@@ -82,6 +82,40 @@ pub struct GitHubPullFile {
     pub previous_filename: Option<String>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct GitHubPullComment {
+    pub id: u64,
+    pub path: String,
+    pub line: Option<u64>,
+    pub side: String,
+    pub body: String,
+    pub author: String,
+    pub author_avatar_url: Option<String>,
+    pub created_at: String,
+    pub in_reply_to_id: Option<u64>,
+    pub html_url: String,
+}
+
+#[derive(Deserialize)]
+struct PullCommentApiItem {
+    id: u64,
+    path: String,
+    line: Option<u64>,
+    original_line: Option<u64>,
+    side: Option<String>,
+    body: String,
+    user: Option<PullCommentUser>,
+    created_at: String,
+    in_reply_to_id: Option<u64>,
+    html_url: String,
+}
+
+#[derive(Deserialize)]
+struct PullCommentUser {
+    login: String,
+    avatar_url: Option<String>,
+}
+
 #[derive(Deserialize)]
 struct GitRefResponse {
     object: GitRefObject,
@@ -417,6 +451,97 @@ pub async fn list_pull_files(
     response
         .json()
         .map_err(|error| GitHubApiError::Request(error.to_string()))
+}
+
+fn map_pull_comment(item: PullCommentApiItem) -> GitHubPullComment {
+    let (author, author_avatar_url) = match item.user {
+        Some(user) => (user.login, user.avatar_url),
+        None => ("ghost".to_string(), None),
+    };
+    GitHubPullComment {
+        id: item.id,
+        path: item.path,
+        line: item.line.or(item.original_line),
+        side: item.side.unwrap_or_else(|| "RIGHT".to_string()),
+        body: item.body,
+        author,
+        author_avatar_url,
+        created_at: item.created_at,
+        in_reply_to_id: item.in_reply_to_id,
+        html_url: item.html_url,
+    }
+}
+
+pub async fn list_pull_comments(
+    token: Option<&str>,
+    owner: &str,
+    name: &str,
+    number: u64,
+) -> Result<Vec<GitHubPullComment>, GitHubApiError> {
+    let url = format!("{GITHUB_API}/repos/{owner}/{name}/pulls/{number}/comments?per_page=100");
+    let response = send_get(&url, token, "application/vnd.github+json").await?;
+
+    let status = response.status().as_u16();
+    if !response.successful() {
+        return Err(GitHubApiError::Status(status));
+    }
+
+    let items: Vec<PullCommentApiItem> = response
+        .json()
+        .map_err(|error| GitHubApiError::Request(error.to_string()))?;
+
+    Ok(items.into_iter().map(map_pull_comment).collect())
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn create_pull_comment(
+    token: &str,
+    owner: &str,
+    name: &str,
+    number: u64,
+    commit_id: &str,
+    path: &str,
+    line: u64,
+    side: &str,
+    body: &str,
+    in_reply_to: Option<u64>,
+) -> Result<GitHubPullComment, GitHubApiError> {
+    let (url, payload) = if let Some(reply_id) = in_reply_to {
+        (
+            format!("{GITHUB_API}/repos/{owner}/{name}/pulls/{number}/comments/{reply_id}/replies"),
+            serde_json::json!({ "body": body }),
+        )
+    } else {
+        (
+            format!("{GITHUB_API}/repos/{owner}/{name}/pulls/{number}/comments"),
+            serde_json::json!({
+                "body": body,
+                "commit_id": commit_id,
+                "path": path,
+                "line": line,
+                "side": side,
+            }),
+        )
+    };
+
+    let response = client::post(&url)
+        .token(token)
+        .header("user-agent", "capiscehub")
+        .header("accept", "application/vnd.github+json")
+        .json(&payload)
+        .await
+        .map_err(|error| GitHubApiError::Request(error.to_string()))?;
+
+    let status = response.status().as_u16();
+    if !response.successful() {
+        return Err(GitHubApiError::Status(status));
+    }
+
+    let item: PullCommentApiItem = response
+        .json()
+        .map_err(|error| GitHubApiError::Request(error.to_string()))?;
+
+    Ok(map_pull_comment(item))
 }
 
 async fn send_graphql(

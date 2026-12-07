@@ -73,14 +73,37 @@ code {
     font-size: 12px;
 }
 
-.tok-keyword { color: #cf222e; }
-.tok-fn { color: #8250df; }
-.tok-class { color: #953800; }
-.tok-type { color: #953800; }
-.tok-literal { color: #0550ae; }
-.tok-number { color: #0550ae; }
-.tok-string { color: #0a3069; }
-.tok-comment { color: #6e7781; }
-.tok-meta { color: #0550ae; }
-.tok-operator { color: #0550ae; }
-.tok-path-sep { color: var(--muted); opacity: 0.45; }
+.tok-keyword {
+    color: #cf222e;
+}
+.tok-fn {
+    color: #8250df;
+}
+.tok-class {
+    color: #953800;
+}
+.tok-type {
+    color: #953800;
+}
+.tok-literal {
+    color: #0550ae;
+}
+.tok-number {
+    color: #0550ae;
+}
+.tok-string {
+    color: #0a3069;
+}
+.tok-comment {
+    color: #6e7781;
+}
+.tok-meta {
+    color: #0550ae;
+}
+.tok-operator {
+    color: #0550ae;
+}
+.tok-path-sep {
+    color: var(--muted);
+    opacity: 0.45;
+}

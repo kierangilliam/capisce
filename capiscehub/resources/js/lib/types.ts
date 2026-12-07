@@ -70,7 +70,7 @@ export type GitHubPullComment = {
     id: number;
     path: string;
     line: number | null;
-    side: 'LEFT' | 'RIGHT' | string;
+    side: string;
     body: string;
     author: string;
     author_avatar_url: string | null;

@@ -236,12 +236,8 @@ export function build_rich_diff(params: {
 }): BuiltFileDiff {
     const { filename, base_raw, head_raw, old_rendered, new_rendered, full } = params;
 
-    const old_text = old_rendered
-        ? old_rendered.lines.map((l) => l.text).join('\n')
-        : base_raw;
-    const new_text = new_rendered
-        ? new_rendered.lines.map((l) => l.text).join('\n')
-        : head_raw;
+    const old_text = old_rendered ? old_rendered.lines.map((l) => l.text).join('\n') : base_raw;
+    const new_text = new_rendered ? new_rendered.lines.map((l) => l.text).join('\n') : head_raw;
 
     const old_items = old_rendered
         ? build_pinnable_items('old', base_raw, old_rendered.items)
@@ -363,8 +359,7 @@ export function compute_ide_gutter(base_text: string, head_text: string): IdeGut
         if (part.removed && parts[i + 1]?.added) {
             const added_part = parts[i + 1]!;
             const added_count =
-                added_part.count ??
-                added_part.value.split('\n').length - (added_part.value.endsWith('\n') ? 1 : 0);
+                added_part.count ?? added_part.value.split('\n').length - (added_part.value.endsWith('\n') ? 1 : 0);
             for (let k = 0; k < added_count; k++) {
                 line_kind[new_line + k] = 'modify';
             }

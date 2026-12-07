@@ -23,9 +23,7 @@ function is_external_url(url: string): boolean {
 
 export function resolve_repo_path(file_path: string, relative_url: string): string {
     const cleaned = relative_url.trim().split(/[?#]/)[0] ?? '';
-    const base_parts = cleaned.startsWith('/')
-        ? []
-        : file_path.split('/').slice(0, -1).filter(Boolean);
+    const base_parts = cleaned.startsWith('/') ? [] : file_path.split('/').slice(0, -1).filter(Boolean);
     const segments = [...base_parts, ...cleaned.replace(/^\/+/, '').split('/')];
     const resolved: string[] = [];
 

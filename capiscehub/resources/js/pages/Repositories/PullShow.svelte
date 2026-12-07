@@ -3,13 +3,14 @@
     import { inertia, router } from '@inertiajs/svelte';
     import FileTree from '@/components/FileTree.svelte';
     import IdeOverlays from '@/components/IdeOverlays.svelte';
-    import { parse_patch } from '@/lib/diff';
+    import { diff_texts, parse_patch, type DiffLine } from '@/lib/diff';
     import type { TreeFileItem } from '@/lib/file_tree';
     import { highlight_line } from '@/lib/highlight';
     import { xsrf_headers } from '@/lib/http';
+    import { load_rust_parser, rust_to_python } from '@/lib/mapper/rust_to_python';
     import { render_markdown } from '@/lib/markdown';
     import { close_tab, open_tab, pin_tab, tab_labels, type OpenTabOptions, type TabState } from '@/lib/tabs';
-    import type { GitHubPullDetail, GitHubPullFile, Repository, User } from '@/lib/types';
+    import type { BlobResponse, GitHubPullDetail, GitHubPullFile, Repository, User } from '@/lib/types';
 
     let {
         repository,
@@ -58,6 +59,68 @@
     let restoring_scroll = $state(false);
     let all_files_el = $state<HTMLDivElement | null>(null);
     let diff_scroll_el = $state<HTMLDivElement | null>(null);
+    let show_raw_diff = $state(false);
+    let pseudo_diffs = $state<Record<string, DiffLine[]>>({});
+    let pseudo_loading = $state<Record<string, boolean>>({});
+    const in_flight_pseudo = new Set<string>();
+
+    async function fetch_blob_raw(git_ref: string, path: string): Promise<string> {
+        const response = await fetch(
+            `/api/github/${encodeURIComponent(repository.owner)}/${encodeURIComponent(repository.name)}/blob?git_ref=${encodeURIComponent(git_ref)}&path=${encodeURIComponent(path)}`,
+        );
+        if (!response.ok) return '';
+        const data = (await response.json()) as BlobResponse;
+        return data.raw;
+    }
+
+    async function load_pseudocode_diff(file: GitHubPullFile) {
+        if (!file.filename.endsWith('.rs')) return;
+        if (pseudo_diffs[file.filename] || in_flight_pseudo.has(file.filename)) return;
+        in_flight_pseudo.add(file.filename);
+        pseudo_loading = { ...pseudo_loading, [file.filename]: true };
+        try {
+            const [base_raw, head_raw] = await Promise.all([
+                file.status === 'added'
+                    ? Promise.resolve('')
+                    : fetch_blob_raw(pull.base_sha, file.previous_filename ?? file.filename),
+                file.status === 'removed'
+                    ? Promise.resolve('')
+                    : fetch_blob_raw(pull.head_sha, file.filename),
+            ]);
+            await load_rust_parser();
+            const old_py = base_raw ? rust_to_python(base_raw) : '';
+            const new_py = head_raw ? rust_to_python(head_raw) : '';
+            const lines = diff_texts(file.filename, old_py, new_py);
+            pseudo_diffs = { ...pseudo_diffs, [file.filename]: lines };
+        } catch {
+            // fall back to raw GitHub patch if parser or fetch fails
+        } finally {
+            in_flight_pseudo.delete(file.filename);
+            pseudo_loading = { ...pseudo_loading, [file.filename]: false };
+        }
+    }
+
+    function diff_lines_for(file: GitHubPullFile): DiffLine[] {
+        if (!show_raw_diff && file.filename.endsWith('.rs') && pseudo_diffs[file.filename]) {
+            return pseudo_diffs[file.filename] ?? [];
+        }
+        return file.patch ? parse_patch(file.patch) : [];
+    }
+
+    $effect(() => {
+        if (show_raw_diff) return;
+        if (ide_mode) {
+            if (active_file?.filename.endsWith('.rs')) {
+                void load_pseudocode_diff(active_file);
+            }
+        } else {
+            for (const file of filtered_files) {
+                if (file.filename.endsWith('.rs') && !viewed[file.filename]) {
+                    void load_pseudocode_diff(file);
+                }
+            }
+        }
+    });
 
     let flag_storage_key = $derived(`capisce:pr-flags:${repository.owner}/${repository.name}#${pull.number}`);
     let viewed_storage_key = $derived(
@@ -446,6 +509,16 @@
                         {active_file.filename}
                     </span>
                     <span class="spacer"></span>
+                    {#if active_file.filename.endsWith('.rs')}
+                        <button
+                            type="button"
+                            class="flag-header-btn"
+                            class:checked={!show_raw_diff}
+                            onclick={() => (show_raw_diff = !show_raw_diff)}
+                        >
+                            {show_raw_diff ? 'Show Pseudocode' : pseudo_loading[active_file.filename] ? 'Pseudocode…' : 'Show Raw'}
+                        </button>
+                    {/if}
                     <span class="stat-add">+{active_file.additions}</span>
                     <span class="stat-del">−{active_file.deletions}</span>
                 </div>
@@ -455,10 +528,10 @@
                     bind:this={diff_scroll_el}
                     onscroll={() => save_view_state(diff_scroll_el?.scrollTop)}
                 >
-                    {#if active_file.patch}
+                    {#if active_file.patch || pseudo_diffs[active_file.filename]}
                         <table class="diff-table">
                             <tbody>
-                                {#each parse_patch(active_file.patch) as line, index (index)}
+                                {#each diff_lines_for(active_file) as line, index (index)}
                                     <tr class="diff-row {line.kind}">
                                         <td class="gutter">{line.old_line ?? ''}</td>
                                         <td class="gutter">{line.new_line ?? ''}</td>
@@ -543,14 +616,23 @@
                             </button>
                             <span class="file-path">{file.filename}</span>
                             <span class="spacer"></span>
+                            {#if file.filename.endsWith('.rs')}
+                                <button
+                                    type="button"
+                                    class="flag-header-btn"
+                                    onclick={() => (show_raw_diff = !show_raw_diff)}
+                                >
+                                    {show_raw_diff ? 'Show Pseudocode' : pseudo_loading[file.filename] ? 'Pseudocode…' : 'Show Raw'}
+                                </button>
+                            {/if}
                             <span class="stat-add">+{file.additions}</span>
                             <span class="stat-del">−{file.deletions}</span>
                         </div>
                         {#if !is_viewed}
-                            {#if file.patch}
+                            {#if file.patch || pseudo_diffs[file.filename]}
                                 <table class="diff-table">
                                     <tbody>
-                                        {#each parse_patch(file.patch) as line, index (index)}
+                                        {#each diff_lines_for(file) as line, index (index)}
                                             <tr class="diff-row {line.kind}">
                                                 <td class="gutter">{line.old_line ?? ''}</td>
                                                 <td class="gutter">{line.new_line ?? ''}</td>

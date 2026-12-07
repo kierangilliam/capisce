@@ -1,3 +1,5 @@
+import { createTwoFilesPatch } from 'diff';
+
 export type DiffLine = {
     kind: 'hunk' | 'add' | 'del' | 'context';
     old_line: number | null;
@@ -6,6 +8,14 @@ export type DiffLine = {
 };
 
 const HUNK_RE = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/;
+
+export function diff_texts(filename: string, old_text: string, new_text: string): DiffLine[] {
+    const unified = createTwoFilesPatch(filename, filename, old_text, new_text, '', '', { context: 3 });
+    const lines = unified.split('\n');
+    const first_hunk = lines.findIndex((line) => line.startsWith('@@ '));
+    if (first_hunk < 0) return [];
+    return parse_patch(lines.slice(first_hunk).join('\n'));
+}
 
 export function parse_patch(patch: string): DiffLine[] {
     const result: DiffLine[] = [];

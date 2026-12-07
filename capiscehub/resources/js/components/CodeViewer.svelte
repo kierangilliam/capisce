@@ -44,6 +44,7 @@
     let saving = $state(false);
     let client_rendered = $state<RenderedFile | null>(null);
     let pseudocode_pending = $state(false);
+    let parser_error = $state<string | null>(null);
     let anchor_source_line = $state<number | null>(null);
     let code_scroll_el = $state<HTMLDivElement | null>(null);
     let last_scrolled_key = '';
@@ -71,6 +72,7 @@
         if (!blob || blob.transformed || !blob.path.endsWith('.rs')) {
             client_rendered = null;
             pseudocode_pending = false;
+            parser_error = null;
             return;
         }
         const key = `${blob.git_ref}:${blob.path}`;
@@ -78,11 +80,13 @@
         if (cached !== undefined) {
             client_rendered = cached;
             pseudocode_pending = false;
+            parser_error = null;
             return;
         }
         let cancelled = false;
         client_rendered = null;
         pseudocode_pending = true;
+        parser_error = null;
         const source = blob.raw;
         void load_rust_parser()
             .then(() => {
@@ -92,10 +96,11 @@
                 client_rendered = rendered;
                 pseudocode_pending = false;
             })
-            .catch(() => {
+            .catch((caught) => {
                 if (!cancelled) {
                     client_rendered = null;
                     pseudocode_pending = false;
+                    parser_error = caught instanceof Error ? caught.message : String(caught);
                 }
             });
         return () => {
@@ -218,6 +223,8 @@
     {/if}
     {#if blob.transform_error}
         <p class="note error">Transform error: {blob.transform_error}</p>
+    {:else if parser_error}
+        <p class="note error">Pseudocode parser error: {parser_error}</p>
     {/if}
     {#if is_markdown && !show_raw}
         <div class="markdown-scroll">

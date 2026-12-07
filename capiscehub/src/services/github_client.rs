@@ -25,6 +25,27 @@ pub struct GitHubRepository {
     pub description: Option<String>,
     pub private: bool,
     pub html_url: String,
+    #[serde(default)]
+    pub allow_merge_commit: Option<bool>,
+    #[serde(default)]
+    pub allow_squash_merge: Option<bool>,
+    #[serde(default)]
+    pub allow_rebase_merge: Option<bool>,
+}
+
+impl GitHubRepository {
+    /// GitHub only reports allowed merge methods to collaborators, so unknown means allowed...
+    pub fn merge_methods(&self) -> Vec<&'static str> {
+        [
+            ("merge", self.allow_merge_commit),
+            ("squash", self.allow_squash_merge),
+            ("rebase", self.allow_rebase_merge),
+        ]
+        .into_iter()
+        .filter(|(_, allowed)| allowed.unwrap_or(true))
+        .map(|(method, _)| method)
+        .collect()
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -59,6 +80,12 @@ pub struct GitHubPullDetail {
     pub body: Option<String>,
     pub state: String,
     pub draft: bool,
+    #[serde(default)]
+    pub merged: bool,
+    #[serde(default)]
+    pub mergeable: Option<bool>,
+    #[serde(default)]
+    pub mergeable_state: Option<String>,
     pub html_url: String,
     pub user_login: String,
     pub head_ref: String,
@@ -187,6 +214,10 @@ struct PullDetailApiItem {
     state: String,
     #[serde(default)]
     draft: bool,
+    #[serde(default)]
+    merged: bool,
+    mergeable: Option<bool>,
+    mergeable_state: Option<String>,
     html_url: String,
     updated_at: String,
     #[serde(default)]
@@ -418,6 +449,9 @@ pub async fn get_pull(
         body: item.body,
         state: item.state,
         draft: item.draft,
+        merged: item.merged,
+        mergeable: item.mergeable,
+        mergeable_state: item.mergeable_state,
         html_url: item.html_url,
         user_login: item
             .user
@@ -542,6 +576,60 @@ pub async fn create_pull_comment(
         .map_err(|error| GitHubApiError::Request(error.to_string()))?;
 
     Ok(map_pull_comment(item))
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PullMergeOutcome {
+    Merged { sha: String },
+    Rejected { status: u16, message: String },
+}
+
+#[derive(Deserialize)]
+struct PullMergeApiResponse {
+    sha: String,
+}
+
+#[derive(Deserialize)]
+struct GitHubErrorBody {
+    message: Option<String>,
+}
+
+pub async fn merge_pull(
+    token: &str,
+    owner: &str,
+    name: &str,
+    number: u64,
+    merge_method: &str,
+    expected_head_sha: &str,
+) -> Result<PullMergeOutcome, GitHubApiError> {
+    let url = format!("{GITHUB_API}/repos/{owner}/{name}/pulls/{number}/merge");
+    let response = client::put(&url)
+        .token(token)
+        .header("user-agent", "capiscehub")
+        .header("accept", "application/vnd.github+json")
+        .header("x-github-api-version", "2022-11-28")
+        .json(serde_json::json!({ "merge_method": merge_method, "sha": expected_head_sha }))
+        .await
+        .map_err(|error| GitHubApiError::Request(error.to_string()))?;
+
+    let status = response.status().as_u16();
+    if status == 401 {
+        return Err(GitHubApiError::Status(status));
+    }
+    if !response.successful() {
+        let message = response
+            .json::<GitHubErrorBody>()
+            .ok()
+            .and_then(|body| body.message)
+            .unwrap_or_default();
+        return Ok(PullMergeOutcome::Rejected { status, message });
+    }
+
+    let merged: PullMergeApiResponse = response
+        .json()
+        .map_err(|error| GitHubApiError::Request(error.to_string()))?;
+
+    Ok(PullMergeOutcome::Merged { sha: merged.sha })
 }
 
 async fn send_graphql(

@@ -44,6 +44,9 @@ export type GitHubPullDetail = {
     body: string | null;
     state: string;
     draft: boolean;
+    merged: boolean;
+    mergeable: boolean | null;
+    mergeable_state: string | null;
     html_url: string;
     user_login: string;
     head_ref: string;
@@ -55,6 +58,8 @@ export type GitHubPullDetail = {
     changed_files: number;
     updated_at: string;
 };
+
+export type MergeMethod = 'merge' | 'squash' | 'rebase';
 
 export type GitHubPullFile = {
     filename: string;

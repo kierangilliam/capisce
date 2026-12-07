@@ -4,6 +4,7 @@
     import FileTree from '@/components/FileTree.svelte';
     import IdeFileView from '@/components/IdeFileView.svelte';
     import IdeOverlays from '@/components/IdeOverlays.svelte';
+    import MergeButton from '@/components/MergeButton.svelte';
     import PrDiffTable, { type DiffLayout } from '@/components/PrDiffTable.svelte';
     import SymbolPopover from '@/components/SymbolPopover.svelte';
     import {
@@ -25,6 +26,7 @@
         GitHubPullComment,
         GitHubPullDetail,
         GitHubPullFile,
+        MergeMethod,
         PullStack,
         Repository,
         User,
@@ -39,6 +41,7 @@
         changed_since_viewed_shas = {},
         pull_node_id = null,
         stack = null,
+        merge_methods = ['merge', 'squash', 'rebase'],
         user,
         github_connected = true,
     }: {
@@ -50,6 +53,7 @@
         changed_since_viewed_shas?: Record<string, string>;
         pull_node_id?: string | null;
         stack?: PullStack | null;
+        merge_methods?: MergeMethod[];
         user?: User | null;
         github_connected?: boolean;
     } = $props();
@@ -819,7 +823,7 @@
         {repository.owner}/{repository.name}
     </a>
     <span class="pr-badge" class:draft={pull.draft} class:closed={!pull.draft && pull.state !== 'open'}>
-        {pull.draft ? 'Draft' : pull.state === 'open' ? 'Open' : pull.state}
+        {pull.merged ? 'Merged' : pull.draft ? 'Draft' : pull.state === 'open' ? 'Open' : pull.state}
     </span>
     {#if stack}
         <div class="stack-menu">
@@ -866,6 +870,16 @@
     >
         Description
     </button>
+    <MergeButton
+        {repository}
+        {pull}
+        {merge_methods}
+        unavailable_reason={!user
+            ? 'Sign in to merge'
+            : !github_connected
+              ? 'Reconnect GitHub to merge'
+              : null}
+    />
     {#if user}
         {#if !github_connected}
             <a href="/auth/github/redirect" class="topbar-btn primary">Reconnect GitHub</a>

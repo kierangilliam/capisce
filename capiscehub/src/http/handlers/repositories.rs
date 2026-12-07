@@ -791,6 +791,19 @@ pub async fn pull_show(
         .unwrap_or_default();
     let stack = detect_pull_stack(&pull, &open_pulls);
 
+    let user_id = session.user_id();
+    let merge_methods = session
+        .call(|token| {
+            let owner = owner.clone();
+            let name = name.clone();
+            async move { github_cache::get_repository(token.as_deref(), user_id, &owner, &name).await }
+        })
+        .await
+        .ok()
+        .flatten()
+        .map(|gh_repo| gh_repo.merge_methods())
+        .unwrap_or_else(|| vec!["merge", "squash", "rebase"]);
+
     let github_connected = session.github_connected();
 
     Ok(inertia::render(
@@ -804,6 +817,7 @@ pub async fn pull_show(
             changed_since_viewed_shas,
             pull_node_id,
             stack,
+            merge_methods,
             github_connected,
         },
     ))

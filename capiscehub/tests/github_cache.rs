@@ -45,6 +45,9 @@ async fn public_blob_endpoint_serves_cached_transformed_blob_without_session_err
         description: Some("Demo repo".to_string()),
         private: false,
         html_url: "https://github.com/acme/demo".to_string(),
+        allow_merge_commit: None,
+        allow_squash_merge: None,
+        allow_rebase_merge: None,
     };
     cache::put(
         &key_for_repo(CacheScope::Public, "acme", "demo"),
@@ -98,6 +101,9 @@ async fn public_blob_endpoint_serves_cached_transformed_blob_without_session_err
         body: Some("Details here".to_string()),
         state: "open".to_string(),
         draft: false,
+        merged: false,
+        mergeable: Some(true),
+        mergeable_state: Some("clean".to_string()),
         html_url: "https://github.com/acme/demo/pull/42".to_string(),
         user_login: "alice".to_string(),
         head_ref: "feat/scheduler".to_string(),

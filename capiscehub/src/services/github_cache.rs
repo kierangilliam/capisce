@@ -260,6 +260,17 @@ pub async fn get_pull(
     Ok(pull)
 }
 
+/// Merging changes a pull's state everywhere it is listed, so drop it from every scope...
+pub async fn forget_pull(user_id: Option<u64>, owner: &str, name: &str, number: u64) {
+    let scopes = std::iter::once(CacheScope::Public).chain(user_id.map(CacheScope::User));
+    for scope in scopes {
+        let _ = cache::forget(&key_for_pull(scope, owner, name, number)).await;
+        for state in ["open", "closed", "merged", "all"] {
+            let _ = cache::forget(&key_for_pulls(scope, owner, name, state)).await;
+        }
+    }
+}
+
 pub async fn list_pull_files(
     scope: CacheScope,
     token: Option<&str>,

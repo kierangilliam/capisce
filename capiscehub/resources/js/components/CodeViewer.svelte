@@ -11,6 +11,8 @@
     import { load_rust_parser, render_rust, type RenderedFile } from '@/lib/mapper/rust_to_python';
     import { is_markdown_path, render_markdown, type MarkdownAssetContext } from '@/lib/markdown';
     import type { BlobResponse, Comment } from '@/lib/types';
+    import { autofocus, comment_chip, type CommentChipTarget } from '@/lib/comment_chip';
+    import CommentChip from '@/components/CommentChip.svelte';
 
     const pseudocode_cache = new Map<string, RenderedFile>();
 
@@ -40,6 +42,7 @@
 
     let show_raw = $state(false);
     let composing_line = $state<number | null>(null);
+    let chip = $state<CommentChipTarget | null>(null);
     let draft = $state('');
     let saving = $state(false);
     let client_rendered = $state<RenderedFile | null>(null);
@@ -57,6 +60,7 @@
             const has_transform = untrack(() => Boolean(blob?.transformed));
             show_raw = Boolean(initial_lines && is_markdown_path(path) && !has_transform);
             composing_line = null;
+            chip = null;
             anchor_source_line = initial_lines?.start ?? null;
             last_scrolled_key = '';
         }
@@ -188,6 +192,13 @@
         return comments.filter((comment) => comment.line === line_number && !comment.resolved_at);
     }
 
+    function open_composer_from_chip() {
+        if (!chip) return;
+        composing_line = chip.line;
+        draft = '';
+        chip = null;
+    }
+
     async function submit_comment(line: number, parent_id?: number) {
         if (!draft.trim() || saving) return;
         saving = true;
@@ -235,7 +246,7 @@
         </div>
     {:else}
         <div class="code-scroll" bind:this={code_scroll_el}>
-            <table class="code-table">
+            <table class="code-table" use:comment_chip={{ enabled: can_comment, on_change: (target) => (chip = target) }}>
                 <tbody>
                     {#each lines as line_text, index (index)}
                         {@const line_number = index + 1}
@@ -259,19 +270,15 @@
                                     {line_number}
                                 </a>
                             </td>
-                            <td class="code-cell">
-                                {#if can_comment}
-                                    <button
-                                        type="button"
-                                        class="comment-btn"
-                                        title="Leave a private note for your agent on line {line_number}"
-                                        onclick={() => {
-                                            composing_line = line_number;
-                                            draft = '';
-                                        }}
-                                    >
-                                        +
-                                    </button>
+                            <td
+                                class="code-cell"
+                                class:chip-line={chip?.key === String(line_number)}
+                                data-comment-cell={can_comment ? '' : undefined}
+                                data-comment-key={line_number}
+                                data-comment-line={line_number}
+                            >
+                                {#if chip?.key === String(line_number)}
+                                    <CommentChip target={chip} label="Note for agent" on_open={open_composer_from_chip} />
                                 {/if}
                                 <!-- eslint-disable-next-line svelte/no-at-html-tags -->
                                 {@html highlight_line(line_text) || '&nbsp;'}
@@ -299,6 +306,7 @@
                                         {#if composing_line === line_number}
                                             <div class="comment-card composer">
                                                 <textarea
+                                                    use:autofocus
                                                     rows="2"
                                                     placeholder="Leave a private comment for your agent… (⌘Enter to save)"
                                                     bind:value={draft}
@@ -480,21 +488,9 @@
         white-space: pre-wrap;
         word-break: break-word;
     }
-    .comment-btn {
-        display: none;
-        position: absolute;
-        left: -10px;
-        top: 1px;
-        width: 18px;
-        height: 18px;
-        padding: 0;
-        border: none;
-        border-radius: 4px;
-        background: var(--accent);
-        color: #fff;
-        font: 700 13px/1 var(--sans);
+    .code-cell.chip-line {
+        box-shadow: inset 3px 0 0 var(--accent);
     }
-    .code-row:hover .comment-btn { display: inline-flex; align-items: center; justify-content: center; }
     .comment-row td {
         padding: 8px 16px;
         background: var(--surface-muted);

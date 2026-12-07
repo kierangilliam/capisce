@@ -6,5 +6,6 @@ pub mod pull_merges;
 pub mod pull_stack_merges;
 pub mod repositories;
 pub mod repository_blobs;
+pub mod repository_searches;
 pub mod resolved_comments;
 pub mod welcome;

@@ -1,4 +1,5 @@
 pub mod capisce_config;
+pub mod code_search;
 pub mod comprehension;
 pub mod github_auth;
 pub mod github_cache;

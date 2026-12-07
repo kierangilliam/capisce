@@ -16,11 +16,13 @@
         type SymbolDefinition,
         type SymbolInfo,
     } from '@/lib/diff';
-    import type { TreeFileItem } from '@/lib/file_tree';
+    import { build_file_tree, collect_dir_files, type TreeFileItem } from '@/lib/file_tree';
     import { xsrf_headers } from '@/lib/http';
     import { load_rust_parser, render_rust, type RenderedFile } from '@/lib/mapper/rust_to_python';
     import { render_markdown } from '@/lib/markdown';
+    import { line_snippet } from '@/lib/pr_comments';
     import {
+        adjacent_path,
         apply_viewed_change,
         first_visible_index,
         nearest_line,
@@ -34,6 +36,8 @@
     import { close_tab, open_tab, pin_tab, tab_labels, type OpenTabOptions, type TabState } from '@/lib/tabs';
     import type {
         BlobResponse,
+        Comment,
+        CommentSide,
         GitHubPullComment,
         GitHubPullDetail,
         GitHubPullFile,
@@ -74,7 +78,7 @@
 
     const OVERVIEW_TAB = '__overview__';
     const DIFFSTAT_BLOCKS = 5;
-    // Where j/k land a change block, measured from the top of the All files scroller.
+    // Where Shift+J/K land a change block, measured from the top of the diff scroller.
     const CHANGE_BLOCK_LANDING = 96;
     // Height of the sticky file header that covers the top of the All files scroller.
     const STICKY_HEADER_HEIGHT = 44;
@@ -147,6 +151,12 @@
     let viewed_undo = $state.raw<ViewedUndoEntry[]>([]);
     let review_focus = $state.raw<{ kind: 'block'; el: HTMLElement } | { kind: 'file'; path: string } | null>(null);
     let pending_ide_reveal = $state.raw<{ path: string; line: number; offset: number } | null>(null);
+    // Shift+J/K past the end of an IDE file: land on the next file's first (or previous file's last) change.
+    let pending_ide_block = $state.raw<{ path: string; direction: 1 | -1 } | null>(null);
+    let private_comments = $state<Comment[]>([]);
+    // Private agent comments need a tracked repository; the first one tracks it (see ensure_repository_id).
+    let tracked_repository_id = $state<number | null>(null);
+    let repository_id = $derived(repository.id ?? tracked_repository_id);
 
     let initialized_for = $state<number | null>(null);
     let active_scroll_file = $state<string | undefined>(undefined);
@@ -376,6 +386,18 @@
                 comments = [];
             });
 
+        private_comments = [];
+        if (user && repository_id !== null) {
+            void fetch(`/api/repositories/${repository_id}/comments?pull_number=${pull.number}`)
+                .then((r) => (r.ok ? (r.json() as Promise<Comment[]>) : []))
+                .then((loaded) => {
+                    private_comments = loaded;
+                })
+                .catch(() => {
+                    private_comments = [];
+                });
+        }
+
         // Restore reading position with ResizeObserver pinning in All Files mode
         if (!ide_mode && target_file) {
             const offset = fresh_pos && fresh_pos.path === target_file ? fresh_pos.offset : 0;
@@ -474,6 +496,8 @@
 
     let viewed_count = $derived(files.filter((file) => Boolean(viewed[file.filename])).length);
     let flagged_count = $derived(files.filter((file) => Boolean(flagged[file.filename])).length);
+    // Files in sidebar order (folders first), honouring the active filter: what j/k walk in IDE mode.
+    let tree_order = $derived(build_file_tree(tree_items).flatMap((node) => collect_dir_files(node).map((item) => item.path)));
     let file_tabs = $derived(tab_state.tabs.filter((tab) => tab !== OVERVIEW_TAB));
     let labels = $derived(tab_labels(file_tabs));
     let active_file = $derived(
@@ -785,6 +809,78 @@
         comments = [...comments, created];
     }
 
+    async function ensure_repository_id(): Promise<number> {
+        if (repository_id !== null) return repository_id;
+        const res = await fetch('/api/repositories', {
+            method: 'POST',
+            headers: xsrf_headers({ 'content-type': 'application/json' }),
+            body: JSON.stringify({ owner: repository.owner, name: repository.name }),
+        });
+        const data = (await res.json().catch(() => null)) as { id?: number; message?: string } | null;
+        if (!res.ok || typeof data?.id !== 'number') {
+            throw new Error(data?.message ?? `Could not track this repository (${res.status})`);
+        }
+        tracked_repository_id = data.id;
+        return data.id;
+    }
+
+    function private_snippet(file: GitHubPullFile, side: CommentSide, line: number): string | null {
+        const base_path = file.previous_filename ?? file.filename;
+        const raw =
+            side === 'LEFT'
+                ? blob_cache[`${pull.base_sha}:${base_path}`]
+                : blob_cache[`${pull.head_sha}:${file.filename}`];
+        return line_snippet(raw, line);
+    }
+
+    // Private comments anchor like GitHub review comments: LEFT lines live in the base commit, RIGHT in the head.
+    async function add_private_comment(
+        file: GitHubPullFile,
+        input: { line: number; side: CommentSide; body: string; parent_id?: number },
+    ) {
+        const id = await ensure_repository_id();
+        const res = await fetch(`/api/repositories/${id}/comments`, {
+            method: 'POST',
+            headers: xsrf_headers({ 'content-type': 'application/json' }),
+            body: JSON.stringify({
+                pull_number: pull.number,
+                branch: pull.head_ref,
+                path: input.side === 'LEFT' ? (file.previous_filename ?? file.filename) : file.filename,
+                line: input.line,
+                side: input.side,
+                commit_sha: input.side === 'LEFT' ? pull.base_sha : pull.head_sha,
+                code_snippet: private_snippet(file, input.side, input.line),
+                parent_id: input.parent_id ?? null,
+                body: input.body,
+            }),
+        });
+        if (!res.ok) throw new Error(`Failed to save comment (${res.status})`);
+        private_comments = [...private_comments, (await res.json()) as Comment];
+    }
+
+    async function resolve_private_comment(comment_id: number) {
+        const res = await fetch(`/api/comments/${comment_id}/resolve`, { method: 'POST', headers: xsrf_headers() });
+        if (!res.ok) throw new Error(`Failed to resolve comment (${res.status})`);
+        const updated = (await res.json()) as Comment;
+        private_comments = private_comments.map((entry) => (entry.id === updated.id ? updated : entry));
+    }
+
+    let private_comments_by_path = $derived.by(() => {
+        const map = new Map<string, Comment[]>();
+        for (const comment of private_comments) {
+            map.set(comment.path, [...(map.get(comment.path) ?? []), comment]);
+        }
+        return map;
+    });
+
+    // LEFT comments on a renamed file are stored under its old path.
+    function private_comments_for(file: GitHubPullFile): Comment[] {
+        const current = private_comments_by_path.get(file.filename) ?? [];
+        if (!file.previous_filename || file.previous_filename === file.filename) return current;
+        const previous = (private_comments_by_path.get(file.previous_filename) ?? []).filter((c) => c.side === 'LEFT');
+        return [...current, ...previous];
+    }
+
     function show_symbol_popover(symbol: SymbolInfo, anchor: DOMRect, pinned: boolean) {
         if (symbol_hide_timer) clearTimeout(symbol_hide_timer);
         hovered_symbol = { symbol, anchor, pinned: pinned || (hovered_symbol?.pinned ?? false) };
@@ -829,20 +925,36 @@
         );
     }
 
-    // Keyboard navigation: j/k (next/prev change block), Shift+J/K (next/prev file), Enter (mark the
-    // focused block's file / focused file viewed), Cmd/Ctrl+Z (undo viewed changes), Cmd/Ctrl+W or
-    // Alt+W (close active file tab in IDE mode), Cmd/Ctrl+. (Pseudocode / Rust).
+    // Keyboard navigation (All files and IDE): j/k next/prev file, Shift+J/K next/prev change block,
+    // v (toggle the focused file viewed / mark the focused block's file viewed), Cmd/Ctrl+Z (undo viewed
+    // changes), Cmd/Ctrl+W or Alt+W (close active file tab in IDE mode), Cmd/Ctrl+. (Pseudocode / Rust).
     function set_review_focus(next: typeof review_focus) {
         if (review_focus?.kind === 'block') review_focus.el.classList.remove('nav-focus');
         if (next?.kind === 'block') next.el.classList.add('nav-focus');
         review_focus = next;
     }
 
+    function nav_container(): HTMLElement | null {
+        return ide_mode ? diff_scroll_el : all_files_el;
+    }
+
+    function change_blocks(container: HTMLElement): HTMLElement[] {
+        return [...container.querySelectorAll<HTMLElement>('tr[data-change-block="true"]')];
+    }
+
+    function focus_change_block(container: HTMLElement, target: HTMLElement) {
+        set_review_focus({ kind: 'block', el: target });
+        const top = target.getBoundingClientRect().top - container.getBoundingClientRect().top;
+        container.scrollTo({ top: container.scrollTop + top - CHANGE_BLOCK_LANDING, behavior: 'smooth' });
+        target.classList.add('nav-highlight');
+        setTimeout(() => target.classList.remove('nav-highlight'), 900);
+    }
+
     function jump_change_block(direction: 1 | -1) {
-        if (!all_files_el) return;
-        const blocks = [...all_files_el.querySelectorAll<HTMLElement>('tr[data-change-block="true"]')];
-        if (blocks.length === 0) return;
-        const container_rect = all_files_el.getBoundingClientRect();
+        const container = nav_container();
+        if (!container) return;
+        const blocks = change_blocks(container);
+        const container_rect = container.getBoundingClientRect();
         const tops = blocks.map((el) => el.getBoundingClientRect().top - container_rect.top);
         const focused_index = review_focus?.kind === 'block' ? blocks.indexOf(review_focus.el) : -1;
         const index = next_block_index({
@@ -852,23 +964,62 @@
             viewport_height: container_rect.height,
             focused_index: focused_index >= 0 ? focused_index : undefined,
         });
-        if (index === null) return;
-        const target = blocks[index]!;
-        set_review_focus({ kind: 'block', el: target });
-        all_files_el.scrollTo({ top: all_files_el.scrollTop + tops[index]! - CHANGE_BLOCK_LANDING, behavior: 'smooth' });
-        target.classList.add('nav-highlight');
-        setTimeout(() => target.classList.remove('nav-highlight'), 900);
+        if (index !== null) {
+            focus_change_block(container, blocks[index]!);
+            return;
+        }
+        // The IDE shows one file at a time: past its last (first) change, continue into the next (previous) file.
+        if (!ide_mode) return;
+        const next = adjacent_path(tree_order, tab_state.active, direction);
+        if (!next) return;
+        open_ide_file(next);
+        pending_ide_block = { path: next, direction };
     }
 
+    // Once the next IDE file has rendered, land on its first (or, going back, last) change block.
+    $effect(() => {
+        const pending = pending_ide_block;
+        if (!pending) return;
+        if (!ide_mode || tab_state.active !== pending.path) {
+            pending_ide_block = null;
+            return;
+        }
+        const container = diff_scroll_el;
+        if (!container) return;
+        void blob_cache[`${pull.head_sha}:${pending.path}`];
+        void loading_files[pending.path];
+        void tick().then(() => {
+            if (pending_ide_block !== pending || !container.querySelector('tr[data-line]')) return;
+            pending_ide_block = null;
+            const blocks = change_blocks(container);
+            const target = pending.direction === 1 ? blocks[0] : blocks.at(-1);
+            if (target) focus_change_block(container, target);
+        });
+    });
+
     function in_view(el: HTMLElement): boolean {
-        if (!all_files_el || !el.isConnected) return false;
-        const view = all_files_el.getBoundingClientRect();
+        const container = nav_container();
+        if (!container || !el.isConnected) return false;
+        const view = container.getBoundingClientRect();
         const rect = el.getBoundingClientRect();
         return rect.bottom > view.top && rect.top < view.bottom;
     }
 
     function mark_focused_viewed(): boolean {
         const focus = review_focus;
+        if (ide_mode) {
+            const path = active_file?.filename;
+            if (!path) return false;
+            if (focus?.kind === 'block' && diff_scroll_el?.contains(focus.el)) {
+                set_viewed([path], true);
+                set_review_focus({ kind: 'file', path });
+                return true;
+            }
+            // The IDE shows a single file, so v without a focused block toggles that file.
+            toggle_viewed(path);
+            set_review_focus({ kind: 'file', path });
+            return true;
+        }
         if (!focus || !all_files_el) return false;
         if (focus.kind === 'block') {
             const path = focus.el.closest<HTMLElement>('.file-card')?.dataset.path;
@@ -887,7 +1038,22 @@
         return true;
     }
 
+    function open_ide_file(path: string) {
+        tab_state = open_tab(tab_state, path);
+        sync_url_file(path);
+        void tick().then(() => {
+            if (diff_scroll_el) diff_scroll_el.scrollTop = 0;
+        });
+    }
+
     function jump_file(direction: 1 | -1) {
+        if (ide_mode) {
+            const next = adjacent_path(tree_order, tab_state.active, direction);
+            if (!next) return;
+            set_review_focus({ kind: 'file', path: next });
+            open_ide_file(next);
+            return;
+        }
         if (filtered_files.length === 0) return;
         const idx = active_scroll_file
             ? filtered_files.findIndex((f) => f.filename === active_scroll_file)
@@ -929,26 +1095,19 @@
         }
         if (mod || event.altKey) return;
 
-        // File list ("All files") mode shortcuts: j/k for next/prev change, Shift+J/K for next/prev file
-        if (!ide_mode) {
-            if (event.shiftKey && (event.key === 'J' || event.key === 'K')) {
-                event.preventDefault();
-                jump_file(event.key === 'J' ? 1 : -1);
-                return;
-            }
-            if (!event.shiftKey && (event.key === 'j' || event.key === 'k')) {
-                event.preventDefault();
-                jump_change_block(event.key === 'j' ? 1 : -1);
-                return;
-            }
-            if (
-                event.key === 'Enter' &&
-                !event.shiftKey &&
-                !(event.target instanceof HTMLElement && event.target.closest('button, a, [role="tab"], summary')) &&
-                mark_focused_viewed()
-            ) {
-                event.preventDefault();
-            }
+        // j/k: next/prev file; Shift+J/K: next/prev change block; v: mark viewed. Same in All files and IDE.
+        if (event.shiftKey && (event.key === 'J' || event.key === 'K')) {
+            event.preventDefault();
+            jump_change_block(event.key === 'J' ? 1 : -1);
+            return;
+        }
+        if (!event.shiftKey && (event.key === 'j' || event.key === 'k')) {
+            event.preventDefault();
+            jump_file(event.key === 'j' ? 1 : -1);
+            return;
+        }
+        if (!event.shiftKey && event.key === 'v' && mark_focused_viewed()) {
+            event.preventDefault();
         }
     }
 
@@ -1214,9 +1373,10 @@
                 {@const base_raw = active_file.status === 'added' ? '' : (blob_cache[`${pull.base_sha}:${base_path}`] ?? '')}
                 {@const head_raw = active_file.status === 'removed' ? '' : (blob_cache[`${pull.head_sha}:${active_file.filename}`] ?? '')}
                 <div class="file-header ide-file-header">
-                    <label class="viewed-btn" class:checked={is_viewed}>
+                    <label class="viewed-btn" class:checked={is_viewed} title="Mark viewed (v)">
                         <input type="checkbox" checked={is_viewed} onchange={() => toggle_viewed(active_file.filename)} />
                         Viewed
+                        <ShortcutHint combo="v" placement="inline" />
                     </label>
                     <span class="file-path" title={active_file.filename}>
                         {#if active_file.previous_filename && active_file.previous_filename !== active_file.filename}
@@ -1282,8 +1442,12 @@
                             {symbols}
                             pins={pins[active_file.filename] ?? []}
                             comments={comments_by_path.get(active_file.filename) ?? []}
+                            private_comments={(private_comments_by_path.get(active_file.filename) ?? []).filter((c) => c.side !== 'LEFT')}
                             can_comment={Boolean(user && github_connected)}
+                            can_comment_private={Boolean(user)}
                             on_add_comment={(input) => add_pr_comment(active_file.filename, input)}
+                            on_add_private_comment={(input) => add_private_comment(active_file, input)}
+                            on_resolve_private_comment={resolve_private_comment}
                             on_toggle_pin={(key) => toggle_pin_item(active_file.filename, key)}
                             on_symbol_hover={show_symbol_popover}
                             on_symbol_leave={hide_symbol_soon}
@@ -1523,14 +1687,14 @@
                                         {/each}
                                     </span>
                                 </span>
-                                <label class="viewed-btn" class:checked={is_viewed}>
+                                <label class="viewed-btn" class:checked={is_viewed} title="Mark viewed (v when focused with j/k)">
                                     <input
                                         type="checkbox"
                                         checked={is_viewed}
                                         onchange={() => toggle_viewed(file.filename)}
                                     />
                                     Viewed
-                                    {#if file_focused}<ShortcutHint combo="enter" placement="inline" />{/if}
+                                    {#if file_focused}<ShortcutHint combo="v" placement="inline" />{/if}
                                 </label>
                                 <div class="file-kebab-menu">
                                     <button
@@ -1638,8 +1802,12 @@
                                             reviewed_items={reviewed_items[file.filename] ?? []}
                                             hidden_items={hidden_items[file.filename] ?? []}
                                             comments={comments_by_path.get(file.filename) ?? []}
+                                            private_comments={private_comments_for(file)}
                                             can_comment={Boolean(user && github_connected)}
+                                            can_comment_private={Boolean(user)}
                                             on_add_comment={(input) => add_pr_comment(file.filename, input)}
+                                            on_add_private_comment={(input) => add_private_comment(file, input)}
+                                            on_resolve_private_comment={resolve_private_comment}
                                             on_toggle_pin={(key) => toggle_pin_item(file.filename, key)}
                                             on_toggle_reviewed_item={(key) => toggle_reviewed_item(file.filename, key)}
                                             on_hide_reviewed_item={(key) => hide_reviewed_item(file.filename, key)}
@@ -2077,7 +2245,9 @@
         background: var(--surface);
     }
     .file-card.focused { box-shadow: 0 0 0 2px #54aeff; }
-    .all-files-scroll :global(tr.nav-focus > td:first-child) { box-shadow: inset 3px 0 0 var(--accent); }
+    .all-files-scroll :global(tr.nav-focus > td:first-child),
+    .diff-scroll :global(tr.nav-focus > td:first-child) { box-shadow: inset 3px 0 0 var(--accent); }
+    .diff-scroll :global(tr.nav-highlight > td) { box-shadow: inset 0 2px 0 #f59e0b, inset 0 -2px 0 #f59e0b; }
     .file-header {
         display: flex;
         align-items: center;

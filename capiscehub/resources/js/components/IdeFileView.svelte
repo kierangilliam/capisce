@@ -12,9 +12,19 @@
     import { highlight_code, peek_highlight } from '@/lib/syntax/highlighter';
     import { detect_language } from '@/lib/syntax/language';
     import { slice_html, type TokenLine } from '@/lib/syntax/tokens';
-    import type { GitHubPullComment } from '@/lib/types';
+    import type { Comment, CommentSide, GitHubPullComment } from '@/lib/types';
     import { autofocus, comment_chip, type CommentChipTarget } from '@/lib/comment_chip';
+    import {
+        anchor_key,
+        composer_label,
+        first_row_by_anchor,
+        private_threads_by_anchor,
+        type CommentDestination,
+    } from '@/lib/pr_comments';
+    import { change_block_starts } from '@/lib/review_nav';
     import CommentChip from '@/components/CommentChip.svelte';
+    import CommentComposer from '@/components/CommentComposer.svelte';
+    import PrivateCommentThread from '@/components/PrivateCommentThread.svelte';
 
     type CodePiece =
         | { kind: 'plain'; html: string }
@@ -43,8 +53,12 @@
         symbols = {},
         pins = [],
         comments = [],
+        private_comments = [],
         can_comment = false,
+        can_comment_private = false,
         on_add_comment,
+        on_add_private_comment,
+        on_resolve_private_comment,
         on_toggle_pin,
         on_symbol_hover,
         on_symbol_leave,
@@ -59,8 +73,14 @@
         symbols?: Record<string, SymbolInfo>;
         pins?: string[];
         comments?: GitHubPullComment[];
+        private_comments?: Comment[];
+        /** Whether GitHub review comments can be posted. */
         can_comment?: boolean;
-        on_add_comment?: (input: { line: number; side: 'LEFT' | 'RIGHT'; body: string; in_reply_to?: number }) => Promise<void>;
+        /** Whether private agent comments can be saved. */
+        can_comment_private?: boolean;
+        on_add_comment?: (input: { line: number; side: CommentSide; body: string; in_reply_to?: number }) => Promise<void>;
+        on_add_private_comment?: (input: { line: number; side: CommentSide; body: string; parent_id?: number }) => Promise<void>;
+        on_resolve_private_comment?: (comment_id: number) => Promise<void>;
         on_toggle_pin: (key: string) => void;
         on_symbol_hover?: (symbol: SymbolInfo, rect: DOMRect, pinned: boolean) => void;
         on_symbol_leave?: () => void;
@@ -68,10 +88,9 @@
     } = $props();
 
     let hovered_item = $state<string | null>(null);
-    let composing_line = $state<number | null>(null);
-    let composer_text = $state('');
-    let composer_saving = $state(false);
-    let composer_error = $state<string | null>(null);
+    // Keyed by display line: several pseudocode lines can map to the same Rust line.
+    let composing = $state<{ display_number: number; line: number } | null>(null);
+    let can_start_comment = $derived(can_comment || can_comment_private);
     let chip = $state<CommentChipTarget | null>(null);
     let replying_to = $state<number | null>(null);
     let reply_text = $state('');
@@ -203,6 +222,28 @@
         });
     });
 
+    // Rows that start a run of changed lines: the Shift+J/K targets in the IDE view.
+    let change_block_lines = $derived.by(() => {
+        const starts = change_block_starts(lines.map((line) => line.gutter !== null || line.deleted_after));
+        return new Set(starts.map((index) => lines[index]!.display_number));
+    });
+
+    // Threads on a Rust line show once, under the first (pseudocode) line that maps to it.
+    let thread_owner_lines = $derived(
+        first_row_by_anchor(
+            lines.map((line) => ({
+                key: String(line.display_number),
+                anchors: [{ side: 'RIGHT' as const, line: line.source_line }],
+            })),
+        ),
+    );
+
+    let private_threads = $derived(private_threads_by_anchor(private_comments));
+
+    function owns_threads(line: IdeLine): boolean {
+        return thread_owner_lines.get(anchor_key({ side: 'RIGHT', line: line.source_line })) === String(line.display_number);
+    }
+
     let active_pins = $derived(pins.map((k) => pinnable_items.map[k]).filter((v): v is PinnableItem => Boolean(v)));
 
     let threads_by_line = $derived.by(() => {
@@ -222,7 +263,7 @@
         }
         const map = new Map<number, CommentThread[]>();
         for (const thread of ordered) {
-            if (thread.root.line === null) continue;
+            if (thread.root.line === null || thread.root.side === 'LEFT') continue;
             map.set(thread.root.line, [...(map.get(thread.root.line) ?? []), thread]);
         }
         return map;
@@ -230,25 +271,21 @@
 
     function open_composer_from_chip() {
         if (!chip) return;
-        composing_line = chip.line;
-        composer_text = '';
-        composer_error = null;
+        composing = { display_number: Number(chip.key), line: chip.line };
         chip = null;
     }
 
-    async function submit_comment(line: number) {
-        if (!composer_text.trim() || composer_saving || !on_add_comment) return;
-        composer_saving = true;
-        composer_error = null;
-        try {
-            await on_add_comment({ line, side: 'RIGHT', body: composer_text.trim() });
-            composer_text = '';
-            composing_line = null;
-        } catch (err) {
-            composer_error = err instanceof Error ? err.message : String(err);
-        } finally {
-            composer_saving = false;
+    async function submit_comment(destination: CommentDestination, body: string) {
+        if (!composing) return;
+        const input = { line: composing.line, side: 'RIGHT' as const, body };
+        if (destination === 'github') {
+            if (!on_add_comment) return;
+            await on_add_comment(input);
+        } else {
+            if (!on_add_private_comment) return;
+            await on_add_private_comment(input);
         }
+        composing = null;
     }
 
     async function submit_reply(thread: CommentThread) {
@@ -286,15 +323,19 @@
 
 <div class="ide-code-layout" class:has-pins={active_pins.length > 0}>
     <div class="ide-code-main">
-        <table class="ide-table" use:comment_chip={{ enabled: can_comment, on_change: (target) => (chip = target) }}>
+        <table class="ide-table" use:comment_chip={{ enabled: can_start_comment, on_change: (target) => (chip = target) }}>
             <tbody onmouseleave={() => (hovered_item = null)}>
                 {#each lines as line (line.display_number)}
-                    {@const threads = threads_by_line.get(line.source_line) ?? []}
+                    {@const owns = owns_threads(line)}
+                    {@const threads = owns ? (threads_by_line.get(line.source_line) ?? []) : []}
+                    {@const private_list = owns ? (private_threads.get(anchor_key({ side: 'RIGHT', line: line.source_line })) ?? []) : []}
+                    {@const show_composer = composing?.display_number === line.display_number}
                     <tr
                         class="ide-row"
                         class:hovered-item={line.starts !== null && hovered_item === line.starts}
                         data-line={line.source_line}
                         data-display-line={line.display_number}
+                        data-change-block={change_block_lines.has(line.display_number) ? 'true' : undefined}
                         onmouseenter={() => {
                             if (line.item) hovered_item = line.item;
                         }}
@@ -317,9 +358,10 @@
                         <td
                             class="ide-code"
                             class:chip-line={chip?.key === String(line.display_number)}
-                            data-comment-cell={can_comment ? '' : undefined}
+                            data-comment-cell={can_start_comment ? '' : undefined}
                             data-comment-key={line.display_number}
                             data-comment-line={line.source_line}
+                            data-comment-side="RIGHT"
                         >
                             {#if chip?.key === String(line.display_number)}
                                 <CommentChip target={chip} on_open={open_composer_from_chip} />
@@ -353,7 +395,7 @@
                             {/if}
                         </td>
                     </tr>
-                    {#if threads.length > 0 || composing_line === line.source_line}
+                    {#if threads.length > 0 || private_list.length > 0 || show_composer}
                         <tr class="comment-row">
                             <td colspan="2">
                                 <div class="comment-stack">
@@ -416,37 +458,23 @@
                                             {/if}
                                         </div>
                                     {/each}
-                                    {#if composing_line === line.source_line}
-                                        <div class="comment-card comment-form">
-                                            <div class="comment-meta">
-                                                <span class="muted-small">Comment on line {line.source_line}</span>
-                                            </div>
-                                            <textarea
-                                                use:autofocus
-                                                rows="3"
-                                                placeholder="Leave a GitHub review comment… (⌘Enter to post)"
-                                                bind:value={composer_text}
-                                                onkeydown={(e) => {
-                                                    if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
-                                                        e.preventDefault();
-                                                        void submit_comment(line.source_line);
-                                                    }
-                                                    if (e.key === 'Escape') composing_line = null;
-                                                }}
-                                            ></textarea>
-                                            {#if composer_error}<p class="error-small">{composer_error}</p>{/if}
-                                            <div class="comment-form-actions">
-                                                <button type="button" class="comment-cancel" onclick={() => (composing_line = null)}>Cancel</button>
-                                                <button
-                                                    type="button"
-                                                    class="comment-submit"
-                                                    disabled={!composer_text.trim() || composer_saving}
-                                                    onclick={() => void submit_comment(line.source_line)}
-                                                >
-                                                    {composer_saving ? 'Posting…' : 'Comment'}
-                                                </button>
-                                            </div>
-                                        </div>
+                                    {#each private_list as thread (thread.root.id)}
+                                        <PrivateCommentThread
+                                            {thread}
+                                            on_reply={(body, parent_id) =>
+                                                on_add_private_comment?.({ line: thread.root.line, side: 'RIGHT', body, parent_id }) ??
+                                                Promise.resolve()}
+                                            on_resolve={(id) => on_resolve_private_comment?.(id) ?? Promise.resolve()}
+                                        />
+                                    {/each}
+                                    {#if show_composer && composing}
+                                        <CommentComposer
+                                            label={composer_label({ side: 'RIGHT', line: composing.line }, using_pseudo)}
+                                            can_agent={can_comment_private && Boolean(on_add_private_comment)}
+                                            can_github={can_comment && Boolean(on_add_comment)}
+                                            on_submit={submit_comment}
+                                            on_cancel={() => (composing = null)}
+                                        />
                                     {/if}
                                 </div>
                             </td>

@@ -14,6 +14,9 @@ pub struct Comment {
     pub path: String,
     pub item_key: Option<String>,
     pub line: i64,
+    /// `LEFT`: `line` is in the PR base (a deleted line); `RIGHT`: in `commit_sha`.
+    #[default]
+    pub side: String,
     pub commit_sha: String,
     pub code_snippet: Option<String>,
     pub parent_id: Option<i64>,

@@ -17,6 +17,7 @@
     import { is_typing_target } from '@/lib/shortcuts';
     import type { BlobResponse, Comment } from '@/lib/types';
     import { autofocus, comment_chip, type CommentChipTarget } from '@/lib/comment_chip';
+    import AgentCommentHelp from '@/components/AgentCommentHelp.svelte';
     import CommentChip from '@/components/CommentChip.svelte';
 
     const pseudocode_cache = new Map<string, RenderedFile>();
@@ -340,7 +341,10 @@
                                         {#each line_comments as comment (comment.id)}
                                             <div class="comment-card">
                                                 <div class="comment-meta">
-                                                    <span class="badge">{comment.author_kind === 'agent' ? 'Agent' : 'Private note'}</span>
+                                                    <span class="badge-group">
+                                                        <span class="badge">{comment.author_kind === 'agent' ? 'Agent' : 'Private note'}</span>
+                                                        <AgentCommentHelp />
+                                                    </span>
                                                     <button
                                                         type="button"
                                                         class="resolve-btn"
@@ -354,6 +358,10 @@
                                         {/each}
                                         {#if composing_line === line_number}
                                             <div class="comment-card composer">
+                                                <div class="composer-head">
+                                                    <span class="badge"><span aria-hidden="true">🔒</span> Private · for your agent</span>
+                                                    <AgentCommentHelp />
+                                                </div>
                                                 <textarea
                                                     use:autofocus
                                                     rows="2"
@@ -572,6 +580,16 @@
         color: var(--accent);
         font-size: 11px;
         font-weight: 600;
+    }
+    .badge-group,
+    .composer-head {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+    }
+    .composer-head {
+        display: flex;
+        margin-bottom: 6px;
     }
     .resolve-btn {
         border: none;

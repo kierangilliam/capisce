@@ -71,7 +71,7 @@ fn tool_definitions() -> Value {
     json!([
         {
             "name": "list_comments",
-            "description": "List the user's private review comments for a repository, including unresolved comments carried over onto main from merged PRs.",
+            "description": "List the user's private review comments for a repository, including unresolved comments carried over onto main from merged PRs. Each comment has `path` and `line` in the file as of `commit_sha` (`file_url` links to it). Comments left on a pull request carry `pull_number`, `pull_url`, and the PR head `branch`; their `side` is `RIGHT` for a line in the PR's head commit, or `LEFT` for a line the PR deletes (then `commit_sha` is the PR base commit and `path` the file's path there). Replies have `parent_id` set to the comment they answer; `author_kind` is `user` or `agent`.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -156,8 +156,30 @@ async fn tool_list_comments(user_id: u64, args: &Value) -> Result<Value, String>
         builder = builder.filter(Comment::resolved_at.is_null());
     }
 
-    let comments = builder.get().await.map_err(|error| error.to_string())?;
+    let comments: Vec<Value> = builder
+        .get()
+        .await
+        .map_err(|error| error.to_string())?
+        .iter()
+        .map(|comment| with_github_links(&repository, comment))
+        .collect();
     Ok(json!({ "repository": repository.full_name(), "comments": comments }))
+}
+
+/// Adds `file_url` (the commented line at `commit_sha`) and, for PR comments, `pull_url`.
+fn with_github_links(repository: &Repository, comment: &Comment) -> Value {
+    let mut value = serde_json::to_value(comment).unwrap_or_else(|_| json!({}));
+    if let Value::Object(fields) = &mut value {
+        let base = format!("https://github.com/{}", repository.full_name());
+        fields.insert(
+            "file_url".to_string(),
+            json!(format!("{base}/blob/{}/{}#L{}", comment.commit_sha, comment.path, comment.line)),
+        );
+        if let Some(number) = comment.pull_number {
+            fields.insert("pull_url".to_string(), json!(format!("{base}/pull/{number}")));
+        }
+    }
+    value
 }
 
 async fn tool_reply_to_comment(user_id: u64, args: &Value) -> Result<Value, String> {
@@ -179,6 +201,7 @@ async fn tool_reply_to_comment(user_id: u64, args: &Value) -> Result<Value, Stri
         path: parent.path,
         item_key: parent.item_key,
         line: parent.line,
+        side: parent.side,
         commit_sha: parent.commit_sha,
         code_snippet: parent.code_snippet,
         parent_id: Some(parent.id as i64),
@@ -214,6 +237,7 @@ async fn tool_resolve_comment(user_id: u64, args: &Value) -> Result<Value, Strin
             path: comment.path.clone(),
             item_key: comment.item_key.clone(),
             line: comment.line,
+            side: comment.side.clone(),
             commit_sha: comment.commit_sha.clone(),
             code_snippet: comment.code_snippet.clone(),
             parent_id: Some(comment.id as i64),

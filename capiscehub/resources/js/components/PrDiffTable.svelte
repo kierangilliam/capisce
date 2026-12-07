@@ -12,9 +12,21 @@
     import { highlight_code, peek_highlight } from '@/lib/syntax/highlighter';
     import { detect_language } from '@/lib/syntax/language';
     import { assign_hunk_tokens, hunk_side_texts, slice_html, type TokenLine } from '@/lib/syntax/tokens';
-    import type { GitHubPullComment } from '@/lib/types';
+    import type { Comment, CommentSide, GitHubPullComment } from '@/lib/types';
     import { autofocus, comment_chip, type CommentChipTarget } from '@/lib/comment_chip';
+    import {
+        anchor_key,
+        comment_anchor,
+        composer_label,
+        first_row_by_anchor,
+        private_threads_by_anchor,
+        type CommentAnchor,
+        type CommentDestination,
+        type PrivateThread,
+    } from '@/lib/pr_comments';
     import CommentChip from '@/components/CommentChip.svelte';
+    import CommentComposer from '@/components/CommentComposer.svelte';
+    import PrivateCommentThread from '@/components/PrivateCommentThread.svelte';
 
     export type DiffLayout = 'split' | 'unified';
     type TableLayout = DiffLayout | 'single';
@@ -38,6 +50,9 @@
               starts: string | null;
               is_changed: boolean;
               change_block_start: boolean;
+              /** Anchor of the left split cell; in unified / single layouts the one cell uses `right_anchor`. */
+              left_anchor: CommentAnchor | null;
+              right_anchor: CommentAnchor | null;
           }
         | {
               kind: 'collapsed';
@@ -50,6 +65,8 @@
 
     type Segment = { pin: string | null; rows: Row[] };
     type CommentThread = { root: GitHubPullComment; replies: GitHubPullComment[] };
+    type SideComments = { github: CommentThread[]; private: PrivateThread[] };
+    type PrivateCommentInput = { line: number; side: CommentSide; body: string; parent_id?: number };
 
     let {
         hunks,
@@ -63,8 +80,12 @@
         reviewed_items = [],
         hidden_items = [],
         comments = [],
+        private_comments = [],
         can_comment = false,
+        can_comment_private = false,
         on_add_comment,
+        on_add_private_comment,
+        on_resolve_private_comment,
         on_toggle_pin,
         on_toggle_reviewed_item,
         on_hide_reviewed_item,
@@ -85,8 +106,14 @@
         reviewed_items?: string[];
         hidden_items?: string[];
         comments?: GitHubPullComment[];
+        private_comments?: Comment[];
+        /** Whether GitHub review comments can be posted. */
         can_comment?: boolean;
-        on_add_comment?: (input: { line: number; side: 'LEFT' | 'RIGHT'; body: string; in_reply_to?: number }) => Promise<void>;
+        /** Whether private agent comments can be saved. */
+        can_comment_private?: boolean;
+        on_add_comment?: (input: { line: number; side: CommentSide; body: string; in_reply_to?: number }) => Promise<void>;
+        on_add_private_comment?: (input: PrivateCommentInput) => Promise<void>;
+        on_resolve_private_comment?: (comment_id: number) => Promise<void>;
         on_toggle_pin: (key: string) => void;
         on_toggle_reviewed_item: (key: string) => void;
         on_hide_reviewed_item: (key: string) => void;
@@ -98,10 +125,8 @@
     } = $props();
 
     let hovered_item = $state<string | null>(null);
-    let composing = $state<{ row_key: string; line: number; side: 'LEFT' | 'RIGHT' } | null>(null);
-    let composer_text = $state('');
-    let composer_saving = $state(false);
-    let composer_error = $state<string | null>(null);
+    let composing = $state<{ row_key: string; anchor: CommentAnchor } | null>(null);
+    let can_start_comment = $derived(can_comment || can_comment_private);
 
     let chip = $state<CommentChipTarget | null>(null);
 
@@ -149,6 +174,8 @@
         }
         return by_anchor;
     });
+
+    let private_threads = $derived(private_threads_by_anchor(private_comments));
 
     type SideTokens = { old_tokens: TokenLine[] | null; new_tokens: TokenLine[] | null };
 
@@ -272,6 +299,9 @@
                     starts,
                     is_changed,
                     change_block_start,
+                    // A context line's left cell anchors on the head side too (see comment_anchor).
+                    left_anchor: comment_anchor(left_side?.line),
+                    right_anchor: comment_anchor(right_side?.line),
                 });
             });
         });
@@ -360,24 +390,43 @@
         return segs;
     });
 
-    function row_threads(row: Extract<Row, { kind: 'line' }>): CommentThread[] {
-        const reveal_line =
-            row.right && row.right.line.kind !== 'delete'
-                ? (row.right.line.source_line ?? row.right.line.new_number)
-                : null;
-        const left_line =
-            row.left && row.left.line.kind === 'delete'
-                ? (row.left.line.source_line ?? row.left.line.old_number)
-                : null;
-        return [
-            ...(left_line !== null ? (threads_by_anchor.get(`LEFT:${left_line}`) ?? []) : []),
-            ...(reveal_line !== null ? (threads_by_anchor.get(`RIGHT:${reveal_line}`) ?? []) : []),
-        ];
+    // Threads for an anchor show once, under the first row carrying it (pseudocode rows can share a Rust line).
+    let anchor_owner_rows = $derived(
+        first_row_by_anchor(
+            rows.flatMap((row) =>
+                row.kind === 'line'
+                    ? [{ key: row.key, anchors: [row.left_anchor, row.right_anchor].filter((a) => a !== null) }]
+                    : [],
+            ),
+        ),
+    );
+
+    function side_comments(row: Extract<Row, { kind: 'line' }>, side: CommentSide): SideComments {
+        const result: SideComments = { github: [], private: [] };
+        const seen = new Set<string>();
+        for (const anchor of [row.left_anchor, row.right_anchor]) {
+            if (!anchor || anchor.side !== side) continue;
+            const key = anchor_key(anchor);
+            if (seen.has(key) || anchor_owner_rows.get(key) !== row.key) continue;
+            seen.add(key);
+            result.github.push(...(threads_by_anchor.get(key) ?? []));
+            result.private.push(...(private_threads.get(key) ?? []));
+        }
+        return result;
+    }
+
+    function composing_on(row: Extract<Row, { kind: 'line' }>, side: CommentSide): boolean {
+        return composing?.row_key === row.key && composing.anchor.side === side;
+    }
+
+    function side_has_content(row: Extract<Row, { kind: 'line' }>, side: CommentSide): boolean {
+        const found = side_comments(row, side);
+        return composing_on(row, side) || found.github.length > 0 || found.private.length > 0;
     }
 
     function row_has_comments(row: Row): boolean {
         if (row.kind !== 'line') return false;
-        return composing?.row_key === row.key || row_threads(row).length > 0;
+        return side_has_content(row, 'LEFT') || side_has_content(row, 'RIGHT');
     }
 
     function marker_for(kind: RichDiffLine['kind']): string {
@@ -386,38 +435,41 @@
         return ' ';
     }
 
-    function comment_cell_attrs(key: string, line: number | null, side: 'LEFT' | 'RIGHT', column: string) {
-        if (!can_comment || line === null) return {};
+    function comment_cell_attrs(key: string, anchor: CommentAnchor | null, column: string) {
+        if (!can_start_comment || anchor === null) return {};
         return {
             'data-comment-cell': '',
             'data-comment-key': key,
-            'data-comment-line': line,
-            'data-comment-side': side,
+            'data-comment-line': anchor.line,
+            'data-comment-side': anchor.side,
             'data-comment-column': column,
         };
     }
 
     function open_composer_from_chip() {
         if (!chip) return;
-        composing = { row_key: chip.key.slice(0, chip.key.lastIndexOf(':')), line: chip.line, side: chip.side };
-        composer_text = '';
-        composer_error = null;
+        composing = {
+            row_key: chip.key.slice(0, chip.key.lastIndexOf(':')),
+            anchor: { line: chip.line, side: chip.side },
+        };
         chip = null;
     }
 
-    async function submit_new_comment() {
-        if (!composing || !composer_text.trim() || composer_saving || !on_add_comment) return;
-        composer_saving = true;
-        composer_error = null;
-        try {
-            await on_add_comment({ line: composing.line, side: composing.side, body: composer_text.trim() });
-            composer_text = '';
-            composing = null;
-        } catch (err) {
-            composer_error = err instanceof Error ? err.message : String(err);
-        } finally {
-            composer_saving = false;
+    async function submit_new_comment(destination: CommentDestination, body: string) {
+        if (!composing) return;
+        const { line, side } = composing.anchor;
+        if (destination === 'github') {
+            if (!on_add_comment) return;
+            await on_add_comment({ line, side, body });
+        } else {
+            if (!on_add_private_comment) return;
+            await on_add_private_comment({ line, side, body });
         }
+        composing = null;
+    }
+
+    async function reply_private(body: string, parent_id: number, root: Comment) {
+        await on_add_private_comment?.({ line: root.line, side: root.side, body, parent_id });
     }
 
     async function submit_reply(thread: CommentThread) {
@@ -525,10 +577,100 @@
     </div>
 {/snippet}
 
+{#snippet github_thread(thread: CommentThread)}
+    <div class="comment-card">
+        {#each [thread.root, ...thread.replies] as entry (entry.id)}
+            <div class="comment-entry">
+                <div class="comment-meta">
+                    {#if entry.author_avatar_url}
+                        <img class="avatar" src={entry.author_avatar_url} alt="" />
+                    {/if}
+                    <strong>{entry.author}</strong>
+                    <span class="muted-small">{relative_time(entry.created_at)}</span>
+                    <span class="github-badge">GitHub</span>
+                </div>
+                <div class="comment-body">{entry.body}</div>
+            </div>
+        {/each}
+        {#if can_comment}
+            <div class="comment-reply-area">
+                {#if replying_to === thread.root.id}
+                    <div class="comment-form">
+                        <textarea
+                            use:autofocus
+                            rows="2"
+                            placeholder="Write a reply… (⌘Enter to post)"
+                            bind:value={reply_text}
+                            onkeydown={(e) => {
+                                if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
+                                    e.preventDefault();
+                                    void submit_reply(thread);
+                                }
+                                if (e.key === 'Escape') replying_to = null;
+                            }}
+                        ></textarea>
+                        {#if reply_error}<p class="error-small">{reply_error}</p>{/if}
+                        <div class="comment-form-actions">
+                            <button type="button" class="comment-cancel" onclick={() => (replying_to = null)}>Cancel</button>
+                            <button
+                                type="button"
+                                class="comment-submit"
+                                disabled={!reply_text.trim() || reply_saving}
+                                onclick={() => void submit_reply(thread)}
+                            >
+                                {reply_saving ? 'Posting…' : 'Reply'}
+                            </button>
+                        </div>
+                    </div>
+                {:else}
+                    <button
+                        type="button"
+                        class="comment-reply-trigger"
+                        onclick={() => {
+                            replying_to = thread.root.id;
+                            reply_text = '';
+                            reply_error = null;
+                        }}
+                    >
+                        Reply…
+                    </button>
+                {/if}
+            </div>
+        {/if}
+    </div>
+{/snippet}
+
+{#snippet comment_stack(row: Extract<Row, { kind: 'line' }>, sides: CommentSide[])}
+    <div class="comment-stack">
+        {#each sides as side (side)}
+            {@const found = side_comments(row, side)}
+            {#each found.github as thread (thread.root.id)}
+                {@render github_thread(thread)}
+            {/each}
+            {#each found.private as thread (thread.root.id)}
+                <PrivateCommentThread
+                    {thread}
+                    on_reply={(body, parent_id) => reply_private(body, parent_id, thread.root)}
+                    on_resolve={(id) => on_resolve_private_comment?.(id) ?? Promise.resolve()}
+                />
+            {/each}
+            {#if composing && composing_on(row, side)}
+                <CommentComposer
+                    label={composer_label(composing.anchor, pseudocode)}
+                    can_agent={can_comment_private && Boolean(on_add_private_comment)}
+                    can_github={can_comment && Boolean(on_add_comment)}
+                    on_submit={submit_new_comment}
+                    on_cancel={() => (composing = null)}
+                />
+            {/if}
+        {/each}
+    </div>
+{/snippet}
+
 <table
     class="diff {effective_layout}"
     class:has-pins={beside}
-    use:comment_chip={{ enabled: can_comment, on_change: (target) => (chip = target) }}
+    use:comment_chip={{ enabled: can_start_comment, on_change: (target) => (chip = target) }}
 >
     <colgroup>
         {#if effective_layout === 'split'}
@@ -621,8 +763,7 @@
                     {@const is_rev_line = reviewed_row_keys.has(row.key)}
                     {@const button_on_right = row.right?.line.item === row.starts}
                     {@const reveal_line = row.right && row.right.line.kind !== 'delete' ? (row.right.line.source_line ?? row.right.line.new_number) : null}
-                    {@const threads = row_threads(row)}
-                    {@const show_composer = composing?.row_key === row.key}
+                    {@const show_comments = row_has_comments(row)}
                     <tr
                         class="line"
                         class:reviewed-line={is_rev_line}
@@ -637,11 +778,10 @@
                     >
                         {#if effective_layout === 'split'}
                             <td class="num {row.left?.line.kind ?? 'empty'}">{row.left?.line.old_number ?? ''}</td>
-                            {@const left_target = row.left ? (row.left.line.source_line ?? row.left.line.old_number) : null}
                             <td
                                 class="code {row.left?.line.kind ?? 'empty'}"
                                 class:chip-line={chip?.key === `${row.key}:L`}
-                                {...comment_cell_attrs(`${row.key}:L`, left_target, 'LEFT', 'L')}
+                                {...comment_cell_attrs(`${row.key}:L`, row.left_anchor, 'L')}
                             >
                                 {#if chip?.key === `${row.key}:L`}
                                     <CommentChip target={chip} on_open={open_composer_from_chip} />
@@ -655,11 +795,10 @@
                                 {/if}
                             </td>
                             <td class="num {row.right?.line.kind ?? 'empty'}">{row.right?.line.new_number ?? ''}</td>
-                            {@const right_target = row.right ? (row.right.line.source_line ?? row.right.line.new_number) : null}
                             <td
                                 class="code {row.right?.line.kind ?? 'empty'}"
                                 class:chip-line={chip?.key === `${row.key}:R`}
-                                {...comment_cell_attrs(`${row.key}:R`, right_target, 'RIGHT', 'R')}
+                                {...comment_cell_attrs(`${row.key}:R`, row.right_anchor, 'R')}
                             >
                                 {#if chip?.key === `${row.key}:R`}
                                     <CommentChip target={chip} on_open={open_composer_from_chip} />
@@ -674,13 +813,11 @@
                             </td>
                         {:else if effective_layout === 'single'}
                             {@const line_kind = row.right?.line.kind ?? 'empty'}
-                            {@const side_name = row.right?.line.kind === 'delete' ? 'LEFT' : 'RIGHT'}
                             <td class="num {line_kind}">{row.right?.line.new_number ?? row.right?.line.old_number ?? ''}</td>
-                            {@const target = row.right ? (row.right.line.source_line ?? row.right.line.new_number ?? row.right.line.old_number) : null}
                             <td
                                 class="code {line_kind}"
                                 class:chip-line={chip?.key === `${row.key}:U`}
-                                {...comment_cell_attrs(`${row.key}:U`, target, side_name, 'U')}
+                                {...comment_cell_attrs(`${row.key}:U`, row.right_anchor, 'U')}
                             >
                                 {#if chip?.key === `${row.key}:U`}
                                     <CommentChip target={chip} on_open={open_composer_from_chip} />
@@ -695,14 +832,12 @@
                             </td>
                         {:else}
                             {@const line_kind = row.right?.line.kind ?? 'empty'}
-                            {@const side_name = row.right?.line.kind === 'delete' ? 'LEFT' : 'RIGHT'}
                             <td class="num {line_kind}">{row.right?.line.old_number ?? ''}</td>
                             <td class="num {line_kind}">{row.right?.line.new_number ?? ''}</td>
-                            {@const target = row.right ? (row.right.line.source_line ?? row.right.line.new_number ?? row.right.line.old_number) : null}
                             <td
                                 class="code {line_kind}"
                                 class:chip-line={chip?.key === `${row.key}:U`}
-                                {...comment_cell_attrs(`${row.key}:U`, target, side_name, 'U')}
+                                {...comment_cell_attrs(`${row.key}:U`, row.right_anchor, 'U')}
                             >
                                 {#if chip?.key === `${row.key}:U`}
                                     <CommentChip target={chip} on_open={open_composer_from_chip} />
@@ -726,106 +861,14 @@
                         {/if}
                     </tr>
 
-                    {#if threads.length > 0 || show_composer}
+                    {#if show_comments}
                         <tr class="comment-row">
-                            <td colspan={code_columns}>
-                                <div class="comment-stack">
-                                    {#each threads as thread (thread.root.id)}
-                                        <div class="comment-card">
-                                            {#each [thread.root, ...thread.replies] as entry (entry.id)}
-                                                <div class="comment-entry">
-                                                    <div class="comment-meta">
-                                                        {#if entry.author_avatar_url}
-                                                            <img class="avatar" src={entry.author_avatar_url} alt="" />
-                                                        {/if}
-                                                        <strong>{entry.author}</strong>
-                                                        <span class="muted-small">{relative_time(entry.created_at)}</span>
-                                                    </div>
-                                                    <div class="comment-body">{entry.body}</div>
-                                                </div>
-                                            {/each}
-                                            {#if can_comment}
-                                                <div class="comment-reply-area">
-                                                    {#if replying_to === thread.root.id}
-                                                        <div class="comment-form">
-                                                            <textarea
-                                                                use:autofocus
-                                                                rows="2"
-                                                                placeholder="Write a reply… (⌘Enter to post)"
-                                                                bind:value={reply_text}
-                                                                onkeydown={(e) => {
-                                                                    if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
-                                                                        e.preventDefault();
-                                                                        void submit_reply(thread);
-                                                                    }
-                                                                    if (e.key === 'Escape') replying_to = null;
-                                                                }}
-                                                            ></textarea>
-                                                            {#if reply_error}<p class="error-small">{reply_error}</p>{/if}
-                                                            <div class="comment-form-actions">
-                                                                <button type="button" class="comment-cancel" onclick={() => (replying_to = null)}>Cancel</button>
-                                                                <button
-                                                                    type="button"
-                                                                    class="comment-submit"
-                                                                    disabled={!reply_text.trim() || reply_saving}
-                                                                    onclick={() => void submit_reply(thread)}
-                                                                >
-                                                                    {reply_saving ? 'Posting…' : 'Reply'}
-                                                                </button>
-                                                            </div>
-                                                        </div>
-                                                    {:else}
-                                                        <button
-                                                            type="button"
-                                                            class="comment-reply-trigger"
-                                                            onclick={() => {
-                                                                replying_to = thread.root.id;
-                                                                reply_text = '';
-                                                                reply_error = null;
-                                                            }}
-                                                        >
-                                                            Reply…
-                                                        </button>
-                                                    {/if}
-                                                </div>
-                                            {/if}
-                                        </div>
-                                    {/each}
-
-                                    {#if show_composer && composing}
-                                        <div class="comment-card comment-form">
-                                            <div class="comment-meta">
-                                                <span class="muted-small">Comment on line {composing.line}</span>
-                                            </div>
-                                            <textarea
-                                                use:autofocus
-                                                rows="3"
-                                                placeholder="Leave a GitHub review comment… (⌘Enter to post)"
-                                                bind:value={composer_text}
-                                                onkeydown={(e) => {
-                                                    if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
-                                                        e.preventDefault();
-                                                        void submit_new_comment();
-                                                    }
-                                                    if (e.key === 'Escape') composing = null;
-                                                }}
-                                            ></textarea>
-                                            {#if composer_error}<p class="error-small">{composer_error}</p>{/if}
-                                            <div class="comment-form-actions">
-                                                <button type="button" class="comment-cancel" onclick={() => (composing = null)}>Cancel</button>
-                                                <button
-                                                    type="button"
-                                                    class="comment-submit"
-                                                    disabled={!composer_text.trim() || composer_saving}
-                                                    onclick={() => void submit_new_comment()}
-                                                >
-                                                    {composer_saving ? 'Posting…' : 'Comment'}
-                                                </button>
-                                            </div>
-                                        </div>
-                                    {/if}
-                                </div>
-                            </td>
+                            {#if effective_layout === 'split'}
+                                <td colspan="2" class="comment-side">{@render comment_stack(row, ['LEFT'])}</td>
+                                <td colspan="2" class="comment-side">{@render comment_stack(row, ['RIGHT'])}</td>
+                            {:else}
+                                <td colspan={code_columns}>{@render comment_stack(row, ['LEFT', 'RIGHT'])}</td>
+                            {/if}
                         </tr>
                     {/if}
                 {/if}
@@ -1086,8 +1129,25 @@
         padding: 6px 10px;
         overflow-x: auto;
     }
+    .comment-row td.comment-side + td.comment-side {
+        border-left: 1px solid var(--border-muted);
+    }
+    .github-badge {
+        margin-left: auto;
+        padding: 0 6px;
+        border-radius: 2em;
+        background: var(--surface-muted);
+        color: var(--muted);
+        font-size: 10.5px;
+    }
+    /* Keep the native selection highlight inside the split column the drag started in. */
+    .diff.split:global([data-select-column='L']) td.code[data-comment-column='R'],
+    .diff.split:global([data-select-column='R']) td.code[data-comment-column='L'] {
+        user-select: none;
+    }
     .comment-row td {
         padding: 8px 16px;
+        vertical-align: top;
         background: var(--surface-muted);
         border-top: 1px solid var(--border-muted);
         border-bottom: 1px solid var(--border-muted);

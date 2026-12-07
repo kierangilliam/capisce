@@ -21,6 +21,8 @@ pub struct NewComment {
     pub path: String,
     pub item_key: Option<String>,
     pub line: i64,
+    #[validate(one_of("LEFT", "RIGHT"))]
+    pub side: Option<String>,
     #[validate(required)]
     pub commit_sha: String,
     pub code_snippet: Option<String>,
@@ -40,7 +42,12 @@ pub async fn index(
 
     if let Some(pull_number) = query.pull_number {
         builder = builder.filter(Comment::pull_number.eq(pull_number));
-    } else if let Some(branch) = query.branch {
+    } else {
+        // Branch views show head code; LEFT comments point at lines in a PR's base version.
+        builder = builder.filter(Comment::side.eq("RIGHT"));
+    }
+
+    if let (None, Some(branch)) = (query.pull_number, query.branch) {
         if branch == repository.default_branch {
             builder = builder.filter(
                 Comment::branch.eq(&branch)
@@ -76,6 +83,7 @@ pub async fn store(
         path: input.path,
         item_key: input.item_key,
         line: input.line,
+        side: input.side.unwrap_or_else(|| "RIGHT".to_string()),
         commit_sha: input.commit_sha,
         code_snippet: input.code_snippet,
         parent_id: input.parent_id,

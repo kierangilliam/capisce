@@ -1,5 +1,5 @@
-// Pure helpers behind the PR review keyboard flow (j/k change-block navigation,
-// viewed-state undo, and mapping the diff position onto the IDE view).
+// Pure helpers behind the PR review keyboard flow (j/k file navigation, Shift+J/K change-block
+// navigation, viewed-state undo, and mapping the diff position onto the IDE view).
 
 const BLOCK_TOLERANCE = 8;
 
@@ -98,4 +98,25 @@ export function revert_viewed_change(
         (value ? now_viewed : now_unviewed).push(path);
     }
     return { next, now_viewed, now_unviewed };
+}
+
+/**
+ * The path `direction` steps away from `current` in `order`, or null past either end.
+ * When `current` is not in `order` (the Overview tab, or a file hidden by the filter) we
+ * start from the first file going forward and the last file going back.
+ */
+export function adjacent_path(order: string[], current: string | null | undefined, direction: 1 | -1): string | null {
+    if (order.length === 0) return null;
+    const index = current ? order.indexOf(current) : -1;
+    if (index < 0) return (direction === 1 ? order[0] : order.at(-1)) ?? null;
+    return order[index + direction] ?? null;
+}
+
+/** Indexes of rows that start a run of changed rows (the targets of Shift+J/K in the IDE view). */
+export function change_block_starts(changed: boolean[]): number[] {
+    const starts: number[] = [];
+    changed.forEach((is_changed, index) => {
+        if (is_changed && !changed[index - 1]) starts.push(index);
+    });
+    return starts;
 }

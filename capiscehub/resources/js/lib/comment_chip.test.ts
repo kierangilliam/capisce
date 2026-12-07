@@ -42,15 +42,32 @@ describe('pick_comment_span', () => {
         expect(pick_comment_span(cells)).toEqual({ first: 1, last: 1 });
     });
 
-    it('stays within the column of the last selected cell in split diffs', () => {
-        // Document order interleaves left and right cells row by row.
+    it('stays in the column the selection starts in for split diffs', () => {
+        // Document order interleaves left and right cells row by row: dragging down the right
+        // column from new 1 to the very start of new 3 also spans old 2 and old 3 entirely.
         const cells = [
             { column: 'R', text: 'new 1' },
             { column: 'L', text: 'old 2' },
             { column: 'R', text: 'new 2' },
             { column: 'L', text: 'old 3' },
+            { column: 'R', text: '' },
         ];
-        expect(pick_comment_span(cells)).toEqual({ first: 1, last: 3 });
+        expect(pick_comment_span(cells)).toEqual({ first: 0, last: 2 });
+    });
+
+    it('prefers the column the drag started in', () => {
+        const cells = [
+            { column: 'R', text: 'ew 1' },
+            { column: 'L', text: 'old 2' },
+            { column: 'R', text: 'new 2' },
+            { column: 'L', text: 'ol' },
+        ];
+        expect(pick_comment_span(cells, 'L')).toEqual({ first: 1, last: 3 });
+        expect(pick_comment_span(cells, 'R')).toEqual({ first: 0, last: 2 });
+    });
+
+    it('falls back to the first selected column when the drag column has no text', () => {
+        expect(pick_comment_span([{ column: 'R', text: 'x' }], 'L')).toEqual({ first: 0, last: 0 });
     });
 });
 

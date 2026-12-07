@@ -417,8 +417,10 @@
                     {/if}
                     {#if can_toggle_ide}
                         <dt><kbd>⌘I</kbd></dt><dd>Toggle IDE / All files mode</dd>
-                        <dt><kbd>j</kbd> / <kbd>k</kbd></dt><dd>Next / previous change block (All files mode)</dd>
-                        <dt><kbd>⇧J</kbd> / <kbd>⇧K</kbd></dt><dd>Next / previous file (All files mode)</dd>
+                        <dt><kbd>j</kbd> / <kbd>k</kbd></dt><dd>Next / previous changed file</dd>
+                        <dt><kbd>⇧J</kbd> / <kbd>⇧K</kbd></dt><dd>Next / previous change block (continues into the next file in IDE mode)</dd>
+                        <dt><kbd>v</kbd></dt><dd>Toggle the focused file viewed, or mark the focused change block's file viewed</dd>
+                        <dt><kbd>⌘Z</kbd></dt><dd>Undo viewed changes</dd>
                         <dt><kbd>⌘W</kbd></dt><dd>Close active file tab in IDE mode (<kbd>⇧⌘W</kbd> closes browser tab)</dd>
                     {/if}
                 </dl>

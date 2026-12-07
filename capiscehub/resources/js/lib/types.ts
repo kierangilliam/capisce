@@ -114,6 +114,9 @@ export type ComprehensionSummary = {
     files: FileComprehension[];
 };
 
+export type CommentSide = 'LEFT' | 'RIGHT';
+
+/** A private comment for your agent, stored in Capisce (never posted to GitHub). */
 export type Comment = {
     id: number;
     repository_id: number;
@@ -123,6 +126,8 @@ export type Comment = {
     path: string;
     item_key: string | null;
     line: number;
+    /** LEFT: `line` is in the PR base (a deleted line); RIGHT: in `commit_sha`. */
+    side: CommentSide;
     commit_sha: string;
     code_snippet: string | null;
     parent_id: number | null;

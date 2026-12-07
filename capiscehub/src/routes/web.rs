@@ -31,6 +31,7 @@ pub fn routes(route: &mut Router) {
         route.delete("/comments/{comment}/resolve", resolved_comments::destroy);
     });
 
+    route.get("/{owner}/{name}/blob/{*ref_and_path}", repositories::blob_show);
     route.get("/{owner}/{name}/pull/{number}", repositories::pull_show);
     route.get("/{owner}/{name}/pulls", repositories::pulls);
     route.get("/{owner}/{name}", repositories::show);

@@ -5,6 +5,7 @@
     import IdeOverlays from '@/components/IdeOverlays.svelte';
     import type { TreeFileItem } from '@/lib/file_tree';
     import { xsrf_headers } from '@/lib/http';
+    import { build_blob_url, parse_line_hash, type LineRange } from '@/lib/line_links';
     import { close_tab, open_tab, pin_tab, tab_labels, type OpenTabOptions, type TabState } from '@/lib/tabs';
     import type { BlobResponse, Comment, ComprehensionSummary, FileComprehension, Repository, User } from '@/lib/types';
 
@@ -13,12 +14,14 @@
         branch,
         head_sha,
         comprehension,
+        initial_path = null,
         user,
     }: {
         repository: Repository;
         branch: string;
         head_sha: string | null;
         comprehension: ComprehensionSummary;
+        initial_path?: string | null;
         user?: User | null;
     } = $props();
 
@@ -27,6 +30,7 @@
     let status_filter = $state<'all' | 'unread' | 'viewed' | 'flagged' | 'changed'>('all');
     let flagged = $state<Record<string, boolean>>({});
     let tab_state = $state<TabState>({ tabs: [], active: undefined });
+    let selected_lines = $state<LineRange | null>(null);
     let blobs = $state<Record<string, BlobResponse>>({});
     let loading_path = $state<string | null>(null);
     let blob_error = $state<string | null>(null);
@@ -97,7 +101,18 @@
     ]);
 
     let labels = $derived(tab_labels(tab_state.tabs));
-    let active_file = $derived(comprehension.files.find((file) => file.path === tab_state.active));
+    let active_file = $derived.by((): FileComprehension | undefined => {
+        if (!tab_state.active) return undefined;
+        return (
+            comprehension.files.find((file) => file.path === tab_state.active) ?? {
+                path: tab_state.active,
+                content_hash: null,
+                auto_viewed: false,
+                read: false,
+                changed_since_read: false,
+            }
+        );
+    });
     let active_comments = $derived(comments.filter((comment) => comment.path === tab_state.active));
     let asset_context = $derived(
         active_file
@@ -110,6 +125,14 @@
             : undefined,
     );
 
+    function sync_browser_url(path: string, range: LineRange | null) {
+        if (typeof window === 'undefined') return;
+        const url = build_blob_url(repository.owner, repository.name, branch, path, range);
+        if (`${window.location.pathname}${window.location.hash}` !== url) {
+            window.history.replaceState(window.history.state, '', url);
+        }
+    }
+
     function pick_default_file(files: FileComprehension[]): FileComprehension | undefined {
         const markdown_readme = files.find((file) => /^readme\.(md|mkdn|mdown|markdown|mdx)$/i.test(file.path));
         if (markdown_readme) return markdown_readme;
@@ -119,7 +142,22 @@
     }
 
     $effect(() => {
-        if (!tab_state.active && comprehension.files.length > 0) {
+        if (typeof window === 'undefined') return;
+        const sync_from_hash = () => {
+            selected_lines = parse_line_hash(window.location.hash);
+        };
+        window.addEventListener('hashchange', sync_from_hash);
+        return () => window.removeEventListener('hashchange', sync_from_hash);
+    });
+
+    $effect(() => {
+        if (!tab_state.active && (initial_path || comprehension.files.length > 0)) {
+            const hash_lines = typeof window !== 'undefined' ? parse_line_hash(window.location.hash) : null;
+            if (initial_path) {
+                selected_lines = hash_lines;
+                select_file(initial_path, { preserve_lines: true });
+                return;
+            }
             let saved_path: string | undefined;
             if (typeof sessionStorage !== 'undefined') {
                 try {
@@ -132,7 +170,10 @@
                 ? comprehension.files.find((file) => file.path === saved_path)
                 : undefined;
             const initial = restored ?? pick_default_file(comprehension.files);
-            if (initial) select_file(initial.path);
+            if (initial) {
+                selected_lines = hash_lines;
+                select_file(initial.path, { preserve_lines: true, update_url: false });
+            }
         }
     });
 
@@ -175,8 +216,18 @@
         }
     }
 
-    function select_file(path: string, options: OpenTabOptions = {}) {
+    function select_file(
+        path: string,
+        options: OpenTabOptions & { preserve_lines?: boolean; update_url?: boolean } = {},
+    ) {
+        const switching_file = tab_state.active !== path;
         tab_state = open_tab(tab_state, path, options);
+        if (switching_file && !options.preserve_lines) {
+            selected_lines = null;
+        }
+        if (options.update_url !== false) {
+            sync_browser_url(path, selected_lines);
+        }
         if (typeof sessionStorage !== 'undefined') {
             try {
                 sessionStorage.setItem(view_storage_key, path);
@@ -185,6 +236,31 @@
             }
         }
         void load_blob(path);
+    }
+
+    function handle_select_lines(range: LineRange | null) {
+        selected_lines = range;
+        if (tab_state.active) {
+            sync_browser_url(tab_state.active, range);
+        }
+    }
+
+    function handle_close_tab(path: string) {
+        const was_active = tab_state.active === path;
+        tab_state = close_tab(tab_state, path);
+        if (was_active) {
+            selected_lines = null;
+            if (tab_state.active) {
+                sync_browser_url(tab_state.active, null);
+                void load_blob(tab_state.active);
+            } else if (typeof window !== 'undefined') {
+                window.history.replaceState(
+                    window.history.state,
+                    '',
+                    `/${encodeURIComponent(repository.owner)}/${encodeURIComponent(repository.name)}`,
+                );
+            }
+        }
     }
 
     function pin_file(path: string) {
@@ -344,7 +420,7 @@
                         aria-label="Close {label.name}"
                         onclick={(event) => {
                             event.stopPropagation();
-                            tab_state = close_tab(tab_state, path);
+                            handle_close_tab(path);
                         }}
                     >
                         ×
@@ -383,6 +459,8 @@
                 comments={active_comments}
                 can_comment={can_track}
                 {asset_context}
+                {selected_lines}
+                on_select_lines={handle_select_lines}
                 on_add_comment={add_comment}
                 on_resolve_comment={resolve_comment}
             />

@@ -1,10 +1,11 @@
 use std::time::Duration;
 
+use app::models::{AgentToken, User};
 use app::services::github_cache::{CacheScope, key_for_file, key_for_repo};
-use app::services::github_client::GitHubRepository;
+use app::services::github_client::{GitHubRepository, sha256_hex};
 use app::services::transforms::{self, Transform, TransformResult};
 use laravel::cache;
-
+use laravel::model::create;
 use laravel::testing::prelude::*;
 use serde_json::{Map, Value};
 
@@ -192,4 +193,143 @@ async fn transform_results_are_cached_by_content_and_transform(app: Application)
     );
     let rendered = transforms::render_cached(SOURCE, "lib.rs", &with_options).await;
     assert!(rendered.rendered.unwrap().text().starts_with("pub fn add(left, right)"));
+}
+
+async fn mcp_call(app: &Application, tool: &str, arguments: Value) -> Value {
+    let user = User::factory().create().await.unwrap();
+    let raw_token = format!("transform-token-{}", user.id);
+    create!(AgentToken {
+        user_id: user.id,
+        name: "Local agent",
+        token_hash: sha256_hex(&raw_token),
+    })
+    .await
+    .unwrap();
+
+    let response = app
+        .post("/api/mcp")
+        .header("authorization", format!("Bearer {raw_token}"))
+        .json(json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": { "name": tool, "arguments": arguments }
+        }))
+        .await
+        .assert_ok()
+        .json();
+    match response["result"]["content"][0]["text"].as_str() {
+        Some(text) => serde_json::from_str(text).unwrap(),
+        None => response["error"].clone(),
+    }
+}
+
+#[laravel::test]
+async fn mcp_lists_the_transform_tools(app: Application) {
+    let user = User::factory().create().await.unwrap();
+    create!(AgentToken {
+        user_id: user.id,
+        name: "Local agent",
+        token_hash: sha256_hex("list-token"),
+    })
+    .await
+    .unwrap();
+    let listed = app
+        .post("/api/mcp")
+        .header("authorization", "Bearer list-token")
+        .json(json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }))
+        .await
+        .assert_ok()
+        .json();
+    let names: Vec<&str> = listed["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|tool| tool["name"].as_str())
+        .collect();
+    assert!(
+        names.contains(&"transform_snippet") && names.contains(&"transform_file"),
+        "{names:?}"
+    );
+}
+
+#[laravel::test]
+async fn mcp_transform_snippet_renders_fragments_with_built_in_presets(app: Application) {
+    let payload = mcp_call(
+        &app,
+        "transform_snippet",
+        json!({
+            "language": "rust",
+            "code": "let user = users.get(&id).cloned().unwrap();\nif user.active {\n    notify(&user)?;\n}"
+        }),
+    )
+    .await;
+
+    assert_eq!(
+        payload["pseudocode"].as_str(),
+        Some("user = users.get(id)\nif user.active:\n    notify(user)")
+    );
+    assert_eq!(payload["line_map"], json!([1, 2, 3]));
+
+    let unsupported = mcp_call(&app, "transform_snippet", json!({ "language": "cobol", "code": "x" })).await;
+    assert!(
+        unsupported["message"]
+            .as_str()
+            .unwrap()
+            .contains("unsupported language")
+    );
+}
+
+#[laravel::test]
+async fn mcp_transform_snippet_applies_repository_configuration(app: Application) {
+    seed_source_with_config(Some(
+        "[transforms]\n\"*.rs\" = { preset = \"rust\", options = { parameter_types = false } }\n",
+    ))
+    .await;
+
+    let payload = mcp_call(
+        &app,
+        "transform_snippet",
+        json!({
+            "repository": "acme/demo",
+            "ref": SHA,
+            "path": "lib.rs",
+            "code": "fn double(value: u64) -> u64 {\n    value * 2\n}"
+        }),
+    )
+    .await;
+
+    assert_eq!(
+        payload["pseudocode"].as_str(),
+        Some("fn double(value) -> int:\n    return value * 2")
+    );
+}
+
+#[laravel::test]
+async fn mcp_transform_file_returns_the_cached_rendering(app: Application) {
+    seed_source_with_config(None).await;
+
+    let payload = mcp_call(
+        &app,
+        "transform_file",
+        json!({ "repository": "acme/demo", "ref": SHA, "path": "lib.rs" }),
+    )
+    .await;
+
+    let pseudocode = payload["pseudocode"].as_str().unwrap();
+    assert!(
+        pseudocode.starts_with("pub fn add(left: int, right: int) -> int:"),
+        "{pseudocode}"
+    );
+    assert_eq!(payload["line_map"][0].as_u64(), Some(1));
+    assert_eq!(payload["items"][0]["name"].as_str(), Some("add"));
+    assert_eq!(payload["ref"].as_str(), Some(SHA));
+
+    let malformed = mcp_call(
+        &app,
+        "transform_file",
+        json!({ "repository": "acme", "path": "lib.rs" }),
+    )
+    .await;
+    assert!(malformed["message"].as_str().unwrap().contains("owner/name"));
 }

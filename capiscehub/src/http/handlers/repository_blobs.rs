@@ -12,7 +12,8 @@ pub struct BlobQuery {
     pub path: Option<String>,
 }
 
-async fn resolve_scope(
+/// Resolves the cache scope for a repository the session can see; 404 when it cannot see it.
+pub async fn resolve_scope(
     session: &mut GitHubSession,
     owner: &str,
     name: &str,
@@ -88,25 +89,24 @@ pub async fn show_by_slug(
     let user = auth.user().await?;
     let mut session = GitHubSession::from_user(user).await;
 
-    let mut scope = resolve_scope(&mut session, &owner, &name).await?;
     let git_ref = query.git_ref.unwrap_or_else(|| "main".to_string());
-    let blob = session
-        .call_scoped(&mut scope, |scope, token| {
-            let owner = owner.clone();
-            let name = name.clone();
-            let git_ref = git_ref.clone();
-            let path = path.clone();
-            async move {
-                github_cache::read_rendered_blob(
-                    scope,
-                    token.as_deref(),
-                    &owner,
-                    &name,
-                    &git_ref,
-                    &path,
-                )
+    let blob = read_visible_blob(&mut session, &owner, &name, &git_ref, &path).await?;
+    Ok(Json(blob))
+}
+
+/// Reads a file the session can see, with its transform applied (shared with the MCP tools).
+pub async fn read_visible_blob(
+    session: &mut GitHubSession,
+    owner: &str,
+    name: &str,
+    git_ref: &str,
+    path: &str,
+) -> laravel::Result<CachedBlob> {
+    let mut scope = resolve_scope(session, owner, name).await?;
+    session
+        .call_scoped(&mut scope, |scope, token| async move {
+            github_cache::read_rendered_blob(scope, token.as_deref(), owner, name, git_ref, path)
                 .await
-            }
         })
         .await
         .map_err(|err| match err {
@@ -116,9 +116,7 @@ pub async fn show_by_slug(
                 laravel::abort(502)
             }
         })?
-        .ok_or_else(|| laravel::abort(404))?;
-
-    Ok(Json(blob))
+        .ok_or_else(|| laravel::abort(404))
 }
 
 fn content_type_for_path(path: &str) -> &'static str {

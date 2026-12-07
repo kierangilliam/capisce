@@ -1,6 +1,6 @@
 <script lang="ts">
     import { tick } from 'svelte';
-    import { inertia } from '@inertiajs/svelte';
+    import { inertia, router } from '@inertiajs/svelte';
     import FileTree from '@/components/FileTree.svelte';
     import IdeOverlays from '@/components/IdeOverlays.svelte';
     import { parse_patch } from '@/lib/diff';
@@ -323,7 +323,9 @@
     <a href={pull.html_url} target="_blank" rel="noreferrer" class="topbar-btn">
         GitHub ↗
     </a>
-    {#if !user}
+    {#if user}
+        <button type="button" class="topbar-btn" onclick={() => router.post('/logout')}>Sign out</button>
+    {:else}
         <a href="/auth/github/redirect" class="topbar-btn primary">Sign in</a>
     {/if}
 </header>

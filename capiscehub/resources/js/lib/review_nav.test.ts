@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vite-plus/test';
 import {
+    adjacent_path,
     apply_viewed_change,
+    change_block_starts,
     first_visible_index,
     nearest_line,
     next_block_index,
@@ -82,5 +84,34 @@ describe('viewed undo', () => {
         expect(reverted.next).toEqual(start);
         expect(reverted.now_viewed.sort()).toEqual(['a', 'c']);
         expect(reverted.now_unviewed).toEqual([]);
+    });
+});
+
+describe('adjacent_path', () => {
+    const order = ['a.rs', 'src/b.rs', 'src/c.rs'];
+
+    it('steps forward and back through the order', () => {
+        expect(adjacent_path(order, 'src/b.rs', 1)).toBe('src/c.rs');
+        expect(adjacent_path(order, 'src/b.rs', -1)).toBe('a.rs');
+    });
+
+    it('returns null past either end', () => {
+        expect(adjacent_path(order, 'src/c.rs', 1)).toBeNull();
+        expect(adjacent_path(order, 'a.rs', -1)).toBeNull();
+        expect(adjacent_path([], 'a.rs', 1)).toBeNull();
+    });
+
+    it('starts at the first / last file when the current one is not listed', () => {
+        expect(adjacent_path(order, null, 1)).toBe('a.rs');
+        expect(adjacent_path(order, '__overview__', -1)).toBe('src/c.rs');
+        expect(adjacent_path(order, 'filtered-out.rs', 1)).toBe('a.rs');
+    });
+});
+
+describe('change_block_starts', () => {
+    it('marks the first row of each run of changed rows', () => {
+        expect(change_block_starts([false, true, true, false, true, false])).toEqual([1, 4]);
+        expect(change_block_starts([true, false, false])).toEqual([0]);
+        expect(change_block_starts([false, false])).toEqual([]);
     });
 });

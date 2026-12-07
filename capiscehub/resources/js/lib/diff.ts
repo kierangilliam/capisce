@@ -55,6 +55,7 @@ export type SymbolInfo = {
 export type BuiltFileDiff = {
     hunks: RichDiffHunk[];
     items: Record<string, PinnableItem>;
+    pseudocode?: boolean;
 };
 
 export type SplitRow = {
@@ -250,6 +251,7 @@ export function build_rich_diff(params: {
         : { map: {}, by_id: new Map<number, string>() };
 
     const items: Record<string, PinnableItem> = { ...old_items.map, ...new_items.map };
+    const pseudocode = Boolean(old_rendered || new_rendered);
 
     const context = full ? Math.max(old_text.split('\n').length, new_text.split('\n').length, 100_000) : 3;
     const unified = createTwoFilesPatch(filename, filename, old_text, new_text, '', '', { context });
@@ -257,7 +259,7 @@ export function build_rich_diff(params: {
     const first_hunk = raw_lines.findIndex((line) => line.startsWith('@@ '));
 
     if (first_hunk < 0) {
-        if (!full || !new_text) return { hunks: [], items };
+        if (!full || !new_text) return { hunks: [], items, pseudocode };
         const split_new = new_text.split('\n');
         return {
             hunks: [
@@ -278,12 +280,13 @@ export function build_rich_diff(params: {
                 },
             ],
             items,
+            pseudocode,
         };
     }
 
     const parsed = parse_patch_to_hunks(raw_lines.slice(first_hunk).join('\n'));
     if (!old_rendered && !new_rendered) {
-        return { hunks: parsed, items };
+        return { hunks: parsed, items, pseudocode };
     }
 
     for (const hunk of parsed) {
@@ -302,7 +305,7 @@ export function build_rich_diff(params: {
         }
     }
 
-    return { hunks: parsed, items };
+    return { hunks: parsed, items, pseudocode };
 }
 
 export function split_rows(lines: RichDiffLine[]): SplitRow[] {

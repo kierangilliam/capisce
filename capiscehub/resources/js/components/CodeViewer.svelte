@@ -1,6 +1,5 @@
 <script lang="ts">
     import { tick, untrack } from 'svelte';
-    import { highlight_line } from '@/lib/highlight';
     import {
         clamp_line_range,
         format_line_hash,
@@ -10,6 +9,9 @@
     } from '@/lib/line_links';
     import { load_rust_parser, render_rust, type RenderedFile } from '@/lib/mapper/rust_to_python';
     import { is_markdown_path, render_markdown, type MarkdownAssetContext } from '@/lib/markdown';
+    import { highlight_code, peek_highlight } from '@/lib/syntax/highlighter';
+    import { detect_language } from '@/lib/syntax/language';
+    import { slice_html, type TokenLine } from '@/lib/syntax/tokens';
     import type { BlobResponse, Comment } from '@/lib/types';
 
     const pseudocode_cache = new Map<string, RenderedFile>();
@@ -124,6 +126,28 @@
               ? displayed.split('\n')
               : [],
     );
+    let syntax_language = $derived(
+        blob && (show_raw || !effective_transformed) && !using_rust_pseudocode ? detect_language(blob.path) : null,
+    );
+    let syntax_lines = $state.raw<TokenLine[] | null>(null);
+
+    $effect(() => {
+        const lang = syntax_language;
+        const code = displayed;
+        if (!lang || !code) {
+            syntax_lines = null;
+            return;
+        }
+        syntax_lines = peek_highlight(lang, code);
+        let cancelled = false;
+        void highlight_code(lang, code).then((result) => {
+            if (!cancelled) syntax_lines = result;
+        });
+        return () => {
+            cancelled = true;
+        };
+    });
+
     let highlighted_range = $derived.by((): LineRange | null => {
         if (!selected_lines || !blob || lines.length === 0) return null;
         if (using_rust_pseudocode && client_rendered) {
@@ -274,7 +298,7 @@
                                     </button>
                                 {/if}
                                 <!-- eslint-disable-next-line svelte/no-at-html-tags -->
-                                {@html highlight_line(line_text) || '&nbsp;'}
+                                {@html slice_html(line_text, syntax_lines?.[index]) || '&nbsp;'}
                             </td>
                         </tr>
                         {#if line_comments.length > 0 || composing_line === line_number}

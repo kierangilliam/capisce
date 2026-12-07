@@ -9,6 +9,9 @@
     } from '@/lib/diff';
     import { highlight_line } from '@/lib/highlight';
     import { relative_time } from '@/lib/scroll';
+    import { highlight_code, peek_highlight } from '@/lib/syntax/highlighter';
+    import { detect_language } from '@/lib/syntax/language';
+    import { assign_hunk_tokens, hunk_side_texts, slice_html, type TokenLine } from '@/lib/syntax/tokens';
     import type { GitHubPullComment } from '@/lib/types';
 
     export type DiffLayout = 'split' | 'unified';
@@ -48,6 +51,8 @@
 
     let {
         hunks,
+        filename = '',
+        pseudocode = false,
         layout = 'split',
         narrow = false,
         symbols = {},
@@ -68,6 +73,8 @@
         on_symbol_jump,
     }: {
         hunks: RichDiffHunk[];
+        filename?: string;
+        pseudocode?: boolean;
         layout?: DiffLayout;
         narrow?: boolean;
         symbols?: Record<string, SymbolInfo>;
@@ -139,14 +146,58 @@
         return by_anchor;
     });
 
+    type SideTokens = { old_tokens: TokenLine[] | null; new_tokens: TokenLine[] | null };
+
+    let syntax_language = $derived(pseudocode || !filename ? null : detect_language(filename));
+    let hunk_texts = $derived(syntax_language ? hunks.map((hunk) => hunk_side_texts(hunk.lines)) : []);
+    let hunk_tokens = $state.raw<SideTokens[]>([]);
+
+    $effect(() => {
+        const lang = syntax_language;
+        const texts = hunk_texts;
+        if (!lang) {
+            hunk_tokens = [];
+            return;
+        }
+        hunk_tokens = texts.map(({ old_text, new_text }) => ({
+            old_tokens: peek_highlight(lang, old_text),
+            new_tokens: peek_highlight(lang, new_text),
+        }));
+        let cancelled = false;
+        void Promise.all(
+            texts.map(async ({ old_text, new_text }) => {
+                const [old_tokens, new_tokens] = await Promise.all([
+                    highlight_code(lang, old_text),
+                    highlight_code(lang, new_text),
+                ]);
+                return { old_tokens, new_tokens };
+            }),
+        ).then((result) => {
+            if (!cancelled) hunk_tokens = result;
+        });
+        return () => {
+            cancelled = true;
+        };
+    });
+
+    let line_tokens = $derived.by(() => {
+        const map = new Map<RichDiffLine, TokenLine>();
+        hunks.forEach((hunk, index) => {
+            const side = hunk_tokens[index];
+            if (side) assign_hunk_tokens(hunk.lines, side.old_tokens, side.new_tokens, map);
+        });
+        return map;
+    });
+
     function build_pieces(line: RichDiffLine): CodePiece[] {
+        const tokens = line_tokens.get(line);
         const pieces: CodePiece[] = [];
         let cursor = 0;
         for (const ref of line.refs) {
             const sym = symbols[ref.symbol];
             if (!sym || ref.start < cursor) continue;
             if (ref.start > cursor) {
-                pieces.push({ kind: 'plain', html: highlight_line(line.text.slice(cursor, ref.start)) });
+                pieces.push({ kind: 'plain', html: slice_html(line.text, tokens, cursor, ref.start) });
             }
             pieces.push({
                 kind: 'symbol',
@@ -157,7 +208,7 @@
             cursor = ref.end;
         }
         if (cursor < line.text.length || pieces.length === 0) {
-            pieces.push({ kind: 'plain', html: highlight_line(line.text.slice(cursor)) || '&nbsp;' });
+            pieces.push({ kind: 'plain', html: slice_html(line.text, tokens, cursor) || '&nbsp;' });
         }
         return pieces;
     }

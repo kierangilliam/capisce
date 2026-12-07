@@ -154,6 +154,6 @@ function span(class_name: string, text: string): string {
     return `<span class="${class_name}">${escape_html(text)}</span>`;
 }
 
-function escape_html(text: string): string {
+export function escape_html(text: string): string {
     return text.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
 }

@@ -10,6 +10,8 @@
     import type { RenderedFile } from '@/lib/mapper/rust_to_python';
     import { relative_time } from '@/lib/scroll';
     import type { GitHubPullComment } from '@/lib/types';
+    import { autofocus, comment_chip, type CommentChipTarget } from '@/lib/comment_chip';
+    import CommentChip from '@/components/CommentChip.svelte';
 
     type CodePiece =
         | { kind: 'plain'; html: string }
@@ -67,6 +69,7 @@
     let composer_text = $state('');
     let composer_saving = $state(false);
     let composer_error = $state<string | null>(null);
+    let chip = $state<CommentChipTarget | null>(null);
     let replying_to = $state<number | null>(null);
     let reply_text = $state('');
     let reply_saving = $state(false);
@@ -202,6 +205,14 @@
         return map;
     });
 
+    function open_composer_from_chip() {
+        if (!chip) return;
+        composing_line = chip.line;
+        composer_text = '';
+        composer_error = null;
+        chip = null;
+    }
+
     async function submit_comment(line: number) {
         if (!composer_text.trim() || composer_saving || !on_add_comment) return;
         composer_saving = true;
@@ -252,7 +263,7 @@
 
 <div class="ide-code-layout" class:has-pins={active_pins.length > 0}>
     <div class="ide-code-main">
-        <table class="ide-table">
+        <table class="ide-table" use:comment_chip={{ enabled: can_comment, on_change: (target) => (chip = target) }}>
             <tbody onmouseleave={() => (hovered_item = null)}>
                 {#each lines as line (line.display_number)}
                     {@const threads = threads_by_line.get(line.source_line) ?? []}
@@ -280,18 +291,15 @@
                         >
                             {line.display_number}
                         </td>
-                        <td class="ide-code">
-                            {#if can_comment}
-                                <button
-                                    type="button"
-                                    class="comment-add"
-                                    title="Comment on line {line.source_line}"
-                                    onclick={() => {
-                                        composing_line = line.source_line;
-                                        composer_text = '';
-                                        composer_error = null;
-                                    }}
-                                >+</button>
+                        <td
+                            class="ide-code"
+                            class:chip-line={chip?.key === String(line.display_number)}
+                            data-comment-cell={can_comment ? '' : undefined}
+                            data-comment-key={line.display_number}
+                            data-comment-line={line.source_line}
+                        >
+                            {#if chip?.key === String(line.display_number)}
+                                <CommentChip target={chip} on_open={open_composer_from_chip} />
                             {/if}
                             {#each line.pieces as piece, idx (idx)}
                                 {#if piece.kind === 'plain'}
@@ -345,6 +353,7 @@
                                                     {#if replying_to === thread.root.id}
                                                         <div class="comment-form">
                                                             <textarea
+                                                                use:autofocus
                                                                 rows="2"
                                                                 placeholder="Write a reply… (⌘Enter to post)"
                                                                 bind:value={reply_text}
@@ -390,6 +399,7 @@
                                                 <span class="muted-small">Comment on line {line.source_line}</span>
                                             </div>
                                             <textarea
+                                                use:autofocus
                                                 rows="3"
                                                 placeholder="Leave a GitHub review comment… (⌘Enter to post)"
                                                 bind:value={composer_text}
@@ -503,26 +513,8 @@
         word-break: break-word;
         vertical-align: top;
     }
-    .comment-add {
-        display: none;
-        position: absolute;
-        left: -10px;
-        top: 1px;
-        z-index: 4;
-        width: 18px;
-        height: 18px;
-        padding: 0;
-        border: none;
-        border-radius: 4px;
-        background: var(--accent);
-        color: #fff;
-        font: 700 13px/1 var(--sans);
-        cursor: pointer;
-    }
-    .ide-row:hover .comment-add {
-        display: inline-flex;
-        align-items: center;
-        justify-content: center;
+    .ide-code.chip-line {
+        box-shadow: inset 3px 0 0 var(--accent);
     }
     .symbol-ref {
         display: inline;

@@ -10,6 +10,8 @@
     import { highlight_line } from '@/lib/highlight';
     import { relative_time } from '@/lib/scroll';
     import type { GitHubPullComment } from '@/lib/types';
+    import { autofocus, comment_chip, type CommentChipTarget } from '@/lib/comment_chip';
+    import CommentChip from '@/components/CommentChip.svelte';
 
     export type DiffLayout = 'split' | 'unified';
     type TableLayout = DiffLayout | 'single';
@@ -93,6 +95,8 @@
     let composer_text = $state('');
     let composer_saving = $state(false);
     let composer_error = $state<string | null>(null);
+
+    let chip = $state<CommentChipTarget | null>(null);
 
     let replying_to = $state<number | null>(null);
     let reply_text = $state('');
@@ -331,6 +335,25 @@
         return ' ';
     }
 
+    function comment_cell_attrs(key: string, line: number | null, side: 'LEFT' | 'RIGHT', column: string) {
+        if (!can_comment || line === null) return {};
+        return {
+            'data-comment-cell': '',
+            'data-comment-key': key,
+            'data-comment-line': line,
+            'data-comment-side': side,
+            'data-comment-column': column,
+        };
+    }
+
+    function open_composer_from_chip() {
+        if (!chip) return;
+        composing = { row_key: chip.key.slice(0, chip.key.lastIndexOf(':')), line: chip.line, side: chip.side };
+        composer_text = '';
+        composer_error = null;
+        chip = null;
+    }
+
     async function submit_new_comment() {
         if (!composing || !composer_text.trim() || composer_saving || !on_add_comment) return;
         composer_saving = true;
@@ -451,7 +474,11 @@
     </div>
 {/snippet}
 
-<table class="diff {effective_layout}" class:has-pins={beside}>
+<table
+    class="diff {effective_layout}"
+    class:has-pins={beside}
+    use:comment_chip={{ enabled: can_comment, on_change: (target) => (chip = target) }}
+>
     <colgroup>
         {#if effective_layout === 'split'}
             <col class="num-col" />
@@ -559,21 +586,16 @@
                     >
                         {#if effective_layout === 'split'}
                             <td class="num {row.left?.line.kind ?? 'empty'}">{row.left?.line.old_number ?? ''}</td>
-                            <td class="code {row.left?.line.kind ?? 'empty'}">
+                            {@const left_target = row.left ? (row.left.line.source_line ?? row.left.line.old_number) : null}
+                            <td
+                                class="code {row.left?.line.kind ?? 'empty'}"
+                                class:chip-line={chip?.key === `${row.key}:L`}
+                                {...comment_cell_attrs(`${row.key}:L`, left_target, 'LEFT', 'L')}
+                            >
+                                {#if chip?.key === `${row.key}:L`}
+                                    <CommentChip target={chip} on_open={open_composer_from_chip} />
+                                {/if}
                                 {#if row.left}
-                                    {@const left_target = row.left.line.source_line ?? row.left.line.old_number}
-                                    {#if can_comment && left_target !== null}
-                                        <button
-                                            type="button"
-                                            class="comment-add"
-                                            title="Comment on line {left_target}"
-                                            onclick={() => {
-                                                composing = { row_key: row.key, line: left_target, side: 'LEFT' };
-                                                composer_text = '';
-                                                composer_error = null;
-                                            }}
-                                        >+</button>
-                                    {/if}
                                     <span class="marker">{marker_for(row.left.line.kind)}</span>
                                     {@render code_pieces(row.left.pieces)}
                                     {#if !button_on_right && row.starts && row.left.line.item === row.starts}
@@ -582,21 +604,16 @@
                                 {/if}
                             </td>
                             <td class="num {row.right?.line.kind ?? 'empty'}">{row.right?.line.new_number ?? ''}</td>
-                            <td class="code {row.right?.line.kind ?? 'empty'}">
+                            {@const right_target = row.right ? (row.right.line.source_line ?? row.right.line.new_number) : null}
+                            <td
+                                class="code {row.right?.line.kind ?? 'empty'}"
+                                class:chip-line={chip?.key === `${row.key}:R`}
+                                {...comment_cell_attrs(`${row.key}:R`, right_target, 'RIGHT', 'R')}
+                            >
+                                {#if chip?.key === `${row.key}:R`}
+                                    <CommentChip target={chip} on_open={open_composer_from_chip} />
+                                {/if}
                                 {#if row.right}
-                                    {@const right_target = row.right.line.source_line ?? row.right.line.new_number}
-                                    {#if can_comment && right_target !== null}
-                                        <button
-                                            type="button"
-                                            class="comment-add"
-                                            title="Comment on line {right_target}"
-                                            onclick={() => {
-                                                composing = { row_key: row.key, line: right_target, side: 'RIGHT' };
-                                                composer_text = '';
-                                                composer_error = null;
-                                            }}
-                                        >+</button>
-                                    {/if}
                                     <span class="marker">{marker_for(row.right.line.kind)}</span>
                                     {@render code_pieces(row.right.pieces)}
                                     {#if button_on_right && row.starts && row.right.line.item === row.starts}
@@ -608,21 +625,16 @@
                             {@const line_kind = row.right?.line.kind ?? 'empty'}
                             {@const side_name = row.right?.line.kind === 'delete' ? 'LEFT' : 'RIGHT'}
                             <td class="num {line_kind}">{row.right?.line.new_number ?? row.right?.line.old_number ?? ''}</td>
-                            <td class="code {line_kind}">
+                            {@const target = row.right ? (row.right.line.source_line ?? row.right.line.new_number ?? row.right.line.old_number) : null}
+                            <td
+                                class="code {line_kind}"
+                                class:chip-line={chip?.key === `${row.key}:U`}
+                                {...comment_cell_attrs(`${row.key}:U`, target, side_name, 'U')}
+                            >
+                                {#if chip?.key === `${row.key}:U`}
+                                    <CommentChip target={chip} on_open={open_composer_from_chip} />
+                                {/if}
                                 {#if row.right}
-                                    {@const target = row.right.line.source_line ?? row.right.line.new_number ?? row.right.line.old_number}
-                                    {#if can_comment && target !== null}
-                                        <button
-                                            type="button"
-                                            class="comment-add"
-                                            title="Comment on line {target}"
-                                            onclick={() => {
-                                                composing = { row_key: row.key, line: target, side: side_name };
-                                                composer_text = '';
-                                                composer_error = null;
-                                            }}
-                                        >+</button>
-                                    {/if}
                                     <span class="marker">{marker_for(row.right.line.kind)}</span>
                                     {@render code_pieces(row.right.pieces)}
                                     {#if row.starts && row.right.line.item === row.starts}
@@ -635,21 +647,16 @@
                             {@const side_name = row.right?.line.kind === 'delete' ? 'LEFT' : 'RIGHT'}
                             <td class="num {line_kind}">{row.right?.line.old_number ?? ''}</td>
                             <td class="num {line_kind}">{row.right?.line.new_number ?? ''}</td>
-                            <td class="code {line_kind}">
+                            {@const target = row.right ? (row.right.line.source_line ?? row.right.line.new_number ?? row.right.line.old_number) : null}
+                            <td
+                                class="code {line_kind}"
+                                class:chip-line={chip?.key === `${row.key}:U`}
+                                {...comment_cell_attrs(`${row.key}:U`, target, side_name, 'U')}
+                            >
+                                {#if chip?.key === `${row.key}:U`}
+                                    <CommentChip target={chip} on_open={open_composer_from_chip} />
+                                {/if}
                                 {#if row.right}
-                                    {@const target = row.right.line.source_line ?? row.right.line.new_number ?? row.right.line.old_number}
-                                    {#if can_comment && target !== null}
-                                        <button
-                                            type="button"
-                                            class="comment-add"
-                                            title="Comment on line {target}"
-                                            onclick={() => {
-                                                composing = { row_key: row.key, line: target, side: side_name };
-                                                composer_text = '';
-                                                composer_error = null;
-                                            }}
-                                        >+</button>
-                                    {/if}
                                     <span class="marker">{marker_for(row.right.line.kind)}</span>
                                     {@render code_pieces(row.right.pieces)}
                                     {#if row.starts && row.right.line.item === row.starts}
@@ -691,6 +698,7 @@
                                                     {#if replying_to === thread.root.id}
                                                         <div class="comment-form">
                                                             <textarea
+                                                                use:autofocus
                                                                 rows="2"
                                                                 placeholder="Write a reply… (⌘Enter to post)"
                                                                 bind:value={reply_text}
@@ -739,6 +747,7 @@
                                                 <span class="muted-small">Comment on line {composing.line}</span>
                                             </div>
                                             <textarea
+                                                use:autofocus
                                                 rows="3"
                                                 placeholder="Leave a GitHub review comment… (⌘Enter to post)"
                                                 bind:value={composer_text}
@@ -950,26 +959,8 @@
         cursor: pointer;
     }
     .reviewed-link:hover { text-decoration: underline; }
-    .comment-add {
-        display: none;
-        position: absolute;
-        left: -9px;
-        top: 1px;
-        z-index: 4;
-        width: 18px;
-        height: 18px;
-        padding: 0;
-        border: none;
-        border-radius: 4px;
-        background: var(--accent);
-        color: #fff;
-        font: 700 13px/1 var(--sans);
-        cursor: pointer;
-    }
-    .code:hover .comment-add {
-        display: inline-flex;
-        align-items: center;
-        justify-content: center;
+    .code.chip-line {
+        box-shadow: inset 3px 0 0 var(--accent);
     }
     .symbol-ref {
         display: inline;

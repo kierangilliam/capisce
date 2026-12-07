@@ -8,10 +8,10 @@ use serde::Serialize;
 
 use crate::models::{BranchRead, PrFileReview, Repository, RepositoryViewedGlob, User};
 use crate::services::capisce_config::{CapisceConfig, CompiledCapisceConfig, ViewedByDefault};
-use crate::services::comprehension::{ReadMark, summarize_comprehension};
+use crate::services::comprehension::{ComprehensionSummary, ReadMark, summarize_comprehension};
 use crate::services::github_auth::GitHubSession;
 use crate::services::github_cache::{self, CacheScope};
-use crate::services::github_client::{self, GitHubApiError};
+use crate::services::github_client::{self, GitHubApiError, GitHubPullDetail, GitHubPullFile, GitHubUserRepository};
 
 #[laravel::input]
 #[validate(authenticated)]
@@ -150,12 +150,7 @@ pub struct UpdateRepositorySettings {
     pub viewed_globs: Vec<String>,
 }
 
-const DEFAULT_VIEWED_GLOBS: &[&str] = &[
-    "*.lock",
-    "package-lock.json",
-    "pnpm-lock.yaml",
-    "Cargo.lock",
-];
+const DEFAULT_VIEWED_GLOBS: &[&str] = &["*.lock", "package-lock.json", "pnpm-lock.yaml", "Cargo.lock"];
 
 async fn load_viewed_globs(repository_id: Option<u64>) -> laravel::Result<Vec<String>> {
     if let Some(repo_id) = repository_id {
@@ -174,9 +169,7 @@ async fn load_viewed_globs(repository_id: Option<u64>) -> laravel::Result<Vec<St
 fn compile_viewed_config(globs: &[String]) -> CompiledCapisceConfig {
     CompiledCapisceConfig::compile(CapisceConfig {
         default_branch: None,
-        viewed_by_default: ViewedByDefault {
-            globs: globs.to_vec(),
-        },
+        viewed_by_default: ViewedByDefault { globs: globs.to_vec() },
         transforms: Default::default(),
     })
 }
@@ -217,9 +210,7 @@ async fn resolve_repository(
         .await?
     {
         let scope = match session
-            .call(|token| async move {
-                github_cache::get_repository(token.as_deref(), user_id, owner, name).await
-            })
+            .call(|token| async move { github_cache::get_repository(token.as_deref(), user_id, owner, name).await })
             .await
         {
             Ok(Some(gh_repo)) => CacheScope::for_repository(gh_repo.private, session.user_id()),
@@ -237,9 +228,7 @@ async fn resolve_repository(
     }
 
     match session
-        .call(|token| async move {
-            github_cache::get_repository(token.as_deref(), user_id, owner, name).await
-        })
+        .call(|token| async move { github_cache::get_repository(token.as_deref(), user_id, owner, name).await })
         .await
     {
         Ok(Some(gh_repo)) => {
@@ -262,52 +251,57 @@ async fn resolve_repository(
     }
 }
 
+#[derive(Serialize)]
+struct GitHubRepositoryListing {
+    repositories: Vec<GitHubUserRepository>,
+    error: Option<String>,
+    connected: bool,
+}
+
+async fn load_github_repositories(mut session: GitHubSession, uid: u64) -> GitHubRepositoryListing {
+    let (repositories, error) = match session
+        .call_authenticated(|token| async move { github_cache::list_user_repositories(uid, &token).await })
+        .await
+    {
+        Ok(repos) => (repos, None),
+        Err(GitHubApiError::Status(401)) => (
+            Vec::new(),
+            Some("Your GitHub session expired. Reconnect GitHub to load your repositories.".to_string()),
+        ),
+        Err(err) => {
+            tracing::warn!(user_id = uid, error = %err, "Failed to list user GitHub repositories");
+            (Vec::new(), Some(err.to_string()))
+        }
+    };
+    GitHubRepositoryListing {
+        repositories,
+        error,
+        connected: session.github_connected(),
+    }
+}
+
 pub async fn index(auth: Auth<User>) -> laravel::Result<Page> {
     let user = auth.user().await?;
-    let mut session = GitHubSession::from_user(user).await;
-    let repositories = if session.user().is_some() {
-        Repository::query()
-            .order_by(Repository::name.asc())
-            .get()
-            .await?
-    } else {
-        Vec::new()
-    };
-
-    let (github_repositories, github_error) = match session.user_id() {
-        Some(uid) => {
-            match session
-                .call_authenticated(|token| async move {
-                    github_cache::list_user_repositories(uid, &token).await
-                })
-                .await
-            {
-                Ok(repos) => (repos, None),
-                Err(GitHubApiError::Status(401)) => (
-                    Vec::new(),
-                    Some(
-                        "Your GitHub session expired. Reconnect GitHub to load your repositories."
-                            .to_string(),
-                    ),
-                ),
-                Err(err) => {
-                    tracing::warn!(user_id = uid, error = %err, "Failed to list user GitHub repositories");
-                    (Vec::new(), Some(err.to_string()))
-                }
-            }
-        }
-        None => (Vec::new(), None),
-    };
-
+    let session = GitHubSession::from_user(user).await;
+    let user_id = session.user_id();
     let github_connected = session.github_connected();
 
     Ok(inertia::render(
         "Repositories/Index",
         props! {
-            repositories,
-            github_repositories,
-            github_error,
+            repositories => inertia::lazy(async move || {
+                if user_id.is_some() {
+                    Repository::query().order_by(Repository::name.asc()).get().await
+                } else {
+                    Ok(Vec::new())
+                }
+            }),
             github_connected,
+            if let Some(uid) = user_id {
+                github_listing => inertia::defer(async move || {
+                    load_github_repositories(session, uid).await
+                }).group("github-repositories").rescue(),
+            }
         },
     ))
 }
@@ -325,9 +319,7 @@ pub async fn store(
         .call(|token| {
             let owner = owner.clone();
             let name = name.clone();
-            async move {
-                github_cache::get_repository(token.as_deref(), Some(user_id), &owner, &name).await
-            }
+            async move { github_cache::get_repository(token.as_deref(), Some(user_id), &owner, &name).await }
         })
         .await
     {
@@ -401,7 +393,10 @@ pub async fn update_settings(
 ) -> laravel::Result<Json<serde_json::Value>> {
     let default_branch = input.default_branch.trim().to_string();
     if !default_branch.is_empty() && default_branch != repository.default_branch {
-        update!(repository { default_branch: default_branch.clone() }).await?;
+        update!(repository {
+            default_branch: default_branch.clone()
+        })
+        .await?;
     }
 
     let mut patterns: Vec<String> = Vec::new();
@@ -433,28 +428,20 @@ pub async fn update_settings(
     })))
 }
 
-pub async fn destroy(
-    repository: Repository,
-    Authenticated(_user): Authenticated<User>,
-) -> laravel::Result<StatusCode> {
+pub async fn destroy(repository: Repository, Authenticated(_user): Authenticated<User>) -> laravel::Result<StatusCode> {
     repository.delete().await?;
 
     Ok(StatusCode::NO_CONTENT)
 }
 
-pub fn split_blob_ref_and_path(
-    ref_and_path: &str,
-    default_branch: &str,
-) -> Option<(String, String)> {
+pub fn split_blob_ref_and_path(ref_and_path: &str, default_branch: &str) -> Option<(String, String)> {
     let trimmed = ref_and_path.trim_start_matches('/');
     if trimmed.is_empty() {
         return None;
     }
 
     if !default_branch.is_empty()
-        && let Some(rest) = trimmed
-            .strip_prefix(default_branch)
-            .and_then(|s| s.strip_prefix('/'))
+        && let Some(rest) = trimmed.strip_prefix(default_branch).and_then(|s| s.strip_prefix('/'))
         && !rest.is_empty()
     {
         return Some((default_branch.to_string(), rest.to_string()));
@@ -510,14 +497,25 @@ async fn resolve_ref_sha(
     }
 }
 
-async fn render_repository_show(
+#[derive(Serialize)]
+struct RepositoryContent {
+    github_connected: bool,
+    head_sha: Option<String>,
+    file_tree: ComprehensionSummary,
+    viewed_globs: Vec<String>,
+}
+
+async fn load_repository_content(
     mut session: GitHubSession,
     repository: RepositoryView,
     mut scope: CacheScope,
     branch: String,
     head_sha: Option<String>,
-    initial_path: Option<String>,
-) -> laravel::Result<Page> {
+) -> laravel::Result<RepositoryContent> {
+    let head_sha = match head_sha {
+        Some(sha) => Some(sha),
+        None => resolve_ref_sha(&mut session, &mut scope, &repository.owner, &repository.name, &branch).await,
+    };
     let owner = repository.owner.clone();
     let name = repository.name.clone();
     let mut paths: Vec<String> = Vec::new();
@@ -531,9 +529,7 @@ async fn render_repository_show(
             let owner = owner.clone();
             let name = name.clone();
             let tree_ref = tree_ref.clone();
-            async move {
-                github_cache::list_tree(scope, token.as_deref(), &owner, &name, &tree_ref).await
-            }
+            async move { github_cache::list_tree(scope, token.as_deref(), &owner, &name, &tree_ref).await }
         })
         .await
     {
@@ -548,49 +544,62 @@ async fn render_repository_show(
         }
     }
 
-    let marks: Vec<ReadMark> = match (session.user(), repository.id) {
-        (Some(signed_in), Some(repo_id)) => BranchRead::query()
-            .filter(
-                BranchRead::repository_id.eq(repo_id)
-                    & BranchRead::user_id.eq(signed_in.id)
-                    & BranchRead::branch.eq(&branch),
-            )
-            .get()
-            .await?
-            .iter()
-            .map(ReadMark::from)
-            .collect(),
-        _ => Vec::new(),
-    };
+    Ok(RepositoryContent {
+        github_connected: session.github_connected(),
+        head_sha,
+        file_tree: summarize_comprehension(&paths, &hashes, &[], &config),
+        viewed_globs,
+    })
+}
 
-    let comprehension = summarize_comprehension(&paths, &hashes, &marks, &config);
+async fn render_repository_show(
+    session: GitHubSession,
+    repository: RepositoryView,
+    scope: CacheScope,
+    branch: String,
+    head_sha: Option<String>,
+    initial_path: Option<String>,
+) -> laravel::Result<Page> {
+    let user_id = session.user_id();
+    let repository_id = repository.id;
     let github_connected = session.github_connected();
+    let content_repository = repository.clone();
+    let content_branch = branch.clone();
+    let read_branch = branch.clone();
 
     Ok(inertia::render(
         "Repositories/Show",
         props! {
             repository,
             branch,
-            head_sha,
-            comprehension,
-            viewed_globs,
             initial_path,
             github_connected,
+            content => inertia::lazy(async move || {
+                load_repository_content(session, content_repository, scope, content_branch, head_sha).await
+            }),
+            if let (Some(uid), Some(repo_id)) = (user_id, repository_id) {
+                read_marks => inertia::defer(async move || {
+                    let rows = BranchRead::query()
+                        .filter(BranchRead::repository_id.eq(repo_id)
+                            & BranchRead::user_id.eq(uid)
+                            & BranchRead::branch.eq(&read_branch))
+                        .get().await?;
+                    Ok::<_, laravel::Error>(rows.iter().map(ReadMark::from).collect::<Vec<_>>())
+                }).group("read-state").rescue(),
+            } else {
+                read_marks => Vec::<ReadMark>::new(),
+            }
         },
     ))
 }
 
-pub async fn show(
-    Params((owner, name)): Params<(String, String)>,
-    auth: Auth<User>,
-) -> laravel::Result<Page> {
+pub async fn show(Params((owner, name)): Params<(String, String)>, auth: Auth<User>) -> laravel::Result<Page> {
     let user = auth.user().await?;
     let mut session = GitHubSession::from_user(user).await;
-    let (repository, mut scope) = resolve_repository(&owner, &name, &mut session).await?;
+    let (repository, scope) = resolve_repository(&owner, &name, &mut session).await?;
     let branch = repository.default_branch.clone();
-    let head_sha = resolve_ref_sha(&mut session, &mut scope, &owner, &name, &branch).await;
 
-    render_repository_show(session, repository, scope, branch, head_sha, None).await
+    render_repository_show(session, repository, scope, branch, None, None).await
 }
 
 pub async fn blob_show(
@@ -601,31 +610,26 @@ pub async fn blob_show(
     let mut session = GitHubSession::from_user(user).await;
     let (repository, mut scope) = resolve_repository(&owner, &name, &mut session).await?;
 
-    let Some((default_ref, default_path)) =
-        split_blob_ref_and_path(&ref_and_path, &repository.default_branch)
-    else {
+    let Some((default_ref, default_path)) = split_blob_ref_and_path(&ref_and_path, &repository.default_branch) else {
         return Err(laravel::abort(404));
     };
 
-    let (branch, initial_path, head_sha) = if let Some(sha) =
-        resolve_ref_sha(&mut session, &mut scope, &owner, &name, &default_ref).await
-    {
-        (default_ref, default_path, Some(sha))
-    } else {
-        let mut matched = None;
-        for (candidate_ref, candidate_path) in candidate_blob_splits(&ref_and_path, 5) {
-            if candidate_ref == default_ref {
-                continue;
+    let (branch, initial_path, head_sha) =
+        if let Some(sha) = resolve_ref_sha(&mut session, &mut scope, &owner, &name, &default_ref).await {
+            (default_ref, default_path, Some(sha))
+        } else {
+            let mut matched = None;
+            for (candidate_ref, candidate_path) in candidate_blob_splits(&ref_and_path, 5) {
+                if candidate_ref == default_ref {
+                    continue;
+                }
+                if let Some(sha) = resolve_ref_sha(&mut session, &mut scope, &owner, &name, &candidate_ref).await {
+                    matched = Some((candidate_ref, candidate_path, Some(sha)));
+                    break;
+                }
             }
-            if let Some(sha) =
-                resolve_ref_sha(&mut session, &mut scope, &owner, &name, &candidate_ref).await
-            {
-                matched = Some((candidate_ref, candidate_path, Some(sha)));
-                break;
-            }
-        }
-        matched.unwrap_or((default_ref, default_path, None))
-    };
+            matched.unwrap_or((default_ref, default_path, None))
+        };
 
     render_repository_show(session, repository, scope, branch, head_sha, Some(initial_path)).await
 }
@@ -652,9 +656,7 @@ pub async fn pulls(
             let owner = owner.clone();
             let name = name.clone();
             let state = state.clone();
-            async move {
-                github_cache::list_pulls(scope, token.as_deref(), &owner, &name, &state).await
-            }
+            async move { github_cache::list_pulls(scope, token.as_deref(), &owner, &name, &state).await }
         })
         .await
     {
@@ -679,32 +681,55 @@ pub async fn pulls(
     ))
 }
 
-pub async fn pull_show(
-    Params((owner, name, number)): Params<(String, String, u64)>,
-    auth: Auth<User>,
-) -> laravel::Result<Page> {
-    let user = auth.user().await?;
-    let mut session = GitHubSession::from_user(user).await;
-    let (repository, mut scope) = resolve_repository(&owner, &name, &mut session).await?;
+#[derive(Serialize)]
+struct PullContent {
+    stack: Option<PullStack>,
+    merge_methods: Vec<&'static str>,
+    github_connected: bool,
+    pull: GitHubPullDetail,
+    files: Vec<GitHubPullFile>,
+    auto_viewed_paths: Vec<String>,
+}
 
-    let pull = match session
-        .call_scoped(&mut scope, |scope, token| {
-            let owner = owner.clone();
-            let name = name.clone();
-            async move {
-                github_cache::get_pull(scope, token.as_deref(), &owner, &name, number).await
-            }
+#[derive(Default, Serialize)]
+struct PullReviewState {
+    changed_since_viewed_shas: HashMap<String, String>,
+    viewed_paths: Vec<String>,
+    pull_node_id: Option<String>,
+    github_unavailable: bool,
+}
+
+async fn load_pull(
+    session: &mut GitHubSession,
+    scope: &mut CacheScope,
+    owner: &str,
+    name: &str,
+    number: u64,
+) -> laravel::Result<GitHubPullDetail> {
+    match session
+        .call_scoped(scope, |scope, token| async move {
+            github_cache::get_pull(scope, token.as_deref(), owner, name, number).await
         })
         .await
     {
-        Ok(Some(detail)) => detail,
-        Ok(None) | Err(GitHubApiError::Status(404)) => return Err(laravel::abort(404)),
+        Ok(Some(pull)) => Ok(pull),
+        Ok(None) | Err(GitHubApiError::Status(404)) => Err(laravel::abort(404)),
         Err(err) => {
-            tracing::warn!(owner = %owner, name = %name, number, error = %err, "Failed to load pull request from GitHub");
-            return Err(laravel::abort(502));
+            tracing::warn!(owner, name, number, error = %err, "Failed to load pull request from GitHub");
+            Err(laravel::abort(502))
         }
-    };
+    }
+}
 
+async fn load_pull_content(
+    mut session: GitHubSession,
+    repository: RepositoryView,
+    mut scope: CacheScope,
+    pull: GitHubPullDetail,
+) -> laravel::Result<PullContent> {
+    let owner = repository.owner.clone();
+    let name = repository.name.clone();
+    let number = pull.number;
     let files = match session
         .call_scoped(&mut scope, |scope, token| {
             let owner = owner.clone();
@@ -739,53 +764,11 @@ pub async fn pull_show(
         .map(|file| file.filename.clone())
         .collect();
 
-    let mut viewed_paths: Vec<String> = Vec::new();
-    let mut changed_since_viewed_shas: HashMap<String, String> = HashMap::new();
-    let mut pull_node_id: Option<String> = None;
-
-    if let Some(uid) = session.user_id() {
-        if let Ok((node_id, gh_viewed)) = session
-            .call_authenticated(|token| {
-                let owner = owner.clone();
-                let name = name.clone();
-                async move {
-                    github_client::get_pull_viewed_files(&token, &owner, &name, number).await
-                }
-            })
-            .await
-        {
-            pull_node_id = node_id;
-            viewed_paths.extend(gh_viewed);
-        }
-
-        if let Some(repo_id) = repository.id {
-            let db_reviews = PrFileReview::query()
-                .filter(
-                    PrFileReview::repository_id.eq(repo_id)
-                        & PrFileReview::user_id.eq(uid)
-                        & PrFileReview::pull_number.eq(number as i64),
-                )
-                .get()
-                .await?;
-            for review in db_reviews {
-                if review.viewed_sha == pull.head_sha {
-                    if !viewed_paths.contains(&review.path) {
-                        viewed_paths.push(review.path);
-                    }
-                } else {
-                    changed_since_viewed_shas.insert(review.path, review.viewed_sha);
-                }
-            }
-        }
-    }
-
     let open_pulls = session
         .call_scoped(&mut scope, |scope, token| {
             let owner = owner.clone();
             let name = name.clone();
-            async move {
-                github_cache::list_pulls(scope, token.as_deref(), &owner, &name, "open").await
-            }
+            async move { github_cache::list_pulls(scope, token.as_deref(), &owner, &name, "open").await }
         })
         .await
         .unwrap_or_default();
@@ -804,21 +787,97 @@ pub async fn pull_show(
         .map(|gh_repo| gh_repo.merge_methods())
         .unwrap_or_else(|| vec!["merge", "squash", "rebase"]);
 
+    Ok(PullContent {
+        stack,
+        merge_methods,
+        github_connected: session.github_connected(),
+        pull,
+        files,
+        auto_viewed_paths,
+    })
+}
+
+async fn load_pull_review_state(
+    user: Option<User>,
+    repository: RepositoryView,
+    mut scope: CacheScope,
+    number: u64,
+) -> laravel::Result<PullReviewState> {
+    let mut session = GitHubSession::from_user(user).await;
+    let owner = repository.owner.clone();
+    let name = repository.name.clone();
+    let pull = load_pull(&mut session, &mut scope, &owner, &name, number).await?;
+    let mut state = PullReviewState::default();
+    if let Some(uid) = session.user_id() {
+        match session
+            .call_authenticated(|token| {
+                let owner = owner.clone();
+                let name = name.clone();
+                async move { github_client::get_pull_viewed_files(&token, &owner, &name, number).await }
+            })
+            .await
+        {
+            Ok((node_id, paths)) => {
+                state.pull_node_id = node_id;
+                state.viewed_paths = paths;
+            }
+            Err(err) => {
+                tracing::warn!(owner, name, number, error = %err, "Failed to load GitHub viewed state");
+                state.github_unavailable = true;
+            }
+        }
+        if let Some(repo_id) = repository.id {
+            let reviews = PrFileReview::query()
+                .filter(
+                    PrFileReview::repository_id.eq(repo_id)
+                        & PrFileReview::user_id.eq(uid)
+                        & PrFileReview::pull_number.eq(number as i64),
+                )
+                .get()
+                .await?;
+            for review in reviews {
+                if review.viewed_sha == pull.head_sha {
+                    if !state.viewed_paths.contains(&review.path) {
+                        state.viewed_paths.push(review.path);
+                    }
+                } else {
+                    state.changed_since_viewed_shas.insert(review.path, review.viewed_sha);
+                }
+            }
+        }
+    }
+    Ok(state)
+}
+
+pub async fn pull_show(
+    Params((owner, name, number)): Params<(String, String, u64)>,
+    auth: Auth<User>,
+) -> laravel::Result<Page> {
+    let user = auth.user().await?;
+    let mut session = GitHubSession::from_user(user).await;
+    let (repository, mut scope) = resolve_repository(&owner, &name, &mut session).await?;
+    let pull = load_pull(&mut session, &mut scope, &owner, &name, number).await?;
+    let user = session.user().cloned();
+    let signed_in = user.is_some();
     let github_connected = session.github_connected();
+    let content_repository = repository.clone();
+    let review_repository = repository.clone();
 
     Ok(inertia::render(
         "Repositories/PullShow",
         props! {
             repository,
-            pull,
-            files,
-            auto_viewed_paths,
-            viewed_paths,
-            changed_since_viewed_shas,
-            pull_node_id,
-            stack,
-            merge_methods,
             github_connected,
+            content => inertia::lazy(async move || {
+                load_pull_content(session, content_repository, scope, pull).await
+            }),
+            if signed_in {
+                review_state => inertia::defer(async move || {
+                    load_pull_review_state(user, review_repository, scope, number).await
+                }).group("review-state").rescue(),
+            } else {
+                review_state => PullReviewState::default(),
+            }
         },
     ))
 }
@@ -853,7 +912,10 @@ pub async fn pull_mark_viewed(
 
             if input.viewed {
                 if let Some(mut review) = existing {
-                    update!(review { viewed_sha: input.head_sha.clone() }).await?;
+                    update!(review {
+                        viewed_sha: input.head_sha.clone()
+                    })
+                    .await?;
                 } else {
                     create!(PrFileReview {
                         repository_id,
@@ -878,9 +940,7 @@ pub async fn pull_mark_viewed(
                 .call_authenticated(|token| {
                     let owner = owner.clone();
                     let name = name.clone();
-                    async move {
-                        github_client::get_pull_viewed_files(&token, &owner, &name, number).await
-                    }
+                    async move { github_client::get_pull_viewed_files(&token, &owner, &name, number).await }
                 })
                 .await
                 .ok()
@@ -894,9 +954,7 @@ pub async fn pull_mark_viewed(
                         let pr_id = pr_id.clone();
                         let path = path.clone();
                         let viewed = input.viewed;
-                        async move {
-                            github_client::set_pull_file_viewed(&token, &pr_id, &path, viewed).await
-                        }
+                        async move { github_client::set_pull_file_viewed(&token, &pr_id, &path, viewed).await }
                     })
                     .await;
                 if res.is_err() {
@@ -906,7 +964,9 @@ pub async fn pull_mark_viewed(
         }
     }
 
-    Ok(Json(serde_json::json!({ "ok": true, "synced_to_github": synced_to_github })))
+    Ok(Json(
+        serde_json::json!({ "ok": true, "synced_to_github": synced_to_github }),
+    ))
 }
 
 pub async fn pull_comments_index(
@@ -921,9 +981,7 @@ pub async fn pull_comments_index(
         .call_scoped(&mut scope, |_scope, token| {
             let owner = owner.clone();
             let name = name.clone();
-            async move {
-                github_client::list_pull_comments(token.as_deref(), &owner, &name, number).await
-            }
+            async move { github_client::list_pull_comments(token.as_deref(), &owner, &name, number).await }
         })
         .await
         .unwrap_or_default();

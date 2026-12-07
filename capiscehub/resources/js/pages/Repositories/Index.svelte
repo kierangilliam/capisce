@@ -1,22 +1,24 @@
 <script lang="ts">
-    import { inertia, router } from '@inertiajs/svelte';
+    import { Deferred, inertia, router } from '@inertiajs/svelte';
     import IdeOverlays from '@/components/IdeOverlays.svelte';
     import { xsrf_headers } from '@/lib/http';
     import type { GitHubUserRepository, Repository, User } from '@/lib/types';
 
     let {
         repositories,
-        github_repositories = [],
-        github_error = null,
+        github_listing,
         user,
-        github_connected = true,
+        github_connected: session_connected = true,
     }: {
         repositories: Repository[];
-        github_repositories?: GitHubUserRepository[];
-        github_error?: string | null;
+        github_listing?: { repositories: GitHubUserRepository[]; error: string | null; connected: boolean };
         user?: User | null;
         github_connected?: boolean;
     } = $props();
+
+    let github_repositories = $derived(github_listing?.repositories ?? []);
+    let github_error = $derived(github_listing?.error ?? null);
+    let github_connected = $derived(github_listing?.connected ?? session_connected);
 
     let search = $state('');
     let opening = $state<string | null>(null);
@@ -157,10 +159,6 @@
                 />
             </div>
 
-            {#if github_error}
-                <p class="error">Could not load repositories from GitHub: {github_error}</p>
-            {/if}
-
             {#if manual_slug && !filtered_github.some((r) => r.full_name.toLowerCase() === `${manual_slug.owner}/${manual_slug.name}`.toLowerCase())}
                 <div class="manual-banner">
                     <span>Open <code>{manual_slug.owner}/{manual_slug.name}</code> directly</span>
@@ -175,6 +173,16 @@
                 </div>
             {/if}
 
+            <Deferred data="github_listing">
+                {#snippet fallback()}<p class="empty" role="status">Loading GitHub repositories…</p>{/snippet}
+                {#snippet rescue()}
+                    <p class="error">Could not load repositories.</p>
+                    <button type="button" class="open-btn" onclick={() => router.reload({ only: ['github_listing'] })}>Retry</button>
+                {/snippet}
+                {#if github_error}
+                    <p class="error">Could not load repositories from GitHub: {github_error}</p>
+                    <button type="button" class="open-btn" onclick={() => router.reload({ only: ['github_listing'] })}>Retry</button>
+                {:else}
             <div class="list">
                 {#if filtered_github.length === 0}
                     <p class="empty">
@@ -218,6 +226,8 @@
                     {/each}
                 {/if}
             </div>
+                {/if}
+            </Deferred>
         </section>
     {/if}
 </main>

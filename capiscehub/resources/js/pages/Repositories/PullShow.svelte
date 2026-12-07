@@ -1,6 +1,6 @@
 <script lang="ts">
-    import { tick } from 'svelte';
-    import { inertia, router } from '@inertiajs/svelte';
+    import { tick, untrack } from 'svelte';
+    import { Deferred, inertia, router } from '@inertiajs/svelte';
     import FileTree from '@/components/FileTree.svelte';
     import IdeFileView from '@/components/IdeFileView.svelte';
     import IdeOverlays from '@/components/IdeOverlays.svelte';
@@ -34,29 +34,40 @@
 
     let {
         repository,
-        pull,
-        files,
-        auto_viewed_paths,
-        viewed_paths = [],
-        changed_since_viewed_shas = {},
-        pull_node_id = null,
-        stack = null,
-        merge_methods = ['merge', 'squash', 'rebase'],
+        content,
+        review_state,
         user,
-        github_connected = true,
+        github_connected: session_connected = true,
     }: {
         repository: Repository;
-        pull: GitHubPullDetail;
-        files: GitHubPullFile[];
-        auto_viewed_paths: string[];
-        viewed_paths?: string[];
-        changed_since_viewed_shas?: Record<string, string>;
-        pull_node_id?: string | null;
-        stack?: PullStack | null;
-        merge_methods?: MergeMethod[];
+        content: {
+            github_connected: boolean;
+            pull: GitHubPullDetail;
+            files: GitHubPullFile[];
+            auto_viewed_paths: string[];
+            stack: PullStack | null;
+            merge_methods: MergeMethod[];
+        };
+        review_state?: {
+            viewed_paths: string[];
+            changed_since_viewed_shas: Record<string, string>;
+            pull_node_id: string | null;
+            github_unavailable: boolean;
+        };
         user?: User | null;
         github_connected?: boolean;
     } = $props();
+
+    let github_connected = $derived(content.github_connected && session_connected);
+    let pull = $derived(content.pull);
+    let files = $derived(content.files);
+    let auto_viewed_paths = $derived(content.auto_viewed_paths);
+    let stack = $derived(content.stack);
+    let merge_methods = $derived(content.merge_methods);
+    let changed_since_viewed_shas = $derived(review_state?.changed_since_viewed_shas ?? {});
+    let pull_node_id = $derived(review_state?.pull_node_id ?? null);
+    let review_ready = $derived(review_state !== undefined);
+    let review_key = $derived(`${repository.owner}/${repository.name}#${pull.number}:${pull.head_sha}`);
 
     type Language = 'python' | 'rust';
     type SavedPosition = { path: string; offset: number; head_sha: string };
@@ -129,7 +140,7 @@
     let hidden_items = $state<Record<string, string[]>>({});
     let comments = $state<GitHubPullComment[]>([]);
 
-    let initialized_for = $state<number | null>(null);
+    let initialized_for = $state<string | null>(null);
     let active_scroll_file = $state<string | undefined>(undefined);
     let all_files_el = $state<HTMLDivElement | null>(null);
     let all_files_inner_el = $state<HTMLDivElement | null>(null);
@@ -311,15 +322,15 @@
 
     // Initialize state when PR changes
     $effect(() => {
-        if (initialized_for === pull.number) return;
-        initialized_for = pull.number;
+        if (initialized_for === review_key) return;
+        initialized_for = review_key;
 
         const initial: Record<string, boolean> = {};
         if (!user) {
             Object.assign(initial, read_ls<Record<string, boolean>>(viewed_storage_key, {}));
         }
         for (const path of auto_viewed_paths) initial[path] = true;
-        for (const path of viewed_paths) initial[path] = true;
+        for (const path of untrack(() => review_state?.viewed_paths ?? [])) initial[path] = true;
         viewed = initial;
 
         flagged = read_ls<Record<string, boolean>>(flag_storage_key, {});
@@ -368,9 +379,16 @@
         }
     });
 
+    $effect(() => {
+        if (!review_state || initialized_for !== review_key) return;
+        const next: Record<string, boolean> = {};
+        for (const path of [...auto_viewed_paths, ...review_state.viewed_paths]) next[path] = true;
+        if (user) viewed = next;
+    });
+
     // Persist IDE tabs
     $effect(() => {
-        if (initialized_for === pull.number) {
+        if (initialized_for === review_key) {
             write_ls(tabs_storage_key, tab_state);
             if (ide_mode && tab_state.active && tab_state.active !== OVERVIEW_TAB) {
                 sync_url_file(tab_state.active);
@@ -556,6 +574,7 @@
     }
 
     function toggle_viewed(filename: string) {
+        if (!review_ready) return;
         const mark_viewed = !viewed[filename];
         viewed = { ...viewed, [filename]: mark_viewed };
         manual_expanded = { ...manual_expanded, [filename]: !mark_viewed };
@@ -563,6 +582,7 @@
     }
 
     function toggle_folder_viewed(paths: string[], mark_viewed: boolean) {
+        if (!review_ready) return;
         const next = { ...viewed };
         const next_exp = { ...manual_expanded };
         for (const path of paths) {
@@ -890,6 +910,16 @@
     {/if}
 </header>
 
+<Deferred data="review_state">
+    {#snippet fallback()}<p role="status">Loading review state…</p>{/snippet}
+    {#snippet rescue()}
+        <button type="button" class="topbar-btn" onclick={() => router.reload({ only: ['review_state'] })}>Retry review state</button>
+    {/snippet}
+    {#if review_state?.github_unavailable}
+        <p role="status">GitHub viewed state is unavailable. Local review state is loaded.</p>
+    {/if}
+</Deferred>
+
 <div class="workbench" class:collapsed={!sidebar_open && !narrow}>
     {#if (sidebar_open && !narrow) || (narrow && drawer_open)}
         <aside class="sidebar" class:drawer={narrow}>
@@ -902,6 +932,7 @@
                             class="filter-pill"
                             class:active={status_filter === option.id}
                             title="{option.label} ({index + 1})"
+                            disabled={!review_ready && (option.id === 'viewed' || option.id === 'unviewed')}
                             onclick={() => (status_filter = option.id)}
                         >
                             {option.label}
@@ -928,7 +959,7 @@
                 <FileTree
                     items={tree_items}
                     active={ide_mode ? tab_state.active : active_scroll_file}
-                    can_track={true}
+                    can_track={review_ready}
                     default_expand_all={true}
                     storage_key={folder_storage_key}
                     force_expand={Boolean(search.trim()) || status_filter !== 'all'}
@@ -1036,7 +1067,7 @@
                 {@const head_raw = active_file.status === 'removed' ? '' : (blob_cache[`${pull.head_sha}:${active_file.filename}`] ?? '')}
                 <div class="file-header ide-file-header">
                     <label class="viewed-btn" class:checked={is_viewed}>
-                        <input type="checkbox" checked={is_viewed} onchange={() => toggle_viewed(active_file.filename)} />
+                        <input type="checkbox" disabled={!review_ready} checked={is_viewed} onchange={() => toggle_viewed(active_file.filename)} />
                         Viewed
                     </label>
                     <span class="file-path" title={active_file.filename}>
@@ -1326,7 +1357,8 @@
                                 <label class="viewed-btn" class:checked={is_viewed}>
                                     <input
                                         type="checkbox"
-                                        checked={is_viewed}
+                                        disabled={!review_ready}
+                                    checked={is_viewed}
                                         onchange={() => toggle_viewed(file.filename)}
                                     />
                                     Viewed

@@ -156,6 +156,12 @@ struct GitRefObject {
 #[derive(Deserialize)]
 struct GitTreeResponse {
     tree: Vec<GitTreeItem>,
+    truncated: Option<bool>,
+}
+
+pub struct GitHubTree {
+    pub entries: Vec<TreeEntry>,
+    pub truncated: bool,
 }
 
 #[derive(Deserialize)]
@@ -304,7 +310,7 @@ pub async fn list_tree(
     owner: &str,
     name: &str,
     sha: &str,
-) -> Result<Vec<TreeEntry>, GitHubApiError> {
+) -> Result<GitHubTree, GitHubApiError> {
     let url = format!("{GITHUB_API}/repos/{owner}/{name}/git/trees/{sha}?recursive=1");
     let response = send_get(&url, token, "application/vnd.github+json").await?;
 
@@ -317,7 +323,7 @@ pub async fn list_tree(
         .json()
         .map_err(|error| GitHubApiError::Request(error.to_string()))?;
 
-    Ok(parsed
+    let entries = parsed
         .tree
         .into_iter()
         .filter(|item| item.kind == "blob")
@@ -325,7 +331,9 @@ pub async fn list_tree(
             path: item.path,
             sha: item.sha,
         })
-        .collect())
+        .collect();
+
+    Ok(GitHubTree { entries, truncated: parsed.truncated.unwrap_or(true) })
 }
 
 pub async fn read_file(

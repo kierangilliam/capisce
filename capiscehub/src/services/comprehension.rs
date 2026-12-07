@@ -24,7 +24,7 @@ pub struct ComprehensionSummary {
     pub files: Vec<FileComprehension>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize)]
 pub struct ReadMark {
     pub path: String,
     pub item_key: String,

@@ -77,7 +77,11 @@ pub fn key_for_branch_sha(scope: CacheScope, owner: &str, name: &str, branch: &s
 }
 
 pub fn key_for_tree(scope: CacheScope, owner: &str, name: &str, sha: &str) -> String {
-    format!("v1:gh:{}:tree:{}:{sha}", scope.key_segment(), repo_hash(owner, name))
+    format!("v2:gh:{}:tree:{}:{sha}", scope.key_segment(), repo_hash(owner, name))
+}
+
+fn key_for_config_paths(scope: CacheScope, owner: &str, name: &str, sha: &str) -> String {
+    format!("v1:gh:{}:configs:{}:{sha}", scope.key_segment(), repo_hash(owner, name))
 }
 
 pub fn key_for_file(scope: CacheScope, owner: &str, name: &str, git_ref: &str, path: &str) -> String {
@@ -202,8 +206,15 @@ pub async fn list_tree(
     }
 
     let tree = github_client::list_tree(token, owner, name, sha).await?;
-    let _ = cache::put(&key, &tree, ttl_for_ref(sha)).await;
-    Ok(tree)
+    if is_commit_sha(sha) && !tree.truncated {
+        let configs: Vec<&str> = tree.entries.iter()
+            .map(|entry| entry.path.as_str())
+            .filter(|path| path.ends_with(".capisce/hub/config.toml") || path.ends_with(".capisce/config.toml"))
+            .collect();
+        let _ = cache::put(&key_for_config_paths(scope, owner, name, sha), &configs, ttl_for_ref(sha)).await;
+    }
+    let _ = cache::put(&key, &tree.entries, ttl_for_ref(sha)).await;
+    Ok(tree.entries)
 }
 
 pub async fn read_file(
@@ -302,68 +313,18 @@ pub async fn read_rendered_blob(
         return Ok(Some(cached));
     }
 
-    let Some(raw) = read_file(scope, token, owner, name, git_ref, path).await? else {
-        return Ok(None);
+    let (raw, script) = tokio::join!(
+        read_file(scope, token, owner, name, git_ref, path),
+        load_transform_script(scope, token, owner, name, git_ref, path),
+    );
+    let Some(raw) = raw? else { return Ok(None); };
+    let (transformed, transform_error) = match script {
+        Some(script) => match run_js_transform(&script, &raw, path) {
+            Ok(output) => (Some(output.text), None),
+            Err(error) => (None, Some(error.to_string())),
+        },
+        None => (None, None),
     };
-
-    let mut transformed = None;
-    let mut transform_error = None;
-
-    // Walk from nearest ancestor directory to repo root, preferring `.capisce/hub/config.toml`
-    // (with `.capisce/config.toml` as fallback).
-    let mut candidate_dirs: Vec<String> = Vec::new();
-    let mut current_dir = path.rsplit_once('/').map(|(dir, _)| dir);
-    while let Some(dir) = current_dir {
-        candidate_dirs.push(dir.to_string());
-        current_dir = dir.rsplit_once('/').map(|(parent, _)| parent);
-    }
-    candidate_dirs.push(String::new());
-
-    'search: for base_dir in candidate_dirs {
-        for config_subdir in [".capisce/hub", ".capisce"] {
-            let config_path = if base_dir.is_empty() {
-                format!("{config_subdir}/config.toml")
-            } else {
-                format!("{base_dir}/{config_subdir}/config.toml")
-            };
-
-            let Ok(Some(toml_text)) =
-                read_file(scope, token, owner, name, git_ref, &config_path).await
-            else {
-                continue;
-            };
-
-            let Ok(config) = CompiledCapisceConfig::parse(&toml_text) else {
-                break 'search;
-            };
-
-            let relative_path = if base_dir.is_empty() {
-                path
-            } else {
-                path.strip_prefix(&format!("{base_dir}/")).unwrap_or(path)
-            };
-
-            if let Some(TransformRule::Script { script }) =
-                config.transform_for(relative_path).or_else(|| config.transform_for(path))
-            {
-                let clean_script = script.trim_start_matches('/');
-                let script_path = if base_dir.is_empty() {
-                    format!("{config_subdir}/{clean_script}")
-                } else {
-                    format!("{base_dir}/{config_subdir}/{clean_script}")
-                };
-                if let Ok(Some(js_source)) =
-                    read_file(scope, token, owner, name, git_ref, &script_path).await
-                {
-                    match run_js_transform(&js_source, &raw, path) {
-                        Ok(output) => transformed = Some(output.text),
-                        Err(error) => transform_error = Some(error.to_string()),
-                    }
-                }
-            }
-            break 'search;
-        }
-    }
 
     let blob = CachedBlob {
         path: path.to_string(),
@@ -381,4 +342,74 @@ pub async fn read_rendered_blob(
     let _ = cache::put(&key, &blob, ttl).await;
 
     Ok(Some(blob))
+}
+
+async fn load_transform_script(
+    scope: CacheScope,
+    token: Option<&str>,
+    owner: &str,
+    name: &str,
+    git_ref: &str,
+    path: &str,
+) -> Option<String> {
+    let config_paths = if is_commit_sha(git_ref) {
+        cache::get::<Vec<String>>(&key_for_config_paths(scope, owner, name, git_ref)).await.ok().flatten()
+    } else {
+        None
+    };
+
+    // Walk from nearest ancestor directory to repo root, preferring `.capisce/hub/config.toml`
+    // (with `.capisce/config.toml` as fallback).
+    let mut candidate_dirs: Vec<String> = Vec::new();
+    let mut current_dir = path.rsplit_once('/').map(|(dir, _)| dir);
+    while let Some(dir) = current_dir {
+        candidate_dirs.push(dir.to_string());
+        current_dir = dir.rsplit_once('/').map(|(parent, _)| parent);
+    }
+    candidate_dirs.push(String::new());
+
+    for base_dir in candidate_dirs {
+        for config_subdir in [".capisce/hub", ".capisce"] {
+            let config_path = if base_dir.is_empty() {
+                format!("{config_subdir}/config.toml")
+            } else {
+                format!("{base_dir}/{config_subdir}/config.toml")
+            };
+
+            if config_paths.as_ref().is_some_and(|paths| !paths.contains(&config_path)) {
+                continue;
+            }
+
+            let Ok(Some(toml_text)) =
+                read_file(scope, token, owner, name, git_ref, &config_path).await
+            else {
+                continue;
+            };
+
+            let Ok(config) = CompiledCapisceConfig::parse(&toml_text) else {
+                return None;
+            };
+
+            let relative_path = if base_dir.is_empty() {
+                path
+            } else {
+                path.strip_prefix(&format!("{base_dir}/")).unwrap_or(path)
+            };
+
+            if let Some(TransformRule::Script { script }) =
+                config.transform_for(relative_path).or_else(|| config.transform_for(path))
+            {
+                let clean_script = script.trim_start_matches('/');
+                let script_path = if base_dir.is_empty() {
+                    format!("{config_subdir}/{clean_script}")
+                } else {
+                    format!("{base_dir}/{config_subdir}/{clean_script}")
+                };
+                return read_file(scope, token, owner, name, git_ref, &script_path).await.ok().flatten();
+            }
+            return None;
+        }
+    }
+
+    None
 }

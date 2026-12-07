@@ -1,5 +1,5 @@
 <script lang="ts">
-    import { inertia, router } from '@inertiajs/svelte';
+    import { Deferred, inertia, router } from '@inertiajs/svelte';
     import CodeViewer from '@/components/CodeViewer.svelte';
     import FileTree from '@/components/FileTree.svelte';
     import IdeOverlays from '@/components/IdeOverlays.svelte';
@@ -12,22 +12,45 @@
     let {
         repository,
         branch,
-        head_sha,
-        comprehension,
-        viewed_globs = [],
+        content,
+        read_marks,
         initial_path = null,
         user,
-        github_connected = true,
+        github_connected: session_connected = true,
     }: {
         repository: Repository;
         branch: string;
-        head_sha: string | null;
-        comprehension: ComprehensionSummary;
-        viewed_globs?: string[];
+        content: { github_connected: boolean; head_sha: string | null; file_tree: ComprehensionSummary; viewed_globs: string[] };
+        read_marks?: { path: string; item_key: string; content_hash: string }[];
         initial_path?: string | null;
         user?: User | null;
         github_connected?: boolean;
     } = $props();
+
+    let github_connected = $derived(content.github_connected && session_connected);
+    let head_sha = $derived(content.head_sha);
+    let viewed_globs = $derived(content.viewed_globs);
+    let read_state_ready = $derived(read_marks !== undefined);
+    let comprehension = $derived.by((): ComprehensionSummary => {
+        const marks = new Map((read_marks ?? []).filter((mark) => !mark.item_key).map((mark) => [mark.path, mark]));
+        const files = content.file_tree.files.map((file) => {
+            const mark = marks.get(file.path);
+            return {
+                ...file,
+                read: file.auto_viewed || Boolean(mark && (!file.content_hash || mark.content_hash === file.content_hash)),
+                changed_since_read: !file.auto_viewed && Boolean(mark && file.content_hash && mark.content_hash !== file.content_hash),
+            };
+        });
+        const read_files = files.filter((file) => !file.auto_viewed && file.read).length;
+        const total_files = content.file_tree.total_files;
+        return {
+            ...content.file_tree,
+            files,
+            read_files,
+            changed_since_read: files.filter((file) => file.changed_since_read).length,
+            percent: total_files ? Math.floor((read_files * 100) / total_files) : 100,
+        };
+    });
 
     let sidebar_open = $state(true);
     let settings_open = $state(false);
@@ -97,14 +120,14 @@
 
     let filter_options = $derived.by((): { id: 'all' | 'unread' | 'viewed' | 'flagged' | 'changed'; label: string }[] => [
         { id: 'all', label: 'All' },
-        ...(can_track
+        ...(can_track && read_state_ready
             ? [
                   { id: 'unread' as const, label: 'Unread' },
                   { id: 'viewed' as const, label: 'Viewed' },
               ]
             : []),
         { id: 'flagged', label: 'Flagged' },
-        ...(can_track && comprehension.changed_since_read > 0
+        ...(can_track && read_state_ready && comprehension.changed_since_read > 0
             ? [{ id: 'changed' as const, label: 'Changed' }]
             : []),
     ]);
@@ -282,7 +305,7 @@
     }
 
     async function mark_read_paths(paths: string[]) {
-        if (!can_track || !repository.id || paths.length === 0) return;
+        if (!can_track || !read_state_ready || !repository.id || paths.length === 0) return;
         const hash_by_path = new Map(
             comprehension.files.map((file) => [file.path, file.content_hash ?? head_sha ?? '']),
         );
@@ -303,7 +326,7 @@
                     }),
                 ),
         );
-        router.reload({ only: ['comprehension'] });
+        router.reload({ only: ['read_marks'] });
     }
 
     async function toggle_read_path(path: string) {
@@ -388,12 +411,18 @@
     <code class="branch-pill">{branch}</code>
     <span class="spacer"></span>
     {#if can_track}
-        <span class="comprehension">
-            <strong>{comprehension.percent}%</strong> comprehended ({comprehension.read_files}/{comprehension.total_files})
-            {#if comprehension.changed_since_read > 0}
-                · <span class="changed">{comprehension.changed_since_read} changed</span>
-            {/if}
-        </span>
+        <Deferred data="read_marks">
+            {#snippet fallback()}<span class="comprehension" role="status">Loading read state…</span>{/snippet}
+            {#snippet rescue()}
+                <button type="button" class="topbar-btn" onclick={() => router.reload({ only: ['read_marks'] })}>Retry read state</button>
+            {/snippet}
+            <span class="comprehension">
+                <strong>{comprehension.percent}%</strong> comprehended ({comprehension.read_files}/{comprehension.total_files})
+                {#if comprehension.changed_since_read > 0}
+                    · <span class="changed">{comprehension.changed_since_read} changed</span>
+                {/if}
+            </span>
+        </Deferred>
     {/if}
     <a use:inertia={{ prefetch: 'hover' }} href="/{repository.owner}/{repository.name}/pulls" class="topbar-btn">
         Pull requests
@@ -434,7 +463,7 @@
                 <FileTree
                     items={filtered_items}
                     active={tab_state.active}
-                    {can_track}
+                    can_track={can_track && read_state_ready}
                     force_expand={Boolean(search.trim()) || status_filter !== 'all'}
                     on_select={(path) => select_file(path)}
                     on_pin={pin_file}
@@ -486,10 +515,10 @@
                         <input
                             type="checkbox"
                             checked={active_file.read}
-                            disabled={active_file.auto_viewed}
+                            disabled={!read_state_ready || active_file.auto_viewed}
                             onchange={() => void toggle_read_path(active_file.path)}
                         />
-                        Viewed
+                        {read_state_ready ? 'Viewed' : 'Loading read state…'}
                     </label>
                 {/if}
                 <button
@@ -539,7 +568,7 @@
             <p class="peek-meta">Default branch: <code>{branch}</code></p>
             {#if can_track}
                 <p class="peek-meta">
-                    Comprehension: <strong>{comprehension.percent}%</strong>
+                    Comprehension: <strong>{read_state_ready ? `${comprehension.percent}%` : 'Loading…'}</strong>
                     ({comprehension.read_files}/{comprehension.total_files} files)
                 </p>
             {/if}

@@ -1133,7 +1133,6 @@
                         ⚑ {flagged_count} flagged
                     </button>
                 {/if}
-                <span class="shortcut-hint"><code>j</code>/<code>k</code> next/prev change · <code>⇧J</code>/<code>⇧K</code> next/prev file</span>
                 <span class="spacer"></span>
                 <svg class="progress-ring" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true">
                     <circle class="progress-track" cx="8" cy="8" r="6" />
@@ -1779,21 +1778,6 @@
         background: var(--surface);
         flex: none;
     }
-    .shortcut-hint {
-        font-size: 11.5px;
-        color: var(--muted);
-        white-space: nowrap;
-        overflow: hidden;
-        text-overflow: ellipsis;
-    }
-    .shortcut-hint code {
-        padding: 1px 4px;
-        border: 1px solid var(--border);
-        border-radius: 4px;
-        background: var(--surface-muted);
-        font-family: var(--mono);
-        font-size: 11px;
-    }
     .toolbar-flags {
         height: 24px;
         padding: 0 8px;
@@ -2055,6 +2039,5 @@
 
     @media (max-width: 899px) {
         .workbench { grid-template-columns: minmax(0, 1fr); }
-        .shortcut-hint { display: none; }
     }
 </style>

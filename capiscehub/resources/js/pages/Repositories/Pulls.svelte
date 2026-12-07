@@ -1,6 +1,9 @@
 <script lang="ts">
     import { inertia, router } from '@inertiajs/svelte';
     import IdeOverlays from '@/components/IdeOverlays.svelte';
+    import ShortcutHint from '@/components/ShortcutHint.svelte';
+    import { shortcut_label } from '@/lib/shortcut_hints.svelte';
+    import { is_typing_target } from '@/lib/shortcuts';
     import type { GitHubPullRequest, Repository, User } from '@/lib/types';
 
     let {
@@ -20,11 +23,36 @@
     } = $props();
 
     const STATES = [
-        { id: 'open', label: 'Open' },
-        { id: 'merged', label: 'Merged' },
-        { id: 'closed', label: 'Closed' },
-        { id: 'all', label: 'All' },
+        { id: 'open', label: 'Open', combo: 'mod+o' },
+        { id: 'merged', label: 'Merged', combo: '2' },
+        { id: 'closed', label: 'Closed', combo: '3' },
+        { id: 'all', label: 'All', combo: '4' },
     ] as const;
+
+    function state_href(id: string): string {
+        return `/${repository.owner}/${repository.name}/pulls${id === 'open' ? '' : `?state=${id}`}`;
+    }
+
+    function show_state(id: string) {
+        if (id !== pr_state) router.visit(state_href(id));
+    }
+
+    // Cmd/Ctrl+O jumps to Open; bare 1-4 pick a state tab (mirrors the file filters on a PR).
+    function handle_keydown(event: KeyboardEvent) {
+        const mod = event.metaKey || event.ctrlKey;
+        if (mod && !event.shiftKey && !event.altKey && event.key.toLowerCase() === 'o') {
+            event.preventDefault();
+            show_state('open');
+            return;
+        }
+        if (mod || event.altKey || event.shiftKey || is_typing_target(event.target)) return;
+        if (event.key < '1' || event.key > '4' || event.key.length !== 1) return;
+        const tab = STATES[Number(event.key) - 1];
+        if (tab) {
+            event.preventDefault();
+            show_state(tab.id);
+        }
+    }
 
     let query = $state('');
     let filtered = $derived(
@@ -51,6 +79,8 @@
         return pull.state === 'open' ? 'Open' : 'Closed';
     }
 </script>
+
+<svelte:window onkeydown={handle_keydown} />
 
 <svelte:head>
     <title>Pull requests · {repository.owner}/{repository.name} · Capisce Hub</title>
@@ -79,16 +109,18 @@
 <main class="page">
     <div class="header-row">
         <div class="state-tabs" role="tablist" aria-label="Pull request state">
-            {#each STATES as tab (tab.id)}
+            {#each STATES as tab, index (tab.id)}
                 <a
                     use:inertia
-                    href="/{repository.owner}/{repository.name}/pulls{tab.id === 'open' ? '' : `?state=${tab.id}`}"
+                    href={state_href(tab.id)}
                     role="tab"
                     aria-selected={pr_state === tab.id}
                     class="state-tab"
                     class:active={pr_state === tab.id}
+                    title="{tab.label} ({tab.id === 'open' ? `${shortcut_label(tab.combo)} or 1` : index + 1})"
                 >
                     {tab.label}
+                    <ShortcutHint combo={tab.combo} />
                 </a>
             {/each}
         </div>
@@ -203,10 +235,10 @@
         display: inline-flex;
         border: 1px solid var(--border);
         border-radius: var(--radius);
-        overflow: hidden;
         background: var(--surface-muted);
     }
     .state-tab {
+        position: relative;
         display: inline-flex;
         align-items: center;
         height: 30px;
@@ -217,7 +249,8 @@
         color: var(--muted);
         text-decoration: none;
     }
-    .state-tab:last-child { border-right: none; }
+    .state-tab:first-child { border-radius: var(--radius) 0 0 var(--radius); }
+    .state-tab:last-child { border-right: none; border-radius: 0 var(--radius) var(--radius) 0; }
     .state-tab:hover { background: var(--hover); color: var(--text); text-decoration: none; }
     .state-tab.active {
         background: var(--surface);

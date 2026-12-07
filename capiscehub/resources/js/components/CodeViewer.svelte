@@ -1,5 +1,6 @@
 <script lang="ts">
     import { tick, untrack } from 'svelte';
+    import ShortcutHint from '@/components/ShortcutHint.svelte';
     import {
         clamp_line_range,
         format_line_hash,
@@ -12,6 +13,8 @@
     import { highlight_code, peek_highlight } from '@/lib/syntax/highlighter';
     import { detect_language } from '@/lib/syntax/language';
     import { slice_html, type TokenLine } from '@/lib/syntax/tokens';
+    import { shortcut_label } from '@/lib/shortcut_hints.svelte';
+    import { is_typing_target } from '@/lib/shortcuts';
     import type { BlobResponse, Comment } from '@/lib/types';
     import { autofocus, comment_chip, type CommentChipTarget } from '@/lib/comment_chip';
     import CommentChip from '@/components/CommentChip.svelte';
@@ -234,7 +237,17 @@
             saving = false;
         }
     }
+
+    // Cmd/Ctrl+. flips between the rendered view (pseudocode / transform / markdown preview) and the raw file.
+    function handle_window_keydown(event: KeyboardEvent) {
+        if (!(event.metaKey || event.ctrlKey) || event.shiftKey || event.altKey || event.key !== '.') return;
+        if (is_typing_target(event.target) || !blob || !(effective_transformed || is_markdown)) return;
+        event.preventDefault();
+        show_raw = !show_raw;
+    }
 </script>
+
+<svelte:window onkeydown={handle_window_keydown} />
 
 {#if loading}
     <p class="note">Loading file…</p>
@@ -244,15 +257,27 @@
     {#if effective_transformed}
         <div class="transform-bar">
             <span>{blob.transformed ? 'Rendered via .capisce/hub transform' : 'Pseudocode'}</span>
-            <button type="button" class="toggle-raw" onclick={() => (show_raw = !show_raw)}>
+            <button
+                type="button"
+                class="toggle-raw"
+                title="Toggle raw view ({shortcut_label('mod+.')})"
+                onclick={() => (show_raw = !show_raw)}
+            >
                 {show_raw ? 'Show Pseudocode' : 'Show Raw'}
+                <ShortcutHint combo="mod+." placement="inline" />
             </button>
         </div>
     {:else if is_markdown}
         <div class="transform-bar">
             <span>Markdown</span>
-            <button type="button" class="toggle-raw" onclick={() => (show_raw = !show_raw)}>
+            <button
+                type="button"
+                class="toggle-raw"
+                title="Toggle raw view ({shortcut_label('mod+.')})"
+                onclick={() => (show_raw = !show_raw)}
+            >
                 {show_raw ? 'Preview' : 'Raw'}
+                <ShortcutHint combo="mod+." placement="inline" />
             </button>
         </div>
     {/if}

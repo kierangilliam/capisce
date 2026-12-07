@@ -1,0 +1,86 @@
+import { describe, expect, it } from 'vite-plus/test';
+import {
+    apply_viewed_change,
+    first_visible_index,
+    nearest_line,
+    next_block_index,
+    revert_viewed_change,
+} from './review_nav';
+
+describe('next_block_index', () => {
+    const landing = 96;
+    const viewport_height = 800;
+
+    it('moves forward past the block sitting at the landing offset', () => {
+        expect(next_block_index({ tops: [-300, landing, 500], landing, direction: 1, viewport_height })).toBe(2);
+    });
+
+    it('moves back past the block sitting at the landing offset (k used to re-select it)', () => {
+        expect(next_block_index({ tops: [-300, landing, 500], landing, direction: -1, viewport_height })).toBe(0);
+    });
+
+    it('returns null at either end', () => {
+        expect(next_block_index({ tops: [landing, 400], landing, direction: -1, viewport_height })).toBeNull();
+        expect(next_block_index({ tops: [-400, landing], landing, direction: 1, viewport_height })).toBeNull();
+        expect(next_block_index({ tops: [], landing, direction: 1, viewport_height })).toBeNull();
+    });
+
+    it('steps by index from a focused block still on screen (mid smooth-scroll)', () => {
+        // Positions are mid-animation: block 1 has not reached the landing offset yet.
+        const tops = [-50, 300, 340, 900];
+        expect(next_block_index({ tops, landing, direction: 1, viewport_height, focused_index: 1 })).toBe(2);
+        expect(next_block_index({ tops, landing, direction: -1, viewport_height, focused_index: 1 })).toBe(0);
+    });
+
+    it('falls back to positions once the focused block has scrolled off screen', () => {
+        const tops = [-2000, -1000, 200, 900];
+        expect(next_block_index({ tops, landing, direction: 1, viewport_height, focused_index: 0 })).toBe(2);
+    });
+});
+
+describe('nearest_line', () => {
+    it('returns the row line when present', () => {
+        expect(nearest_line([1, 2, 3], 1)).toBe(2);
+    });
+
+    it('maps deleted rows to the next line below, else above', () => {
+        expect(nearest_line([10, null, null, 11], 1)).toBe(11);
+        expect(nearest_line([10, null, null], 2)).toBe(10);
+        expect(nearest_line([null, null], 0)).toBeNull();
+    });
+});
+
+describe('first_visible_index', () => {
+    it('prefers the first fully visible row', () => {
+        const rects = [
+            { top: 20, bottom: 60 },
+            { top: 60, bottom: 80 },
+            { top: 80, bottom: 100 },
+        ];
+        expect(first_visible_index(rects, 50, 500)).toBe(1);
+    });
+
+    it('falls back to a partially visible row', () => {
+        expect(first_visible_index([{ top: 0, bottom: 1000 }], 50, 500)).toBe(0);
+        expect(first_visible_index([{ top: 600, bottom: 700 }], 50, 500)).toBeNull();
+    });
+});
+
+describe('viewed undo', () => {
+    it('records only paths whose value changes', () => {
+        const { next, undo } = apply_viewed_change({ a: true }, ['a', 'b'], true);
+        expect(next).toEqual({ a: true, b: true });
+        expect(undo).toEqual({ previous: { b: false } });
+        expect(apply_viewed_change({ a: true }, ['a'], true).undo).toBeNull();
+    });
+
+    it('reverts a change and groups paths for the server sync', () => {
+        const start = { a: true, b: false, c: true };
+        const { next, undo } = apply_viewed_change(start, ['a', 'b', 'c'], false);
+        expect(next).toEqual({ a: false, b: false, c: false });
+        const reverted = revert_viewed_change(next, undo!);
+        expect(reverted.next).toEqual(start);
+        expect(reverted.now_viewed.sort()).toEqual(['a', 'c']);
+        expect(reverted.now_unviewed).toEqual([]);
+    });
+});

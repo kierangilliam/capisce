@@ -6,6 +6,7 @@
     import IdeOverlays from '@/components/IdeOverlays.svelte';
     import MergeButton from '@/components/MergeButton.svelte';
     import PrDiffTable, { type DiffLayout } from '@/components/PrDiffTable.svelte';
+    import ShortcutHint from '@/components/ShortcutHint.svelte';
     import SymbolPopover from '@/components/SymbolPopover.svelte';
     import {
         build_rich_diff,
@@ -19,7 +20,17 @@
     import { xsrf_headers } from '@/lib/http';
     import { load_rust_parser, render_rust, type RenderedFile } from '@/lib/mapper/rust_to_python';
     import { render_markdown } from '@/lib/markdown';
-    import { pin_file_offset } from '@/lib/scroll';
+    import {
+        apply_viewed_change,
+        first_visible_index,
+        nearest_line,
+        next_block_index,
+        revert_viewed_change,
+        type ViewedUndoEntry,
+    } from '@/lib/review_nav';
+    import { pin_container_scroll, pin_file_offset } from '@/lib/scroll';
+    import { shortcut_label } from '@/lib/shortcut_hints.svelte';
+    import { is_typing_target } from '@/lib/shortcuts';
     import { close_tab, open_tab, pin_tab, tab_labels, type OpenTabOptions, type TabState } from '@/lib/tabs';
     import type {
         BlobResponse,
@@ -63,6 +74,11 @@
 
     const OVERVIEW_TAB = '__overview__';
     const DIFFSTAT_BLOCKS = 5;
+    // Where j/k land a change block, measured from the top of the All files scroller.
+    const CHANGE_BLOCK_LANDING = 96;
+    // Height of the sticky file header that covers the top of the All files scroller.
+    const STICKY_HEADER_HEIGHT = 44;
+    const VIEWED_UNDO_LIMIT = 100;
     const PR_FILTERS = [
         { id: 'all', label: 'All' },
         { id: 'unviewed', label: 'Unviewed' },
@@ -128,6 +144,9 @@
     let reviewed_items = $state<Record<string, string[]>>({});
     let hidden_items = $state<Record<string, string[]>>({});
     let comments = $state<GitHubPullComment[]>([]);
+    let viewed_undo = $state.raw<ViewedUndoEntry[]>([]);
+    let review_focus = $state.raw<{ kind: 'block'; el: HTMLElement } | { kind: 'file'; path: string } | null>(null);
+    let pending_ide_reveal = $state.raw<{ path: string; line: number; offset: number } | null>(null);
 
     let initialized_for = $state<number | null>(null);
     let active_scroll_file = $state<string | undefined>(undefined);
@@ -493,10 +512,85 @@
         });
     }
 
+    // The diff line under the mouse, else the first line fully in view, as a new-file line number.
+    function diff_view_location(): { path: string; line: number; offset: number } | null {
+        if (!all_files_el) return null;
+        const container = all_files_el.getBoundingClientRect();
+        let row = all_files_el.querySelector<HTMLElement>('tr.line:hover');
+        if (!row) {
+            const rows = [...all_files_el.querySelectorAll<HTMLElement>('tr.line')];
+            const index = first_visible_index(
+                rows.map((r) => r.getBoundingClientRect()),
+                container.top + STICKY_HEADER_HEIGHT,
+                container.bottom,
+            );
+            row = index === null ? null : (rows[index] ?? null);
+        }
+        const card = row?.closest<HTMLElement>('.file-card');
+        const path = card?.dataset.path;
+        if (!row || !card || !path) return null;
+        const card_rows = [...card.querySelectorAll<HTMLElement>('tr.line')];
+        const line = nearest_line(
+            card_rows.map((r) => (r.dataset.line ? Number(r.dataset.line) : null)),
+            card_rows.indexOf(row),
+        );
+        if (line === null) return null;
+        return { path, line, offset: row.getBoundingClientRect().top - container.top };
+    }
+
+    function reveal_ide_line(container: HTMLElement, line: number, offset: number) {
+        const find_row = () => {
+            const rows = [...container.querySelectorAll<HTMLElement>('tr[data-line]')];
+            return rows.find((r) => Number(r.dataset.line) >= line) ?? rows.at(-1);
+        };
+        pin_container_scroll(
+            container,
+            () => {
+                const row = find_row();
+                if (!row) return;
+                const container_rect = container.getBoundingClientRect();
+                const desired = Math.min(Math.max(offset, 48), Math.max(48, container_rect.height - 48));
+                container.scrollTop = Math.max(
+                    0,
+                    container.scrollTop + (row.getBoundingClientRect().top - container_rect.top) - desired,
+                );
+            },
+            container.firstElementChild instanceof HTMLElement ? container.firstElementChild : null,
+        );
+        const target = find_row();
+        if (!target) return;
+        target.classList.add('revealed');
+        setTimeout(() => target.classList.remove('revealed'), 2200);
+    }
+
+    // Once the IDE file has rows, scroll it to the line carried over from the diff.
+    $effect(() => {
+        const pending = pending_ide_reveal;
+        if (!pending) return;
+        if (!ide_mode || tab_state.active !== pending.path) {
+            pending_ide_reveal = null;
+            return;
+        }
+        const container = diff_scroll_el;
+        if (!container) return;
+        void blob_cache[`${pull.head_sha}:${pending.path}`];
+        void loading_files[pending.path];
+        void tick().then(() => {
+            if (pending_ide_reveal !== pending || !container.querySelector('tr[data-line]')) return;
+            pending_ide_reveal = null;
+            reveal_ide_line(container, pending.line, pending.offset);
+        });
+    });
+
     function toggle_ide_mode() {
+        const location = ide_mode ? null : diff_view_location();
         ide_mode = !ide_mode;
         write_ls('capisce:pr:ide-mode', ide_mode);
-        if (ide_mode && (!tab_state.active || tab_state.active === OVERVIEW_TAB)) {
+        set_review_focus(null);
+        if (ide_mode && location) {
+            tab_state = open_tab(tab_state, location.path);
+            pending_ide_reveal = location;
+        } else if (ide_mode && (!tab_state.active || tab_state.active === OVERVIEW_TAB)) {
             const seed = active_scroll_file ?? filtered_files[0]?.filename ?? files[0]?.filename;
             if (seed) tab_state = open_tab(tab_state, seed);
         } else if (!ide_mode && active_file) {
@@ -521,6 +615,18 @@
         global_language = lang;
         file_languages = {};
         write_ls('capisce:pr:language', lang);
+    }
+
+    function toggle_pseudocode(): boolean {
+        if (ide_mode) {
+            if (!active_file?.filename.endsWith('.rs')) return false;
+            const path = active_file.filename;
+            file_languages = { ...file_languages, [path]: file_language(path) === 'python' ? 'rust' : 'python' };
+            return true;
+        }
+        if (!has_rust) return false;
+        set_global_lang(global_language === 'python' ? 'rust' : 'python');
+        return true;
     }
 
     function set_layout_mode(layout: DiffLayout) {
@@ -555,23 +661,46 @@
         );
     }
 
+    function expand_for_viewed(changes: { paths: string[]; viewed: boolean }[]) {
+        const next = { ...manual_expanded };
+        for (const change of changes) {
+            for (const path of change.paths) next[path] = !change.viewed;
+        }
+        manual_expanded = next;
+    }
+
+    // Every viewed change goes through here so Cmd/Ctrl+Z can revert it (locally and on the server).
+    function set_viewed(paths: string[], mark_viewed: boolean) {
+        const { next, undo } = apply_viewed_change(viewed, paths, mark_viewed);
+        if (!undo) return;
+        const changed = Object.keys(undo.previous);
+        viewed = next;
+        expand_for_viewed([{ paths: changed, viewed: mark_viewed }]);
+        viewed_undo = [...viewed_undo.slice(-(VIEWED_UNDO_LIMIT - 1)), undo];
+        persist_viewed_remote(changed, mark_viewed);
+    }
+
+    function undo_viewed(): boolean {
+        const entry = viewed_undo.at(-1);
+        if (!entry) return false;
+        viewed_undo = viewed_undo.slice(0, -1);
+        const { next, now_viewed, now_unviewed } = revert_viewed_change(viewed, entry);
+        viewed = next;
+        expand_for_viewed([
+            { paths: now_viewed, viewed: true },
+            { paths: now_unviewed, viewed: false },
+        ]);
+        persist_viewed_remote(now_viewed, true);
+        persist_viewed_remote(now_unviewed, false);
+        return true;
+    }
+
     function toggle_viewed(filename: string) {
-        const mark_viewed = !viewed[filename];
-        viewed = { ...viewed, [filename]: mark_viewed };
-        manual_expanded = { ...manual_expanded, [filename]: !mark_viewed };
-        persist_viewed_remote([filename], mark_viewed);
+        set_viewed([filename], !viewed[filename]);
     }
 
     function toggle_folder_viewed(paths: string[], mark_viewed: boolean) {
-        const next = { ...viewed };
-        const next_exp = { ...manual_expanded };
-        for (const path of paths) {
-            next[path] = mark_viewed;
-            next_exp[path] = !mark_viewed;
-        }
-        viewed = next;
-        manual_expanded = next_exp;
-        persist_viewed_remote(paths, mark_viewed);
+        set_viewed(paths, mark_viewed);
     }
 
     function toggled_list(list: string[], key: string): string[] {
@@ -700,39 +829,62 @@
         );
     }
 
-    // Keyboard navigation: j/k (next/prev change block), Shift+J/K (next/prev file), Meta+W (close active file tab in IDE mode)
-    function is_typing_target(target: EventTarget | null): boolean {
-        if (!(target instanceof HTMLElement)) return false;
-        const tag = target.tagName;
-        return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target.isContentEditable;
+    // Keyboard navigation: j/k (next/prev change block), Shift+J/K (next/prev file), Enter (mark the
+    // focused block's file / focused file viewed), Cmd/Ctrl+Z (undo viewed changes), Cmd/Ctrl+W or
+    // Alt+W (close active file tab in IDE mode), Cmd/Ctrl+. (Pseudocode / Rust).
+    function set_review_focus(next: typeof review_focus) {
+        if (review_focus?.kind === 'block') review_focus.el.classList.remove('nav-focus');
+        if (next?.kind === 'block') next.el.classList.add('nav-focus');
+        review_focus = next;
     }
 
     function jump_change_block(direction: 1 | -1) {
         if (!all_files_el) return;
         const blocks = [...all_files_el.querySelectorAll<HTMLElement>('tr[data-change-block="true"]')];
         if (blocks.length === 0) return;
-        const container_top = all_files_el.getBoundingClientRect().top;
-        const anchor_y = container_top + 110;
-
-        let target: HTMLElement | undefined;
-        if (direction === 1) {
-            target = blocks.find((el) => el.getBoundingClientRect().top > anchor_y + 4);
-        } else {
-            for (let i = blocks.length - 1; i >= 0; i--) {
-                if (blocks[i]!.getBoundingClientRect().top < anchor_y - 4) {
-                    target = blocks[i];
-                    break;
-                }
-            }
-        }
-        if (!target) return;
-        const target_rect = target.getBoundingClientRect();
-        all_files_el.scrollTo({
-            top: all_files_el.scrollTop + (target_rect.top - container_top) - 96,
-            behavior: 'smooth',
+        const container_rect = all_files_el.getBoundingClientRect();
+        const tops = blocks.map((el) => el.getBoundingClientRect().top - container_rect.top);
+        const focused_index = review_focus?.kind === 'block' ? blocks.indexOf(review_focus.el) : -1;
+        const index = next_block_index({
+            tops,
+            landing: CHANGE_BLOCK_LANDING,
+            direction,
+            viewport_height: container_rect.height,
+            focused_index: focused_index >= 0 ? focused_index : undefined,
         });
+        if (index === null) return;
+        const target = blocks[index]!;
+        set_review_focus({ kind: 'block', el: target });
+        all_files_el.scrollTo({ top: all_files_el.scrollTop + tops[index]! - CHANGE_BLOCK_LANDING, behavior: 'smooth' });
         target.classList.add('nav-highlight');
         setTimeout(() => target.classList.remove('nav-highlight'), 900);
+    }
+
+    function in_view(el: HTMLElement): boolean {
+        if (!all_files_el || !el.isConnected) return false;
+        const view = all_files_el.getBoundingClientRect();
+        const rect = el.getBoundingClientRect();
+        return rect.bottom > view.top && rect.top < view.bottom;
+    }
+
+    function mark_focused_viewed(): boolean {
+        const focus = review_focus;
+        if (!focus || !all_files_el) return false;
+        if (focus.kind === 'block') {
+            const path = focus.el.closest<HTMLElement>('.file-card')?.dataset.path;
+            if (!path || !in_view(focus.el)) return false;
+            set_viewed([path], true);
+            set_review_focus({ kind: 'file', path });
+            active_scroll_file = path;
+            void tick().then(() => {
+                if (all_files_el) pin_file_offset(all_files_el, path, 0, all_files_inner_el);
+            });
+            return true;
+        }
+        const card = document.getElementById(`diff-${focus.path}`);
+        if (!card || !in_view(card)) return false;
+        toggle_viewed(focus.path);
+        return true;
     }
 
     function jump_file(direction: 1 | -1) {
@@ -745,19 +897,21 @@
                 ? 0
                 : Math.max(0, Math.min(filtered_files.length - 1, idx + direction));
         const next_file = filtered_files[next_idx];
-        if (next_file) select_file(next_file.filename);
+        if (!next_file) return;
+        set_review_focus({ kind: 'file', path: next_file.filename });
+        select_file(next_file.filename);
     }
 
     function handle_window_keydown(event: KeyboardEvent) {
-        // Meta+W in IDE mode closes active file tab; Shift+Meta+W is NOT prevented (closes browser tab)
-        if (
-            ide_mode &&
-            event.metaKey &&
-            !event.shiftKey &&
-            !event.ctrlKey &&
-            !event.altKey &&
-            event.key.toLowerCase() === 'w'
-        ) {
+        const mod = event.metaKey || event.ctrlKey;
+        const typing = is_typing_target(event.target);
+
+        // Browsers only hand Cmd/Ctrl+W to the page in installed-app windows, so Alt+W (matched by
+        // physical key, since Option+W types a character on macOS) is the fallback in a normal tab.
+        const close_combo =
+            (mod && !event.shiftKey && !event.altKey && event.key.toLowerCase() === 'w') ||
+            (event.altKey && !mod && !event.shiftKey && event.code === 'KeyW' && !typing);
+        if (ide_mode && close_combo) {
             if (tab_state.active && tab_state.active !== OVERVIEW_TAB) {
                 event.preventDefault();
                 tab_state = close_tab(tab_state, tab_state.active);
@@ -765,8 +919,15 @@
             return;
         }
 
-        if (is_typing_target(event.target)) return;
-        if (event.metaKey || event.ctrlKey || event.altKey) return;
+        if (typing) return;
+
+        if (mod && !event.shiftKey && !event.altKey) {
+            const key = event.key.toLowerCase();
+            if (key === 'z' && undo_viewed()) event.preventDefault();
+            if (key === '.' && toggle_pseudocode()) event.preventDefault();
+            return;
+        }
+        if (mod || event.altKey) return;
 
         // File list ("All files") mode shortcuts: j/k for next/prev change, Shift+J/K for next/prev file
         if (!ide_mode) {
@@ -779,6 +940,14 @@
                 event.preventDefault();
                 jump_change_block(event.key === 'j' ? 1 : -1);
                 return;
+            }
+            if (
+                event.key === 'Enter' &&
+                !event.shiftKey &&
+                !(event.target instanceof HTMLElement && event.target.closest('button, a, [role="tab"], summary')) &&
+                mark_focused_viewed()
+            ) {
+                event.preventDefault();
             }
         }
     }
@@ -796,6 +965,7 @@
     }}
     onpointerdown={(e) => {
         const target = e.target as HTMLElement | null;
+        if (review_focus) set_review_focus(null);
         if (settings_open && !target?.closest('.settings-menu')) settings_open = false;
         if (stack_open && !target?.closest('.stack-menu')) stack_open = false;
         if (open_file_menu && !target?.closest('.file-kebab-menu')) open_file_menu = null;
@@ -814,10 +984,13 @@
         type="button"
         class="mode-toggle"
         class:active={ide_mode}
-        title={ide_mode ? 'Switch to All files diff view (⌘I)' : 'Switch to IDE full-file view (⌘I)'}
+        title={ide_mode
+            ? `Switch to All files diff view (${shortcut_label('mod+i')})`
+            : `Switch to IDE full-file view (${shortcut_label('mod+i')})`}
         onclick={toggle_ide_mode}
     >
         {ide_mode ? 'IDE' : 'All files'}
+        <ShortcutHint combo="mod+i" placement="bottom" />
     </button>
     <a use:inertia href="/{repository.owner}/{repository.name}" class="repo-link">
         {repository.owner}/{repository.name}
@@ -905,6 +1078,7 @@
                             onclick={() => (status_filter = option.id)}
                         >
                             {option.label}
+                            <ShortcutHint combo={String(index + 1)} />
                         </button>
                     {/each}
                 </div>
@@ -956,10 +1130,11 @@
                 <button
                     type="button"
                     class="icon-btn sidebar-toggle"
-                    title="Toggle sidebar (⌘B)"
+                    title="Toggle sidebar ({shortcut_label('mod+b')})"
                     onclick={toggle_sidebar}
                 >
                     ☰
+                    <ShortcutHint combo="mod+b" placement="bottom" />
                 </button>
                 <div class="tabs-strip">
                     {#each tab_state.tabs as path (path)}
@@ -987,11 +1162,15 @@
                             {#if !is_overview && label.folder}<span class="tab-folder">{label.folder}</span>{/if}
                             {#if !is_overview && flagged[path]}<span class="tab-flag" title="Flagged">⚑</span>{/if}
                             {#if !is_overview && viewed[path]}<span class="tab-viewed" title="Viewed">✓</span>{/if}
+                            {#if !is_overview && tab_state.active === path}
+                                <ShortcutHint combo="alt+w" placement="inline" />
+                            {/if}
                             {#if !is_overview}
                                 <button
                                     type="button"
                                     class="tab-close"
                                     aria-label="Close {label.name}"
+                                    title="Close ({shortcut_label('mod+w')} in an app window, {shortcut_label('alt+w')} in a browser tab)"
                                     onclick={(event) => {
                                         event.stopPropagation();
                                         tab_state = close_tab(tab_state, path);
@@ -1057,6 +1236,7 @@
                         <button
                             type="button"
                             class="lang-chip"
+                            title="Switch Pseudocode / Rust ({shortcut_label('mod+.')})"
                             onclick={() =>
                                 (file_languages = {
                                     ...file_languages,
@@ -1064,6 +1244,7 @@
                                 })}
                         >
                             {lang === 'python' ? 'Pseudocode' : 'Rust'}
+                            <ShortcutHint combo="mod+." placement="bottom" />
                         </button>
                     {/if}
                     <span class="spacer"></span>
@@ -1134,8 +1315,14 @@
             {/if}
         {:else}
             <div class="files-toolbar">
-                <button type="button" class="icon-btn" title="Show or hide file tree (⌘B)" onclick={toggle_sidebar}>
+                <button
+                    type="button"
+                    class="icon-btn"
+                    title="Show or hide file tree ({shortcut_label('mod+b')})"
+                    onclick={toggle_sidebar}
+                >
                     ☰
+                    <ShortcutHint combo="mod+b" placement="bottom" />
                 </button>
                 {#if flagged_count > 0}
                     <button
@@ -1159,7 +1346,10 @@
                         transform="rotate(-90 8 8)"
                     />
                 </svg>
-                <span class="viewed-counter"><strong>{viewed_count} / {files.length}</strong> viewed</span>
+                <span class="viewed-counter">
+                    <strong>{viewed_count} / {files.length}</strong> viewed
+                    {#if viewed_undo.length > 0}<ShortcutHint combo="mod+z" placement="bottom" />{/if}
+                </span>
                 <div class="settings-menu">
                     <button
                         type="button"
@@ -1244,7 +1434,14 @@
                         {@const built = expanded && !hide_deleted ? built_diff_for(file) : null}
                         {@const file_pins = pins[file.filename] ?? []}
                         {@const blob_url = `https://github.com/${repository.owner}/${repository.name}/blob/${pull.head_sha}/${file.filename}`}
-                        <section class="file-card" class:viewed={is_viewed} id="diff-{file.filename}">
+                        {@const file_focused = review_focus?.kind === 'file' && review_focus.path === file.filename}
+                        <section
+                            class="file-card"
+                            class:viewed={is_viewed}
+                            class:focused={file_focused}
+                            id="diff-{file.filename}"
+                            data-path={file.filename}
+                        >
                             <header class="file-header sticky-header">
                                 <button
                                     type="button"
@@ -1295,6 +1492,9 @@
                                             : lang === 'python'
                                               ? 'Pseudocode'
                                               : 'Rust'}
+                                        {#if file.filename === active_scroll_file}
+                                            <ShortcutHint combo="mod+." placement="bottom" />
+                                        {/if}
                                     </button>
                                 {/if}
                                 {#if since_sha}
@@ -1330,6 +1530,7 @@
                                         onchange={() => toggle_viewed(file.filename)}
                                     />
                                     Viewed
+                                    {#if file_focused}<ShortcutHint combo="enter" placement="inline" />{/if}
                                 </label>
                                 <div class="file-kebab-menu">
                                     <button
@@ -1556,6 +1757,7 @@
         background: var(--surface);
     }
     .mode-toggle {
+        position: relative;
         height: 28px;
         padding: 0 10px;
         border: 1px solid var(--border);
@@ -1731,6 +1933,7 @@
     }
     .filter-pills { display: flex; gap: 4px; }
     .filter-pill {
+        position: relative;
         flex: 1;
         height: 23px;
         padding: 0 5px;
@@ -1808,7 +2011,7 @@
     .progress-ring { flex: none; }
     .progress-track { fill: none; stroke: var(--border); stroke-width: 2.2; }
     .progress-value { fill: none; stroke: #1f883d; stroke-width: 2.2; stroke-linecap: round; }
-    .viewed-counter { font-size: 12px; color: var(--muted); white-space: nowrap; }
+    .viewed-counter { position: relative; font-size: 12px; color: var(--muted); white-space: nowrap; }
     .viewed-counter strong { color: var(--text); }
 
     .tabbar {
@@ -1873,6 +2076,8 @@
         border-radius: 8px;
         background: var(--surface);
     }
+    .file-card.focused { box-shadow: 0 0 0 2px #54aeff; }
+    .all-files-scroll :global(tr.nav-focus > td:first-child) { box-shadow: inset 3px 0 0 var(--accent); }
     .file-header {
         display: flex;
         align-items: center;
@@ -1906,6 +2111,7 @@
         white-space: nowrap;
     }
     .icon-btn {
+        position: relative;
         display: inline-flex;
         align-items: center;
         justify-content: center;
@@ -1922,6 +2128,7 @@
     }
     .icon-btn:hover { background: var(--hover); color: var(--text); }
     .lang-chip {
+        position: relative;
         height: 24px;
         padding: 0 10px;
         border: 1px solid var(--border);

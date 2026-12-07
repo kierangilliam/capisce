@@ -278,7 +278,9 @@
     <a use:inertia={{ prefetch: 'hover' }} href="/{repository.owner}/{repository.name}/pulls" class="topbar-btn">
         Pull requests
     </a>
-    {#if !user}
+    {#if user}
+        <button type="button" class="topbar-btn" onclick={() => router.post('/logout')}>Sign out</button>
+    {:else}
         <a href="/auth/github/redirect" class="topbar-btn primary">Sign in</a>
     {/if}
 </header>

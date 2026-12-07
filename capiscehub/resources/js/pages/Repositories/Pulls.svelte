@@ -1,5 +1,5 @@
 <script lang="ts">
-    import { inertia } from '@inertiajs/svelte';
+    import { inertia, router } from '@inertiajs/svelte';
     import IdeOverlays from '@/components/IdeOverlays.svelte';
     import type { GitHubPullRequest, Repository, User } from '@/lib/types';
 
@@ -64,7 +64,9 @@
         IDE
     </a>
     <span class="topbar-btn active">Pull requests ({pulls.length})</span>
-    {#if !user}
+    {#if user}
+        <button type="button" class="topbar-btn" onclick={() => router.post('/logout')}>Sign out</button>
+    {:else}
         <a href="/auth/github/redirect" class="topbar-btn primary">Sign in</a>
     {/if}
 </header>

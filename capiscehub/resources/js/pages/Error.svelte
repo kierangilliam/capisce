@@ -1,5 +1,8 @@
 <script lang="ts">
-    let { status, message }: { status: number; message?: string } = $props();
+    import { router } from '@inertiajs/svelte';
+    import type { User } from '@/lib/types';
+
+    let { status, message, user }: { status: number; message?: string; user?: User | null } = $props();
 </script>
 
 <svelte:head>
@@ -10,6 +13,9 @@
     <h1>{status}</h1>
     <p>{message ?? 'Something went wrong.'}</p>
     <a href="/">Go home</a>
+    {#if user}
+        <button type="button" onclick={() => router.post('/logout')}>Sign out</button>
+    {/if}
 </main>
 
 <style>

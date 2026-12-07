@@ -23,6 +23,8 @@ export default defineConfig({
         inertia(),
         svelte(),
     ]),
+    // ES workers can code-split, so syntax grammars load lazily inside the highlight worker.
+    worker: { format: 'es' },
     server: {
         host: 'localhost',
         watch: { ignored: ['**/storage/**', '**/target/**'] },

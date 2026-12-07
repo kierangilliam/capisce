@@ -55,6 +55,7 @@ export type SymbolInfo = {
 export type BuiltFileDiff = {
     hunks: RichDiffHunk[];
     items: Record<string, PinnableItem>;
+    pseudocode?: boolean;
 };
 
 export type SplitRow = {
@@ -235,12 +236,8 @@ export function build_rich_diff(params: {
 }): BuiltFileDiff {
     const { filename, base_raw, head_raw, old_rendered, new_rendered, full } = params;
 
-    const old_text = old_rendered
-        ? old_rendered.lines.map((l) => l.text).join('\n')
-        : base_raw;
-    const new_text = new_rendered
-        ? new_rendered.lines.map((l) => l.text).join('\n')
-        : head_raw;
+    const old_text = old_rendered ? old_rendered.lines.map((l) => l.text).join('\n') : base_raw;
+    const new_text = new_rendered ? new_rendered.lines.map((l) => l.text).join('\n') : head_raw;
 
     const old_items = old_rendered
         ? build_pinnable_items('old', base_raw, old_rendered.items)
@@ -250,6 +247,7 @@ export function build_rich_diff(params: {
         : { map: {}, by_id: new Map<number, string>() };
 
     const items: Record<string, PinnableItem> = { ...old_items.map, ...new_items.map };
+    const pseudocode = Boolean(old_rendered || new_rendered);
 
     const context = full ? Math.max(old_text.split('\n').length, new_text.split('\n').length, 100_000) : 3;
     const unified = createTwoFilesPatch(filename, filename, old_text, new_text, '', '', { context });
@@ -257,7 +255,7 @@ export function build_rich_diff(params: {
     const first_hunk = raw_lines.findIndex((line) => line.startsWith('@@ '));
 
     if (first_hunk < 0) {
-        if (!full || !new_text) return { hunks: [], items };
+        if (!full || !new_text) return { hunks: [], items, pseudocode };
         const split_new = new_text.split('\n');
         return {
             hunks: [
@@ -278,12 +276,13 @@ export function build_rich_diff(params: {
                 },
             ],
             items,
+            pseudocode,
         };
     }
 
     const parsed = parse_patch_to_hunks(raw_lines.slice(first_hunk).join('\n'));
     if (!old_rendered && !new_rendered) {
-        return { hunks: parsed, items };
+        return { hunks: parsed, items, pseudocode };
     }
 
     for (const hunk of parsed) {
@@ -302,7 +301,7 @@ export function build_rich_diff(params: {
         }
     }
 
-    return { hunks: parsed, items };
+    return { hunks: parsed, items, pseudocode };
 }
 
 export function split_rows(lines: RichDiffLine[]): SplitRow[] {
@@ -360,8 +359,7 @@ export function compute_ide_gutter(base_text: string, head_text: string): IdeGut
         if (part.removed && parts[i + 1]?.added) {
             const added_part = parts[i + 1]!;
             const added_count =
-                added_part.count ??
-                added_part.value.split('\n').length - (added_part.value.endsWith('\n') ? 1 : 0);
+                added_part.count ?? added_part.value.split('\n').length - (added_part.value.endsWith('\n') ? 1 : 0);
             for (let k = 0; k < added_count; k++) {
                 line_kind[new_line + k] = 'modify';
             }

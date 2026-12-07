@@ -50,11 +50,11 @@
     function split_match(match: FuzzyMatch): { name: { ch: string; hit: boolean }[]; folder: { ch: string; hit: boolean }[] } {
         const matched = new Set(match.positions);
         const filename_start = match.path.lastIndexOf('/') + 1;
-        const name = [...match.path.slice(filename_start)].map((ch, i) => ({
+        const name = Array.from(match.path.slice(filename_start), (ch, i) => ({
             ch,
             hit: matched.has(filename_start + i),
         }));
-        const folder = [...match.path.slice(0, filename_start)].map((ch, i) => ({
+        const folder = Array.from(match.path.slice(0, filename_start), (ch, i) => ({
             ch,
             hit: matched.has(i),
         }));

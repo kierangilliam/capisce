@@ -1413,6 +1413,8 @@
                                         {/if}
                                         <PrDiffTable
                                             hunks={built.hunks}
+                                            filename={file.filename}
+                                            pseudocode={built.pseudocode}
                                             layout={effective_layout}
                                             {narrow}
                                             {symbols}

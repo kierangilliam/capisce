@@ -9,6 +9,9 @@
     import { highlight_line } from '@/lib/highlight';
     import type { RenderedFile } from '@/lib/mapper/rust_to_python';
     import { relative_time } from '@/lib/scroll';
+    import { highlight_code, peek_highlight } from '@/lib/syntax/highlighter';
+    import { detect_language } from '@/lib/syntax/language';
+    import { slice_html, type TokenLine } from '@/lib/syntax/tokens';
     import type { GitHubPullComment } from '@/lib/types';
     import { autofocus, comment_chip, type CommentChipTarget } from '@/lib/comment_chip';
     import CommentChip from '@/components/CommentChip.svelte';
@@ -115,6 +118,26 @@
         return compute_ide_gutter(old_text, new_text);
     });
 
+    let syntax_language = $derived(using_pseudo ? null : detect_language(filename));
+    let syntax_lines = $state.raw<TokenLine[] | null>(null);
+
+    $effect(() => {
+        const lang = syntax_language;
+        const code = head_raw;
+        if (!lang || !code) {
+            syntax_lines = null;
+            return;
+        }
+        syntax_lines = peek_highlight(lang, code);
+        let cancelled = false;
+        void highlight_code(lang, code).then((result) => {
+            if (!cancelled) syntax_lines = result;
+        });
+        return () => {
+            cancelled = true;
+        };
+    });
+
     function build_pieces(text: string, refs: LineRef[]): CodePiece[] {
         const pieces: CodePiece[] = [];
         let cursor = 0;
@@ -171,7 +194,7 @@
                 display_number,
                 source_line: display_number,
                 text,
-                pieces: [{ kind: 'plain', html: highlight_line(text) || '&nbsp;' }],
+                pieces: [{ kind: 'plain', html: slice_html(text, syntax_lines?.[idx]) || '&nbsp;' }],
                 item: null,
                 starts: null,
                 gutter: gutter_map.line_kind[display_number] ?? null,

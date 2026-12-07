@@ -37,7 +37,20 @@ const KEYWORDS = new Set([
 ]);
 
 const LITERALS = new Set(['True', 'False', 'None', 'true', 'false', 'self', 'Self']);
-const BUILTIN_TYPES = new Set(['str', 'int', 'float', 'bool', 'list', 'dict', 'set', 'tuple', 'String', 'Option', 'Result', 'Vec']);
+const BUILTIN_TYPES = new Set([
+    'str',
+    'int',
+    'float',
+    'bool',
+    'list',
+    'dict',
+    'set',
+    'tuple',
+    'String',
+    'Option',
+    'Result',
+    'Vec',
+]);
 
 export function highlight_line(text: string): string {
     const out: string[] = [];
@@ -102,7 +115,13 @@ export function highlight_line(text: string): string {
             if (!after_dot && prev_keyword === 'fn') {
                 out.push(span('tok-fn', word));
                 prev_keyword = '';
-            } else if (!after_dot && (prev_keyword === 'class' || prev_keyword === 'enum' || prev_keyword === 'trait' || prev_keyword === 'struct')) {
+            } else if (
+                !after_dot &&
+                (prev_keyword === 'class' ||
+                    prev_keyword === 'enum' ||
+                    prev_keyword === 'trait' ||
+                    prev_keyword === 'struct')
+            ) {
                 out.push(span('tok-class', word));
                 prev_keyword = '';
             } else if (!after_dot && !before_assign && KEYWORDS.has(word)) {
@@ -154,6 +173,6 @@ function span(class_name: string, text: string): string {
     return `<span class="${class_name}">${escape_html(text)}</span>`;
 }
 
-function escape_html(text: string): string {
+export function escape_html(text: string): string {
     return text.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
 }

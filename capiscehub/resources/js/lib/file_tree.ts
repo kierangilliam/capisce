@@ -41,9 +41,7 @@ function compact_dir(dir: MutableDir): TreeNode {
         label = `${label}/${current.name}`;
     }
 
-    const child_dirs = [...current.dirs.values()]
-        .sort((a, b) => a.name.localeCompare(b.name))
-        .map(compact_dir);
+    const child_dirs = [...current.dirs.values()].sort((a, b) => a.name.localeCompare(b.name)).map(compact_dir);
 
     const child_files: TreeNode[] = [...current.files]
         .sort((a, b) => a.name.localeCompare(b.name))
@@ -84,9 +82,7 @@ export function build_file_tree(items: TreeFileItem[]): TreeNode[] {
         current.files.push({ name: filename, item });
     }
 
-    const top_dirs = [...root.dirs.values()]
-        .sort((a, b) => a.name.localeCompare(b.name))
-        .map(compact_dir);
+    const top_dirs = [...root.dirs.values()].sort((a, b) => a.name.localeCompare(b.name)).map(compact_dir);
 
     const top_files: TreeNode[] = [...root.files]
         .sort((a, b) => a.name.localeCompare(b.name))

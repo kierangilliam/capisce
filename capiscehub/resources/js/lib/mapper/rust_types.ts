@@ -1,163 +1,163 @@
-import type { Node } from "web-tree-sitter";
-import { concat, type Doc, join, type_ref } from "./pretty_printer";
+import type { Node } from 'web-tree-sitter';
+import { concat, type Doc, join, type_ref } from './pretty_printer';
 
 export type Uses = { names: Record<string, string>; globs: string[] };
 
-const INTEGER_TYPES = new Set(["i8", "i16", "i32", "i64", "i128", "isize", "u8", "u16", "u32", "u64", "u128", "usize"]);
+const INTEGER_TYPES = new Set(['i8', 'i16', 'i32', 'i64', 'i128', 'isize', 'u8', 'u16', 'u32', 'u64', 'u128', 'usize']);
 const BUILTIN_TYPES: Record<string, string> = {
-  String: "str",
-  str: "str",
-  char: "str",
-  bool: "bool",
-  f32: "float",
-  f64: "float",
+    String: 'str',
+    str: 'str',
+    char: 'str',
+    bool: 'bool',
+    f32: 'float',
+    f64: 'float',
 };
-const LIST_TYPES = new Set(["Vec", "VecDeque", "LinkedList"]);
-const DICT_TYPES = new Set(["HashMap", "BTreeMap", "IndexMap"]);
-const SET_TYPES = new Set(["HashSet", "BTreeSet", "IndexSet"]);
-const TRANSPARENT_TYPES = new Set(["Result", "Box", "Arc", "Rc", "Cow"]);
-const NOT_LINKED = new Set(["Some", "Ok", "Err", "None", "Self", "Option", "Vec", "String", "Box", "Default"]);
+const LIST_TYPES = new Set(['Vec', 'VecDeque', 'LinkedList']);
+const DICT_TYPES = new Set(['HashMap', 'BTreeMap', 'IndexMap']);
+const SET_TYPES = new Set(['HashSet', 'BTreeSet', 'IndexSet']);
+const TRANSPARENT_TYPES = new Set(['Result', 'Box', 'Arc', 'Rc', 'Cow']);
+const NOT_LINKED = new Set(['Some', 'Ok', 'Err', 'None', 'Self', 'Option', 'Vec', 'String', 'Box', 'Default']);
 
 export function is_type_name(name: string): boolean {
-  return /^[A-Z]/.test(name) && /[a-z]/.test(name) && !NOT_LINKED.has(name);
+    return /^[A-Z]/.test(name) && /[a-z]/.test(name) && !NOT_LINKED.has(name);
 }
 
 export function path_segments(node: Node | null | undefined): string[] {
-  if (!node) return [];
-  if (node.type === "generic_type") return path_segments(node.childForFieldName("type"));
-  if (node.type === "scoped_identifier" || node.type === "scoped_type_identifier") {
-    const path = node.childForFieldName("path");
-    const name = node.childForFieldName("name")?.text ?? "";
-    return [...path_segments(path), name];
-  }
-  return [node.text];
+    if (!node) return [];
+    if (node.type === 'generic_type') return path_segments(node.childForFieldName('type'));
+    if (node.type === 'scoped_identifier' || node.type === 'scoped_type_identifier') {
+        const path = node.childForFieldName('path');
+        const name = node.childForFieldName('name')?.text ?? '';
+        return [...path_segments(path), name];
+    }
+    return [node.text];
 }
 
 export function path_doc(node: Node | null | undefined): Doc {
-  return segments_doc(path_segments(node));
+    return segments_doc(path_segments(node));
 }
 
 export function segments_doc(segments: string[]): Doc {
-  const shown = segments[0] === "crate" ? segments.slice(1) : segments;
-  const type_index = shown.findIndex(is_type_name);
-  if (type_index < 0) {
-    const last = shown.at(-1) ?? "";
-    if (shown.length > 1 && /^[a-z_][a-z0-9_]*$/.test(last)) {
-      return type_ref(shown.join("."), segments.join("::"), "function");
+    const shown = segments[0] === 'crate' ? segments.slice(1) : segments;
+    const type_index = shown.findIndex(is_type_name);
+    if (type_index < 0) {
+        const last = shown.at(-1) ?? '';
+        if (shown.length > 1 && /^[a-z_][a-z0-9_]*$/.test(last)) {
+            return type_ref(shown.join('.'), segments.join('::'), 'function');
+        }
+        return shown.join('.');
     }
-    return shown.join(".");
-  }
-  const linked = shown.slice(0, type_index + 1);
-  const written = segments.slice(0, segments.length - shown.length + type_index + 1);
-  const rest_segments = shown.slice(type_index + 1);
-  const rest: Doc[] = rest_segments.map((segment, index) => {
-    if (index === rest_segments.length - 1 && /^[a-z_][a-z0-9_]*$/.test(segment)) {
-      return concat(".", type_ref(segment, [...written, ...rest_segments].join("::"), "function"));
-    }
-    return "." + segment;
-  });
-  return concat(type_ref(linked.join("."), written.join("::")), ...rest);
+    const linked = shown.slice(0, type_index + 1);
+    const written = segments.slice(0, segments.length - shown.length + type_index + 1);
+    const rest_segments = shown.slice(type_index + 1);
+    const rest: Doc[] = rest_segments.map((segment, index) => {
+        if (index === rest_segments.length - 1 && /^[a-z_][a-z0-9_]*$/.test(segment)) {
+            return concat('.', type_ref(segment, [...written, ...rest_segments].join('::'), 'function'));
+        }
+        return '.' + segment;
+    });
+    return concat(type_ref(linked.join('.'), written.join('::')), ...rest);
 }
 
 export function type_doc(node: Node | null | undefined): Doc {
-  if (!node) return "None";
-  switch (node.type) {
-    case "primitive_type":
-      if (INTEGER_TYPES.has(node.text)) return "int";
-      return BUILTIN_TYPES[node.text] ?? node.text;
-    case "type_identifier":
-    case "scoped_type_identifier": {
-      const segments = path_segments(node);
-      const name = segments.at(-1) ?? "";
-      if (segments.length === 1 && BUILTIN_TYPES[name]) return BUILTIN_TYPES[name];
-      return segments_doc(segments);
+    if (!node) return 'None';
+    switch (node.type) {
+        case 'primitive_type':
+            if (INTEGER_TYPES.has(node.text)) return 'int';
+            return BUILTIN_TYPES[node.text] ?? node.text;
+        case 'type_identifier':
+        case 'scoped_type_identifier': {
+            const segments = path_segments(node);
+            const name = segments.at(-1) ?? '';
+            if (segments.length === 1 && BUILTIN_TYPES[name]) return BUILTIN_TYPES[name];
+            return segments_doc(segments);
+        }
+        case 'generic_type':
+            return generic_type_doc(node);
+        case 'reference_type':
+        case 'pointer_type':
+            return type_doc(node.childForFieldName('type'));
+        case 'array_type':
+            return concat('list[', type_doc(node.childForFieldName('element')), ']');
+        case 'tuple_type':
+            return concat('tuple[', join(', ', node.namedChildren.map(type_doc)), ']');
+        case 'unit_type':
+            return 'None';
+        case 'never_type':
+            return 'NoReturn';
+        case 'dynamic_type':
+        case 'abstract_type':
+            return type_doc(node.childForFieldName('trait') ?? node.namedChildren.at(-1));
+        case 'bounded_type':
+            return type_doc(node.namedChildren.find((child) => child.type !== 'lifetime'));
+        case 'function_type': {
+            const parameters = node.childForFieldName('parameters')?.namedChildren ?? [];
+            const result = node.childForFieldName('return_type');
+            return concat('Callable[[', join(', ', parameters.map(type_doc)), '], ', type_doc(result), ']');
+        }
+        default:
+            return node.text.replaceAll('::', '.');
     }
-    case "generic_type":
-      return generic_type_doc(node);
-    case "reference_type":
-    case "pointer_type":
-      return type_doc(node.childForFieldName("type"));
-    case "array_type":
-      return concat("list[", type_doc(node.childForFieldName("element")), "]");
-    case "tuple_type":
-      return concat("tuple[", join(", ", node.namedChildren.map(type_doc)), "]");
-    case "unit_type":
-      return "None";
-    case "never_type":
-      return "NoReturn";
-    case "dynamic_type":
-    case "abstract_type":
-      return type_doc(node.childForFieldName("trait") ?? node.namedChildren.at(-1));
-    case "bounded_type":
-      return type_doc(node.namedChildren.find((child) => child.type !== "lifetime"));
-    case "function_type": {
-      const parameters = node.childForFieldName("parameters")?.namedChildren ?? [];
-      const result = node.childForFieldName("return_type");
-      return concat("Callable[[", join(", ", parameters.map(type_doc)), "], ", type_doc(result), "]");
-    }
-    default:
-      return node.text.replaceAll("::", ".");
-  }
 }
 
 function generic_type_doc(node: Node): Doc {
-  const base = node.childForFieldName("type");
-  const name = path_segments(base).at(-1) ?? "";
-  const args = (node.childForFieldName("type_arguments")?.namedChildren ?? [])
-    .filter((arg) => arg.type !== "lifetime")
-    .map(type_doc);
-  const [first = "None", second = "None"] = args;
-  if (name === "Option") return concat(first, " | None");
-  if (LIST_TYPES.has(name)) return concat("list[", first, "]");
-  if (SET_TYPES.has(name)) return concat("set[", first, "]");
-  if (DICT_TYPES.has(name)) return concat("dict[", first, ", ", second, "]");
-  if (TRANSPARENT_TYPES.has(name)) return first;
-  if (args.length === 0) return path_doc(base);
-  return concat(path_doc(base), "[", join(", ", args), "]");
+    const base = node.childForFieldName('type');
+    const name = path_segments(base).at(-1) ?? '';
+    const args = (node.childForFieldName('type_arguments')?.namedChildren ?? [])
+        .filter((arg) => arg.type !== 'lifetime')
+        .map(type_doc);
+    const [first = 'None', second = 'None'] = args;
+    if (name === 'Option') return concat(first, ' | None');
+    if (LIST_TYPES.has(name)) return concat('list[', first, ']');
+    if (SET_TYPES.has(name)) return concat('set[', first, ']');
+    if (DICT_TYPES.has(name)) return concat('dict[', first, ', ', second, ']');
+    if (TRANSPARENT_TYPES.has(name)) return first;
+    if (args.length === 0) return path_doc(base);
+    return concat(path_doc(base), '[', join(', ', args), ']');
 }
 
 export function collect_uses(root: Node): Uses {
-  const uses: Uses = { names: {}, globs: [] };
-  for (const declaration of root.descendantsOfType("use_declaration")) {
-    const argument = declaration.childForFieldName("argument");
-    if (argument) collect_use(argument, [], uses);
-  }
-  return uses;
+    const uses: Uses = { names: {}, globs: [] };
+    for (const declaration of root.descendantsOfType('use_declaration')) {
+        const argument = declaration.childForFieldName('argument');
+        if (argument) collect_use(argument, [], uses);
+    }
+    return uses;
 }
 
 function collect_use(node: Node, prefix: string[], uses: Uses): void {
-  switch (node.type) {
-    case "identifier":
-    case "scoped_identifier":
-    case "crate":
-    case "super": {
-      const segments = [...prefix, ...node.text.split("::")];
-      uses.names[segments.at(-1) ?? ""] = segments.join("::");
-      return;
+    switch (node.type) {
+        case 'identifier':
+        case 'scoped_identifier':
+        case 'crate':
+        case 'super': {
+            const segments = [...prefix, ...node.text.split('::')];
+            uses.names[segments.at(-1) ?? ''] = segments.join('::');
+            return;
+        }
+        case 'self':
+            if (prefix.length > 0) uses.names[prefix.at(-1) ?? ''] = prefix.join('::');
+            return;
+        case 'use_as_clause': {
+            const path = node.childForFieldName('path');
+            const alias = node.childForFieldName('alias');
+            if (path && alias) uses.names[alias.text] = [...prefix, ...path.text.split('::')].join('::');
+            return;
+        }
+        case 'use_wildcard': {
+            const path = node.namedChildren[0];
+            uses.globs.push([...prefix, ...(path ? path.text.split('::') : [])].join('::'));
+            return;
+        }
+        case 'scoped_use_list': {
+            const path = node.childForFieldName('path');
+            const list = node.childForFieldName('list');
+            const next = path ? [...prefix, ...path.text.split('::')] : prefix;
+            if (list) collect_use(list, next, uses);
+            return;
+        }
+        case 'use_list':
+            for (const child of node.namedChildren) collect_use(child, prefix, uses);
+            return;
     }
-    case "self":
-      if (prefix.length > 0) uses.names[prefix.at(-1) ?? ""] = prefix.join("::");
-      return;
-    case "use_as_clause": {
-      const path = node.childForFieldName("path");
-      const alias = node.childForFieldName("alias");
-      if (path && alias) uses.names[alias.text] = [...prefix, ...path.text.split("::")].join("::");
-      return;
-    }
-    case "use_wildcard": {
-      const path = node.namedChildren[0];
-      uses.globs.push([...prefix, ...(path ? path.text.split("::") : [])].join("::"));
-      return;
-    }
-    case "scoped_use_list": {
-      const path = node.childForFieldName("path");
-      const list = node.childForFieldName("list");
-      const next = path ? [...prefix, ...path.text.split("::")] : prefix;
-      if (list) collect_use(list, next, uses);
-      return;
-    }
-    case "use_list":
-      for (const child of node.namedChildren) collect_use(child, prefix, uses);
-      return;
-  }
 }

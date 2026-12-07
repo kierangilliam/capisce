@@ -9,12 +9,14 @@
         state: pr_state = 'open',
         error,
         user,
+        github_connected = true,
     }: {
         repository: Repository;
         pulls: GitHubPullRequest[];
         state?: string;
         error: string | null;
         user?: User | null;
+        github_connected?: boolean;
     } = $props();
 
     const STATES = [
@@ -65,6 +67,9 @@
     </a>
     <span class="topbar-btn active">Pull requests ({pulls.length})</span>
     {#if user}
+        {#if !github_connected}
+            <a href="/auth/github/redirect" class="topbar-btn primary">Reconnect GitHub</a>
+        {/if}
         <button type="button" class="topbar-btn" onclick={() => router.post('/logout')}>Sign out</button>
     {:else}
         <a href="/auth/github/redirect" class="topbar-btn primary">Sign in</a>

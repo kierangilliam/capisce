@@ -19,6 +19,7 @@
         viewed_paths = [],
         pull_node_id = null,
         user,
+        github_connected = true,
     }: {
         repository: Repository;
         pull: GitHubPullDetail;
@@ -27,6 +28,7 @@
         viewed_paths?: string[];
         pull_node_id?: string | null;
         user?: User | null;
+        github_connected?: boolean;
     } = $props();
 
     const OVERVIEW_TAB = '__overview__';
@@ -324,6 +326,9 @@
         GitHub ↗
     </a>
     {#if user}
+        {#if !github_connected}
+            <a href="/auth/github/redirect" class="topbar-btn primary">Reconnect GitHub</a>
+        {/if}
         <button type="button" class="topbar-btn" onclick={() => router.post('/logout')}>Sign out</button>
     {:else}
         <a href="/auth/github/redirect" class="topbar-btn primary">Sign in</a>

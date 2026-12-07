@@ -2,7 +2,17 @@
     import { router } from '@inertiajs/svelte';
     import type { User } from '@/lib/types';
 
-    let { status, message, user }: { status: number; message?: string; user?: User | null } = $props();
+    let {
+        status,
+        message,
+        user,
+        github_connected = true,
+    }: {
+        status: number;
+        message?: string;
+        user?: User | null;
+        github_connected?: boolean;
+    } = $props();
 </script>
 
 <svelte:head>
@@ -14,6 +24,9 @@
     <p>{message ?? 'Something went wrong.'}</p>
     <a href="/">Go home</a>
     {#if user}
+        {#if !github_connected}
+            <a href="/auth/github/redirect">Reconnect GitHub</a>
+        {/if}
         <button type="button" onclick={() => router.post('/logout')}>Sign out</button>
     {/if}
 </main>

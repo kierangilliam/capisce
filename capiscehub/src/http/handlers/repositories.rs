@@ -6,8 +6,8 @@ use laravel::model::{create, update};
 use laravel::prelude::*;
 use serde::Serialize;
 
-use crate::models::{BranchRead, PrFileReview, Repository, User};
-use crate::services::capisce_config::CompiledCapisceConfig;
+use crate::models::{BranchRead, PrFileReview, Repository, RepositoryViewedGlob, User};
+use crate::services::capisce_config::{CapisceConfig, CompiledCapisceConfig, ViewedByDefault};
 use crate::services::comprehension::{ReadMark, summarize_comprehension};
 use crate::services::github_auth::GitHubSession;
 use crate::services::github_cache::{self, CacheScope};
@@ -36,6 +36,45 @@ pub struct MarkPullFilesViewed {
     #[validate(required)]
     pub head_sha: String,
     pub pull_node_id: Option<String>,
+}
+
+#[laravel::input]
+#[validate(authenticated)]
+pub struct UpdateRepositorySettings {
+    #[validate(required)]
+    pub default_branch: String,
+    pub viewed_globs: Vec<String>,
+}
+
+const DEFAULT_VIEWED_GLOBS: &[&str] = &[
+    "*.lock",
+    "package-lock.json",
+    "pnpm-lock.yaml",
+    "Cargo.lock",
+];
+
+async fn load_viewed_globs(repository_id: Option<u64>) -> laravel::Result<Vec<String>> {
+    if let Some(repo_id) = repository_id {
+        let rows = RepositoryViewedGlob::query()
+            .filter(RepositoryViewedGlob::repository_id.eq(repo_id))
+            .order_by(RepositoryViewedGlob::pattern.asc())
+            .get()
+            .await?;
+        if !rows.is_empty() {
+            return Ok(rows.into_iter().map(|row| row.pattern).collect());
+        }
+    }
+    Ok(DEFAULT_VIEWED_GLOBS.iter().map(|s| (*s).to_string()).collect())
+}
+
+fn compile_viewed_config(globs: &[String]) -> CompiledCapisceConfig {
+    CompiledCapisceConfig::compile(CapisceConfig {
+        default_branch: None,
+        viewed_by_default: ViewedByDefault {
+            globs: globs.to_vec(),
+        },
+        transforms: Default::default(),
+    })
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -240,7 +279,54 @@ pub async fn store(
     })
     .await?;
 
+    for pattern in DEFAULT_VIEWED_GLOBS {
+        let _ = create!(RepositoryViewedGlob {
+            repository_id: repository.id,
+            pattern: (*pattern).to_string(),
+        })
+        .await;
+    }
+
     Ok(Json(repository).into_response())
+}
+
+pub async fn update_settings(
+    mut repository: Repository,
+    Authenticated(_user): Authenticated<User>,
+    Valid(input): Valid<UpdateRepositorySettings>,
+) -> laravel::Result<Json<serde_json::Value>> {
+    let default_branch = input.default_branch.trim().to_string();
+    if !default_branch.is_empty() && default_branch != repository.default_branch {
+        update!(repository { default_branch: default_branch.clone() }).await?;
+    }
+
+    let mut patterns: Vec<String> = Vec::new();
+    for raw in input.viewed_globs {
+        let trimmed = raw.trim().to_string();
+        if !trimmed.is_empty() && !patterns.contains(&trimmed) {
+            patterns.push(trimmed);
+        }
+    }
+
+    let existing = RepositoryViewedGlob::query()
+        .filter(RepositoryViewedGlob::repository_id.eq(repository.id))
+        .get()
+        .await?;
+    for row in existing {
+        row.delete().await?;
+    }
+    for pattern in &patterns {
+        create!(RepositoryViewedGlob {
+            repository_id: repository.id,
+            pattern: pattern.clone(),
+        })
+        .await?;
+    }
+
+    Ok(Json(serde_json::json!({
+        "default_branch": repository.default_branch,
+        "viewed_globs": patterns,
+    })))
 }
 
 pub async fn destroy(
@@ -332,34 +418,10 @@ async fn render_repository_show(
     let name = repository.name.clone();
     let mut paths: Vec<String> = Vec::new();
     let mut hashes: HashMap<String, String> = HashMap::new();
-    let mut config = CompiledCapisceConfig::default();
+    let viewed_globs = load_viewed_globs(repository.id).await?;
+    let config = compile_viewed_config(&viewed_globs);
 
     let tree_ref = head_sha.as_deref().unwrap_or(branch.as_str()).to_string();
-    for config_path in [".capisce/hub/config.toml", ".capisce/config.toml"] {
-        if let Ok(Some(toml_text)) = session
-            .call_scoped(&mut scope, |scope, token| {
-                let owner = owner.clone();
-                let name = name.clone();
-                let tree_ref = tree_ref.clone();
-                async move {
-                    github_cache::read_file(
-                        scope,
-                        token.as_deref(),
-                        &owner,
-                        &name,
-                        &tree_ref,
-                        config_path,
-                    )
-                    .await
-                }
-            })
-            .await
-            && let Ok(parsed) = CompiledCapisceConfig::parse(&toml_text)
-        {
-            config = parsed;
-            break;
-        }
-    }
     match session
         .call_scoped(&mut scope, |scope, token| {
             let owner = owner.clone();
@@ -407,6 +469,7 @@ async fn render_repository_show(
             branch,
             head_sha,
             comprehension,
+            viewed_globs,
             initial_path,
             github_connected,
         },
@@ -564,36 +627,13 @@ pub async fn pull_show(
         }
     };
 
-    let mut auto_viewed_paths: Vec<String> = Vec::new();
-    for config_path in [".capisce/hub/config.toml", ".capisce/config.toml"] {
-        if let Ok(Some(toml_text)) = session
-            .call_scoped(&mut scope, |scope, token| {
-                let owner = owner.clone();
-                let name = name.clone();
-                let head_sha = pull.head_sha.clone();
-                async move {
-                    github_cache::read_file(
-                        scope,
-                        token.as_deref(),
-                        &owner,
-                        &name,
-                        &head_sha,
-                        config_path,
-                    )
-                    .await
-                }
-            })
-            .await
-            && let Ok(config) = CompiledCapisceConfig::parse(&toml_text)
-        {
-            for file in &files {
-                if config.is_viewed_by_default(&file.filename) {
-                    auto_viewed_paths.push(file.filename.clone());
-                }
-            }
-            break;
-        }
-    }
+    let viewed_globs = load_viewed_globs(repository.id).await?;
+    let viewed_config = compile_viewed_config(&viewed_globs);
+    let auto_viewed_paths: Vec<String> = files
+        .iter()
+        .filter(|file| viewed_config.is_viewed_by_default(&file.filename))
+        .map(|file| file.filename.clone())
+        .collect();
 
     let mut viewed_paths: Vec<String> = Vec::new();
     let mut pull_node_id: Option<String> = None;

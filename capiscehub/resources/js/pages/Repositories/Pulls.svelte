@@ -1,5 +1,6 @@
 <script lang="ts">
     import { inertia } from '@inertiajs/svelte';
+    import IdeOverlays from '@/components/IdeOverlays.svelte';
     import type { GitHubPullRequest, Repository, User } from '@/lib/types';
 
     let {
@@ -59,7 +60,7 @@
     </a>
     <code class="branch-pill">{repository.default_branch}</code>
     <span class="spacer"></span>
-    <a use:inertia href="/{repository.owner}/{repository.name}" class="topbar-btn">
+    <a use:inertia={{ prefetch: 'hover' }} href="/{repository.owner}/{repository.name}" class="topbar-btn">
         IDE
     </a>
     <span class="topbar-btn active">Pull requests ({pulls.length})</span>
@@ -106,7 +107,7 @@
                     <div class="pr-main">
                         <span class="state-badge {badge.toLowerCase()}">{badge}</span>
                         <a
-                            use:inertia
+                            use:inertia={{ prefetch: 'hover' }}
                             href="/{repository.owner}/{repository.name}/pull/{pull.number}"
                             class="pr-title"
                         >
@@ -134,6 +135,8 @@
         </ul>
     {/if}
 </main>
+
+<IdeOverlays owner={repository.owner} name={repository.name} />
 
 <style>
     .topbar {

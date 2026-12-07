@@ -1,5 +1,6 @@
 <script lang="ts">
     import { inertia, router } from '@inertiajs/svelte';
+    import IdeOverlays from '@/components/IdeOverlays.svelte';
     import { xsrf_headers } from '@/lib/http';
     import type { GitHubUserRepository, Repository, User } from '@/lib/types';
 
@@ -121,7 +122,7 @@
                 <div class="list">
                     {#each repositories as repo (repo.id)}
                         <div class="row">
-                            <a use:inertia href="/{repo.owner}/{repo.name}" class="row-main">
+                            <a use:inertia={{ prefetch: 'hover' }} href="/{repo.owner}/{repo.name}" class="row-main">
                                 <strong>{repo.owner}/{repo.name}</strong>
                                 <span class="branch">{repo.default_branch}</span>
                             </a>
@@ -215,6 +216,8 @@
         </section>
     {/if}
 </main>
+
+<IdeOverlays />
 
 <style>
     .topbar {

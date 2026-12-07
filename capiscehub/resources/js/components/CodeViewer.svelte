@@ -1,7 +1,10 @@
 <script lang="ts">
     import { highlight_line } from '@/lib/highlight';
+    import { load_rust_parser, rust_to_python } from '@/lib/mapper/rust_to_python';
     import { is_markdown_path, render_markdown, type MarkdownAssetContext } from '@/lib/markdown';
     import type { BlobResponse, Comment } from '@/lib/types';
+
+    const pseudocode_cache = new Map<string, string>();
 
     let {
         blob,
@@ -27,6 +30,7 @@
     let composing_line = $state<number | null>(null);
     let draft = $state('');
     let saving = $state(false);
+    let client_pseudocode = $state<string | null>(null);
 
     $effect(() => {
         if (blob?.path) {
@@ -35,11 +39,41 @@
         }
     });
 
-    let is_markdown = $derived(blob ? is_markdown_path(blob.path) && !blob.transformed : false);
+    $effect(() => {
+        if (!blob || blob.transformed || !blob.path.endsWith('.rs')) {
+            client_pseudocode = null;
+            return;
+        }
+        const key = `${blob.git_ref}:${blob.path}`;
+        const cached = pseudocode_cache.get(key);
+        if (cached !== undefined) {
+            client_pseudocode = cached;
+            return;
+        }
+        let cancelled = false;
+        client_pseudocode = null;
+        const source = blob.raw;
+        void load_rust_parser()
+            .then(() => {
+                if (cancelled) return;
+                const rendered = rust_to_python(source);
+                pseudocode_cache.set(key, rendered);
+                client_pseudocode = rendered;
+            })
+            .catch(() => {
+                if (!cancelled) client_pseudocode = null;
+            });
+        return () => {
+            cancelled = true;
+        };
+    });
+
+    let effective_transformed = $derived(blob?.transformed ?? client_pseudocode);
+    let is_markdown = $derived(blob ? is_markdown_path(blob.path) && !effective_transformed : false);
     let rendered_markdown = $derived(
         blob && is_markdown && !show_raw ? render_markdown(blob.raw, asset_context) : '',
     );
-    let displayed = $derived(blob ? (show_raw || !blob.transformed ? blob.raw : blob.transformed) : '');
+    let displayed = $derived(blob ? (show_raw || !effective_transformed ? blob.raw : effective_transformed) : '');
     let lines = $derived(displayed ? displayed.split('\n') : []);
 
     function comments_for(line_number: number): Comment[] {
@@ -64,9 +98,9 @@
 {:else if error}
     <p class="note error">{error}</p>
 {:else if blob}
-    {#if blob.transformed}
+    {#if effective_transformed}
         <div class="transform-bar">
-            <span>Rendered via <code>.capisce</code> transform</span>
+            <span>{blob.transformed ? 'Rendered via .capisce/hub transform' : 'Pseudocode'}</span>
             <button type="button" class="toggle-raw" onclick={() => (show_raw = !show_raw)}>
                 {show_raw ? 'Show Pseudocode' : 'Show Raw'}
             </button>

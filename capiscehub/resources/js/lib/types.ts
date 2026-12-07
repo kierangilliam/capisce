@@ -68,6 +68,7 @@ export type GitHubPullFile = {
 
 export type FileComprehension = {
     path: string;
+    content_hash: string | null;
     auto_viewed: boolean;
     read: boolean;
     changed_since_read: boolean;

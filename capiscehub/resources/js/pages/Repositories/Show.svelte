@@ -5,7 +5,7 @@
     import IdeOverlays from '@/components/IdeOverlays.svelte';
     import type { TreeFileItem } from '@/lib/file_tree';
     import { xsrf_headers } from '@/lib/http';
-    import { close_tab, open_tab, tab_labels, type TabState } from '@/lib/tabs';
+    import { close_tab, open_tab, pin_tab, tab_labels, type OpenTabOptions, type TabState } from '@/lib/tabs';
     import type { BlobResponse, Comment, ComprehensionSummary, FileComprehension, Repository, User } from '@/lib/types';
 
     let {
@@ -31,8 +31,10 @@
     let loading_path = $state<string | null>(null);
     let blob_error = $state<string | null>(null);
     let comments = $state<Comment[]>([]);
+    const in_flight_blobs = new Set<string>();
 
     let flag_storage_key = $derived(`capisce:flags:${repository.owner}/${repository.name}`);
+    let view_storage_key = $derived(`capisce:repo-view:${repository.owner}/${repository.name}:${branch}`);
     let can_track = $derived(Boolean(user && repository.id !== null));
     let all_paths = $derived(comprehension.files.map((file) => file.path));
 
@@ -80,6 +82,20 @@
             }));
     });
 
+    let filter_options = $derived.by((): { id: 'all' | 'unread' | 'viewed' | 'flagged' | 'changed'; label: string }[] => [
+        { id: 'all', label: 'All' },
+        ...(can_track
+            ? [
+                  { id: 'unread' as const, label: 'Unread' },
+                  { id: 'viewed' as const, label: 'Viewed' },
+              ]
+            : []),
+        { id: 'flagged', label: 'Flagged' },
+        ...(can_track && comprehension.changed_since_read > 0
+            ? [{ id: 'changed' as const, label: 'Changed' }]
+            : []),
+    ]);
+
     let labels = $derived(tab_labels(tab_state.tabs));
     let active_file = $derived(comprehension.files.find((file) => file.path === tab_state.active));
     let active_comments = $derived(comments.filter((comment) => comment.path === tab_state.active));
@@ -104,7 +120,18 @@
 
     $effect(() => {
         if (!tab_state.active && comprehension.files.length > 0) {
-            const initial = pick_default_file(comprehension.files);
+            let saved_path: string | undefined;
+            if (typeof sessionStorage !== 'undefined') {
+                try {
+                    saved_path = sessionStorage.getItem(view_storage_key) ?? undefined;
+                } catch {
+                    saved_path = undefined;
+                }
+            }
+            const restored = saved_path
+                ? comprehension.files.find((file) => file.path === saved_path)
+                : undefined;
+            const initial = restored ?? pick_default_file(comprehension.files);
             if (initial) select_file(initial.path);
         }
     });
@@ -121,10 +148,13 @@
         if (response.ok) comments = (await response.json()) as Comment[];
     }
 
-    async function load_blob(path: string) {
-        if (blobs[path]) return;
-        loading_path = path;
-        blob_error = null;
+    async function load_blob(path: string, silent = false) {
+        if (blobs[path] || in_flight_blobs.has(path)) return;
+        in_flight_blobs.add(path);
+        if (!silent) {
+            loading_path = path;
+            blob_error = null;
+        }
         try {
             const git_ref = head_sha ?? branch;
             const response = await fetch(
@@ -134,15 +164,31 @@
             const data = (await response.json()) as BlobResponse;
             blobs = { ...blobs, [path]: data };
         } catch (caught) {
-            blob_error = caught instanceof Error ? caught.message : String(caught);
+            if (!silent) {
+                blob_error = caught instanceof Error ? caught.message : String(caught);
+            }
         } finally {
-            loading_path = null;
+            in_flight_blobs.delete(path);
+            if (!silent && loading_path === path) {
+                loading_path = null;
+            }
         }
     }
 
-    function select_file(path: string) {
-        tab_state = open_tab(tab_state, path);
+    function select_file(path: string, options: OpenTabOptions = {}) {
+        tab_state = open_tab(tab_state, path, options);
+        if (typeof sessionStorage !== 'undefined') {
+            try {
+                sessionStorage.setItem(view_storage_key, path);
+            } catch {
+                // ignore storage errors
+            }
+        }
         void load_blob(path);
+    }
+
+    function pin_file(path: string) {
+        select_file(path, { pin: true });
     }
 
     function select_tab_index(index: number) {
@@ -151,15 +197,26 @@
     }
 
     async function mark_read_paths(paths: string[]) {
-        if (!can_track || !repository.id || !head_sha || paths.length === 0) return;
+        if (!can_track || !repository.id || paths.length === 0) return;
+        const hash_by_path = new Map(
+            comprehension.files.map((file) => [file.path, file.content_hash ?? head_sha ?? '']),
+        );
         await Promise.all(
-            paths.map((path) =>
-                fetch(`/api/repositories/${repository.id}/reads`, {
-                    method: 'POST',
-                    headers: xsrf_headers({ 'content-type': 'application/json' }),
-                    body: JSON.stringify({ branch, path, content_hash: head_sha, source: 'manual' }),
-                }),
-            ),
+            paths
+                .map((path) => ({ path, content_hash: hash_by_path.get(path) ?? head_sha ?? '' }))
+                .filter((entry) => entry.content_hash.length > 0)
+                .map((entry) =>
+                    fetch(`/api/repositories/${repository.id}/reads`, {
+                        method: 'POST',
+                        headers: xsrf_headers({ 'content-type': 'application/json' }),
+                        body: JSON.stringify({
+                            branch,
+                            path: entry.path,
+                            content_hash: entry.content_hash,
+                            source: 'manual',
+                        }),
+                    }),
+                ),
         );
         router.reload({ only: ['comprehension'] });
     }
@@ -218,7 +275,7 @@
             {/if}
         </span>
     {/if}
-    <a use:inertia href="/{repository.owner}/{repository.name}/pulls" class="topbar-btn">
+    <a use:inertia={{ prefetch: 'hover' }} href="/{repository.owner}/{repository.name}/pulls" class="topbar-btn">
         Pull requests
     </a>
     {#if !user}
@@ -232,25 +289,17 @@
             <div class="sidebar-header">
                 <input type="search" placeholder="Filter files…" bind:value={search} />
                 <div class="filter-pills" role="group" aria-label="Filter files">
-                    <button type="button" class="filter-pill" class:active={status_filter === 'all'} onclick={() => (status_filter = 'all')}>
-                        All
-                    </button>
-                    {#if can_track}
-                        <button type="button" class="filter-pill" class:active={status_filter === 'unread'} onclick={() => (status_filter = 'unread')}>
-                            Unread
+                    {#each filter_options as option, index (option.id)}
+                        <button
+                            type="button"
+                            class="filter-pill"
+                            class:active={status_filter === option.id}
+                            title="{option.label} ({index + 1})"
+                            onclick={() => (status_filter = option.id)}
+                        >
+                            {option.label}
                         </button>
-                        <button type="button" class="filter-pill" class:active={status_filter === 'viewed'} onclick={() => (status_filter = 'viewed')}>
-                            Viewed
-                        </button>
-                    {/if}
-                    <button type="button" class="filter-pill" class:active={status_filter === 'flagged'} onclick={() => (status_filter = 'flagged')}>
-                        Flagged
-                    </button>
-                    {#if can_track && comprehension.changed_since_read > 0}
-                        <button type="button" class="filter-pill" class:active={status_filter === 'changed'} onclick={() => (status_filter = 'changed')}>
-                            Changed
-                        </button>
-                    {/if}
+                    {/each}
                 </div>
             </div>
             <div class="tree-scroll">
@@ -259,7 +308,9 @@
                     active={tab_state.active}
                     {can_track}
                     force_expand={Boolean(search.trim()) || status_filter !== 'all'}
-                    on_select={select_file}
+                    on_select={(path) => select_file(path)}
+                    on_pin={pin_file}
+                    on_prefetch={(path) => void load_blob(path, true)}
                     on_toggle_viewed={(path) => void toggle_read_path(path)}
                     on_toggle_folder_viewed={(paths) => void mark_read_paths(paths)}
                     on_toggle_flag={toggle_flag}
@@ -278,7 +329,9 @@
                     aria-selected={tab_state.active === path}
                     class="tab"
                     class:active={tab_state.active === path}
+                    class:preview={tab_state.preview === path}
                     onclick={() => select_file(path)}
+                    ondblclick={() => (tab_state = pin_tab(tab_state, path))}
                     onkeydown={(event) => event.key === 'Enter' && select_file(path)}
                 >
                     <span>{label.name}</span>
@@ -341,8 +394,10 @@
     owner={repository.owner}
     name={repository.name}
     files={all_paths}
-    on_select_file={select_file}
+    filters={filter_options}
+    on_select_file={(path) => select_file(path, { pin: true, pin_current: true })}
     on_select_tab_index={select_tab_index}
+    on_select_filter={(id) => (status_filter = id as typeof status_filter)}
     on_toggle_sidebar={() => (sidebar_open = !sidebar_open)}
 >
     {#snippet overview()}
@@ -496,6 +551,9 @@
         color: var(--text);
         font-weight: 600;
         box-shadow: inset 0 2px 0 var(--accent);
+    }
+    .tab.preview {
+        font-style: italic;
     }
     .tab-folder { font-size: 11px; color: var(--muted); font-weight: 400; }
     .tab-close { border: none; background: none; color: var(--muted); padding: 0 2px; }

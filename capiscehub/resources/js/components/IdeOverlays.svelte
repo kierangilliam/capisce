@@ -12,21 +12,25 @@
     let {
         owner,
         name,
-        files,
+        files = [],
+        filters = [],
         can_toggle_ide = false,
         on_select_file,
         on_select_tab_index,
+        on_select_filter,
         on_toggle_sidebar,
         on_toggle_ide,
         overview,
     }: {
-        owner: string;
-        name: string;
-        files: string[];
+        owner?: string;
+        name?: string;
+        files?: string[];
+        filters?: { id: string; label: string }[];
         can_toggle_ide?: boolean;
-        on_select_file: (path: string) => void;
-        on_select_tab_index: (index: number) => void;
-        on_toggle_sidebar: () => void;
+        on_select_file?: (path: string) => void;
+        on_select_tab_index?: (index: number) => void;
+        on_select_filter?: (id: string) => void;
+        on_toggle_sidebar?: () => void;
         on_toggle_ide?: () => void;
         overview?: Snippet;
     } = $props();
@@ -52,42 +56,74 @@
         const trimmed = query.trim();
         const list: CommandAction[] = [];
 
-        const pr_match = trimmed.match(/^#?(\d+)$/);
-        if (pr_match?.[1]) {
-            const pr_num = pr_match[1];
+        if (owner && name) {
+            const pr_match = trimmed.match(/^#?(\d+)$/);
+            if (pr_match?.[1]) {
+                const pr_num = pr_match[1];
+                list.push({
+                    id: `pr-${pr_num}`,
+                    label: `Jump to PR #${pr_num}`,
+                    hint: `/${owner}/${name}/pull/${pr_num}`,
+                    run: () => router.visit(`/${encodeURIComponent(owner)}/${encodeURIComponent(name)}/pull/${pr_num}`),
+                });
+            }
+        }
+
+        const repo_match = trimmed.match(/^([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)$/);
+        if (repo_match?.[1] && repo_match?.[2]) {
+            const target_owner = repo_match[1];
+            const target_name = repo_match[2];
             list.push({
-                id: `pr-${pr_num}`,
-                label: `Jump to PR #${pr_num}`,
-                hint: `/${owner}/${name}/pull/${pr_num}`,
-                run: () => router.visit(`/${encodeURIComponent(owner)}/${encodeURIComponent(name)}/pull/${pr_num}`),
+                id: `repo-${target_owner}-${target_name}`,
+                label: `Open ${target_owner}/${target_name}`,
+                hint: `/${target_owner}/${target_name}`,
+                run: () => router.visit(`/${encodeURIComponent(target_owner)}/${encodeURIComponent(target_name)}`),
             });
         }
 
         const base: CommandAction[] = [
+            ...(owner && name
+                ? [
+                      {
+                          id: 'pulls',
+                          label: 'Go to Pull requests',
+                          hint: `/${owner}/${name}/pulls`,
+                          run: () => router.visit(`/${encodeURIComponent(owner)}/${encodeURIComponent(name)}/pulls`),
+                      },
+                      {
+                          id: 'repo',
+                          label: 'Go to Repository code',
+                          hint: `/${owner}/${name}`,
+                          run: () => router.visit(`/${encodeURIComponent(owner)}/${encodeURIComponent(name)}`),
+                      },
+                  ]
+                : []),
             {
-                id: 'pulls',
-                label: 'Go to Pull requests',
-                hint: `/${owner}/${name}/pulls`,
-                run: () => router.visit(`/${encodeURIComponent(owner)}/${encodeURIComponent(name)}/pulls`),
+                id: 'repositories',
+                label: 'Go to Repositories',
+                hint: '/repositories',
+                run: () => router.visit('/repositories'),
             },
-            {
-                id: 'repo',
-                label: 'Go to Repository code',
-                hint: `/${owner}/${name}`,
-                run: () => router.visit(`/${encodeURIComponent(owner)}/${encodeURIComponent(name)}`),
-            },
-            {
-                id: 'sidebar',
-                label: 'Toggle sidebar',
-                hint: '⌘B',
-                run: () => on_toggle_sidebar(),
-            },
-            {
-                id: 'peek',
-                label: 'Peek overview',
-                hint: '⌘O',
-                run: () => (peek_pinned = !peek_pinned),
-            },
+            ...(on_toggle_sidebar
+                ? [
+                      {
+                          id: 'sidebar',
+                          label: 'Toggle sidebar',
+                          hint: '⌘B',
+                          run: () => on_toggle_sidebar(),
+                      },
+                  ]
+                : []),
+            ...(overview
+                ? [
+                      {
+                          id: 'peek',
+                          label: 'Peek overview',
+                          hint: '⌘O',
+                          run: () => (peek_pinned = !peek_pinned),
+                      },
+                  ]
+                : []),
             ...(can_toggle_ide && on_toggle_ide
                 ? [
                       {
@@ -97,6 +133,14 @@
                           run: () => on_toggle_ide(),
                       },
                   ]
+                : []),
+            ...(on_select_filter
+                ? filters.map((filter, index) => ({
+                      id: `filter-${filter.id}`,
+                      label: `Filter files: ${filter.label}`,
+                      hint: String(index + 1),
+                      run: () => on_select_filter(filter.id),
+                  }))
                 : []),
             {
                 id: 'shortcuts',
@@ -130,6 +174,12 @@
         peek_hover = false;
     }
 
+    function is_typing_target(target: EventTarget | null): boolean {
+        if (!(target instanceof HTMLElement)) return false;
+        const tag = target.tagName;
+        return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target.isContentEditable;
+    }
+
     function handle_keydown(event: KeyboardEvent) {
         if (event.key === 'Escape') {
             if (modal !== 'none' || peek_open) {
@@ -140,17 +190,35 @@
         }
 
         const mod = event.metaKey || event.ctrlKey;
-        if (!mod) return;
+        if (!mod) {
+            if (
+                modal === 'none' &&
+                !event.altKey &&
+                !event.shiftKey &&
+                on_select_filter &&
+                filters.length > 0 &&
+                !is_typing_target(event.target) &&
+                event.key >= '1' &&
+                event.key <= '9'
+            ) {
+                const filter = filters[Number(event.key) - 1];
+                if (filter) {
+                    event.preventDefault();
+                    on_select_filter(filter.id);
+                }
+            }
+            return;
+        }
 
         const key = event.key.toLowerCase();
 
-        if (!event.shiftKey && key >= '1' && key <= '9') {
+        if (!event.shiftKey && key >= '1' && key <= '9' && on_select_tab_index) {
             event.preventDefault();
             on_select_tab_index(Number(key) - 1);
             return;
         }
 
-        if (key === 'b' && !event.shiftKey) {
+        if (key === 'b' && !event.shiftKey && on_toggle_sidebar) {
             event.preventDefault();
             on_toggle_sidebar();
             return;
@@ -162,13 +230,13 @@
             return;
         }
 
-        if (key === 'p' && !event.shiftKey) {
+        if (key === 'p' && !event.shiftKey && on_select_file && files.length > 0) {
             event.preventDefault();
             open_modal('quick_open');
             return;
         }
 
-        if (key === 'o' && !event.shiftKey) {
+        if (key === 'o' && !event.shiftKey && overview) {
             event.preventDefault();
             peek_pinned = !peek_pinned;
             peek_hover = false;
@@ -199,7 +267,7 @@
             event.preventDefault();
             if (modal === 'quick_open') {
                 const pick = quick_open_matches[selected_index];
-                if (pick) {
+                if (pick && on_select_file) {
                     on_select_file(pick);
                     modal = 'none';
                 }
@@ -270,7 +338,7 @@
                                     class="modal-item"
                                     class:selected={index === selected_index}
                                     onclick={() => {
-                                        on_select_file(path);
+                                        on_select_file?.(path);
                                         modal = 'none';
                                     }}
                                 >
@@ -320,6 +388,10 @@
                     <dt><kbd>⌘⇧P</kbd></dt><dd>Command palette (<code>#123</code> for PRs, <code>pull requests</code>)</dd>
                     <dt><kbd>⌘O</kbd></dt><dd>Peek overview drawer (or hover right edge)</dd>
                     <dt><kbd>⌘K</kbd></dt><dd>Show keyboard shortcuts</dd>
+                    {#if filters.length > 0}
+                        <dt><kbd>1</kbd>–<kbd>{filters.length}</kbd></dt>
+                        <dd>Filter files ({filters.map((filter) => filter.label).join(' / ')})</dd>
+                    {/if}
                     {#if can_toggle_ide}
                         <dt><kbd>⌘I</kbd></dt><dd>Toggle IDE / All files mode</dd>
                     {/if}

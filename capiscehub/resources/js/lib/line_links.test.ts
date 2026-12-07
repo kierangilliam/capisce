@@ -7,7 +7,7 @@ import {
     parse_line_hash,
     source_line_for_display_line,
 } from './line_links';
-import type { RenderedFile } from './mapper/rust_to_python';
+import type { RenderedFile } from './rendered';
 
 function fake_rendered(): RenderedFile {
     // Simulates a Rust file like:

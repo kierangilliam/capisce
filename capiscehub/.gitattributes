@@ -4,3 +4,5 @@
 *.html diff=html
 *.md diff=markdown
 *.rs diff=rust
+
+src/services/transforms/runtime.bundle.js linguist-generated=true

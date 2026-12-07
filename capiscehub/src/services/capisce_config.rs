@@ -11,6 +11,7 @@ pub struct CapisceConfig {
     #[serde(default)]
     pub viewed_by_default: ViewedByDefault,
     /// Maps file path globs (e.g. `"*.rs"`) to a built-in transform preset or a repo-local QuickJS script under `.capisce/`.
+    /// Files matching no rule use the built-in preset for their language (see `docs/transforms.md`).
     #[serde(default)]
     pub transforms: BTreeMap<String, TransformRule>,
 }
@@ -21,11 +22,20 @@ pub struct ViewedByDefault {
     pub globs: Vec<String>,
 }
 
+/// `options` are passed to the preset (or to the script's plugin) and override its defaults.
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(untagged)]
 pub enum TransformRule {
-    Preset { preset: String },
-    Script { script: String },
+    Preset {
+        preset: String,
+        #[serde(default)]
+        options: serde_json::Map<String, serde_json::Value>,
+    },
+    Script {
+        script: String,
+        #[serde(default)]
+        options: serde_json::Map<String, serde_json::Value>,
+    },
 }
 
 pub struct CompiledCapisceConfig {

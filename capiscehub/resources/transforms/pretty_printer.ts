@@ -1,6 +1,4 @@
-export type RefKind = 'type' | 'function' | 'attribute';
-
-export type TypeRef = { start: number; end: number; name: string; written_path: string; kind: RefKind };
+import type { PrintedLine, RefKind } from './types';
 
 export type Doc =
     | string
@@ -15,8 +13,6 @@ export type Doc =
     | { kind: 'suffix'; text: string }
     | { kind: 'mark'; line: number }
     | { kind: 'item'; id: number; edge: 'start' | 'end' };
-
-export type PrintedLine = { text: string; source_line: number; refs: TypeRef[]; item: number | null };
 
 export const hardline: Doc = { kind: 'hardline' };
 export const line: Doc = { kind: 'line', flat: ' ' };

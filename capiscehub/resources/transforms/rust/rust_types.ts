@@ -1,7 +1,6 @@
-import type { Node } from 'web-tree-sitter';
-import { concat, type Doc, join, type_ref } from './pretty_printer';
-
-export type Uses = { names: Record<string, string>; globs: string[] };
+import { concat, type Doc, join, type_ref } from '../pretty_printer';
+import type { Node } from '../tree';
+import type { Uses } from '../types';
 
 const INTEGER_TYPES = new Set(['i8', 'i16', 'i32', 'i64', 'i128', 'isize', 'u8', 'u16', 'u32', 'u64', 'u128', 'usize']);
 const BUILTIN_TYPES: Record<string, string> = {

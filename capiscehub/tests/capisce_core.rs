@@ -2,7 +2,7 @@ use std::collections::HashMap;
 
 use app::services::capisce_config::{CompiledCapisceConfig, TransformRule};
 use app::services::comprehension::{ReadMark, summarize_comprehension};
-use app::services::transform_sandbox::run_js_transform;
+use app::services::transforms::sandbox::run_js_transform;
 
 #[test]
 fn parses_capisce_config_globs_and_transforms() {
@@ -25,11 +25,11 @@ globs = ["*.lock", "database/migrations/**"]
     assert!(!config.is_viewed_by_default("src/main.rs"));
     assert!(matches!(
         config.transform_for("src/main.rs"),
-        Some(TransformRule::Preset { preset }) if preset == "rust-pseudocode"
+        Some(TransformRule::Preset { preset, .. }) if preset == "rust-pseudocode"
     ));
     assert!(matches!(
         config.transform_for("web/app.ts"),
-        Some(TransformRule::Script { script }) if script == "transforms/ts.js"
+        Some(TransformRule::Script { script, .. }) if script == "transforms/ts.js"
     ));
 }
 
@@ -41,7 +41,7 @@ fn runs_quickjs_transform_in_sandbox_and_enforces_timeout() {
         }
     "#;
     let output = run_js_transform(script, "hello", "src/lib.rs").expect("transform should succeed");
-    assert_eq!(output.text, "// src/lib.rs\nHELLO");
+    assert_eq!(output.text.as_deref(), Some("// src/lib.rs\nHELLO"));
 
     let runaway = "function transform() { while (true) {} }";
     let result = run_js_transform(runaway, "x", "src/lib.rs");

@@ -21,7 +21,7 @@
     import { build_file_tree, collect_dir_files, type TreeFileItem } from '@/lib/file_tree';
     import { xsrf_headers } from '@/lib/http';
     import { create_load_queue } from '@/lib/load_queue';
-    import { load_rust_parser, render_rust, type RenderedFile } from '@/lib/mapper/rust_to_python';
+    import type { RenderedFile } from '@/lib/rendered';
     import { render_markdown } from '@/lib/markdown';
     import { describe_staleness, fetch_merge_state, same_stack } from '@/lib/merge_state';
     import { line_snippet } from '@/lib/pr_comments';
@@ -221,6 +221,7 @@
         if (!response.ok) return '';
         const data = (await response.json()) as BlobResponse;
         blob_cache = { ...blob_cache, [key]: data.raw };
+        if (data.rendered) rendered_cache = { ...rendered_cache, [key]: data.rendered };
         return data.raw;
     }
 
@@ -233,12 +234,8 @@
         const base_path = base_override ? file.filename : (file.previous_filename ?? file.filename);
         const need_base = file.status !== 'added' && blob_cache[`${base_sha}:${base_path}`] === undefined;
         const need_head = file.status !== 'removed' && blob_cache[`${pull.head_sha}:${file.filename}`] === undefined;
-        const is_rs = file.filename.endsWith('.rs');
-        const need_render_head =
-            is_rs && file.status !== 'removed' && rendered_cache[`${pull.head_sha}:${file.filename}`] === undefined;
-        const need_render_base =
-            is_rs && file.status !== 'added' && rendered_cache[`${base_sha}:${base_path}`] === undefined;
-        return need_base || need_head || need_render_head || need_render_base;
+        // The blob response carries the server-rendered pseudocode, so the raw blobs are all a file needs.
+        return need_base || need_head;
     }
 
     async function ensure_file_loaded(file: GitHubPullFile, base_override?: string) {
@@ -246,30 +243,17 @@
         const load_key = file_load_key(file, base_override);
         if (in_flight_loads.has(load_key) || !needs_load(file, base_override)) return;
         const base_path = base_override ? file.filename : (file.previous_filename ?? file.filename);
-        const is_rs = file.filename.endsWith('.rs');
 
         in_flight_loads.add(load_key);
         loading_files = { ...loading_files, [file.filename]: true };
         try {
-            const [base_raw, head_raw] = await Promise.all([
+            // The blob response carries the server-rendered pseudocode, cached alongside the raw text.
+            await Promise.all([
                 file.status === 'added' ? Promise.resolve('') : fetch_blob_raw(base_sha, base_path),
                 file.status === 'removed' ? Promise.resolve('') : fetch_blob_raw(pull.head_sha, file.filename),
             ]);
-            if (is_rs) {
-                await load_rust_parser();
-                const updates: Record<string, RenderedFile> = {};
-                if (base_raw && !rendered_cache[`${base_sha}:${base_path}`]) {
-                    updates[`${base_sha}:${base_path}`] = render_rust(base_raw);
-                }
-                if (head_raw && !rendered_cache[`${pull.head_sha}:${file.filename}`]) {
-                    updates[`${pull.head_sha}:${file.filename}`] = render_rust(head_raw);
-                }
-                if (Object.keys(updates).length > 0) {
-                    rendered_cache = { ...rendered_cache, ...updates };
-                }
-            }
         } catch {
-            // Fall back to GitHub patch if fetch/parse fails
+            // Fall back to GitHub patch if the fetch fails
         } finally {
             in_flight_loads.delete(load_key);
             loading_files = { ...loading_files, [file.filename]: false };

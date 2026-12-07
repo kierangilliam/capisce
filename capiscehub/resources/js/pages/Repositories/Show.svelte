@@ -14,12 +14,14 @@
         head_sha,
         comprehension,
         user,
+        github_connected = true,
     }: {
         repository: Repository;
         branch: string;
         head_sha: string | null;
         comprehension: ComprehensionSummary;
         user?: User | null;
+        github_connected?: boolean;
     } = $props();
 
     let sidebar_open = $state(true);
@@ -279,6 +281,9 @@
         Pull requests
     </a>
     {#if user}
+        {#if !github_connected}
+            <a href="/auth/github/redirect" class="topbar-btn primary">Reconnect GitHub</a>
+        {/if}
         <button type="button" class="topbar-btn" onclick={() => router.post('/logout')}>Sign out</button>
     {:else}
         <a href="/auth/github/redirect" class="topbar-btn primary">Sign in</a>

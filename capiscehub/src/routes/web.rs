@@ -1,4 +1,3 @@
-use laravel::auth::RedirectIfAuthenticated;
 use laravel::http::middleware::PreventRequestForgery;
 use laravel::prelude::*;
 
@@ -9,10 +8,8 @@ use crate::http::handlers::{
 pub fn routes(route: &mut Router) {
     route.get("/", welcome::show);
 
-    route.middleware(RedirectIfAuthenticated).group(|route| {
-        route.get("/auth/github/redirect", github_auth::redirect);
-        route.get("/auth/github/callback", github_auth::callback);
-    });
+    route.get("/auth/github/redirect", github_auth::redirect);
+    route.get("/auth/github/callback", github_auth::callback);
 
     route.post("/logout", github_auth::destroy);
     route.get("/repositories", repositories::index);

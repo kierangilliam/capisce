@@ -2,8 +2,9 @@ use laravel::auth::Auth;
 use laravel::prelude::*;
 
 use crate::models::{Repository, User};
+use crate::services::github_auth::GitHubSession;
 use crate::services::github_cache::{self, CacheScope, CachedBlob};
-use crate::services::github_client;
+use crate::services::github_client::{self, GitHubApiError};
 
 #[laravel::query]
 pub struct BlobQuery {
@@ -12,16 +13,27 @@ pub struct BlobQuery {
 }
 
 async fn resolve_scope(
-    token: Option<&str>,
-    user_id: Option<u64>,
+    session: &mut GitHubSession,
     owner: &str,
     name: &str,
 ) -> laravel::Result<CacheScope> {
-    match github_cache::get_repository(token, user_id, owner, name).await {
-        Ok(Some(gh_repo)) => Ok(CacheScope::for_repository(gh_repo.private, user_id)),
-        Ok(None) => Err(laravel::abort(404)),
-        Err(github_client::GitHubApiError::Status(404)) => Err(laravel::abort(404)),
-        Err(_) => Ok(user_id.map_or(CacheScope::Public, CacheScope::User)),
+    let user_id = session.user_id();
+    match session
+        .call(|token| async move {
+            github_cache::get_repository(token.as_deref(), user_id, owner, name).await
+        })
+        .await
+    {
+        Ok(Some(gh_repo)) => Ok(CacheScope::for_repository(gh_repo.private, session.user_id())),
+        Ok(None) | Err(GitHubApiError::Status(404)) => Err(laravel::abort(404)),
+        Err(err) => {
+            tracing::warn!(owner, name, error = %err, "Failed to resolve GitHub repository scope for blob request");
+            if session.using_user_token() {
+                Ok(session.user_id().map_or(CacheScope::Public, CacheScope::User))
+            } else {
+                Ok(CacheScope::Public)
+            }
+        }
     }
 }
 
@@ -33,30 +45,34 @@ pub async fn show(
     let Some(path) = query.path.filter(|value| !value.is_empty()) else {
         return Err(laravel::abort(400));
     };
-    let Some(token) = &user.github_token else {
+    let mut session = GitHubSession::from_user(Some(user)).await;
+    if !session.using_user_token() {
         return Err(laravel::abort(401));
-    };
+    }
 
-    let scope = resolve_scope(
-        Some(token.access.as_str()),
-        Some(user.id),
-        &repository.owner,
-        &repository.name,
-    )
-    .await?;
-
+    let scope = resolve_scope(&mut session, &repository.owner, &repository.name).await?;
     let git_ref = query.git_ref.unwrap_or(repository.default_branch);
-    let blob = github_cache::read_rendered_blob(
-        scope,
-        Some(token.access.as_str()),
-        &repository.owner,
-        &repository.name,
-        &git_ref,
-        &path,
-    )
-    .await
-    .map_err(|_| laravel::abort(502))?
-    .ok_or_else(|| laravel::abort(404))?;
+    let blob = session
+        .call_authenticated(|token| {
+            let owner = repository.owner.clone();
+            let name = repository.name.clone();
+            let git_ref = git_ref.clone();
+            let path = path.clone();
+            async move {
+                github_cache::read_rendered_blob(scope, Some(&token), &owner, &name, &git_ref, &path)
+                    .await
+            }
+        })
+        .await
+        .map_err(|err| match err {
+            GitHubApiError::Status(401) => laravel::abort(401),
+            GitHubApiError::Status(404) => laravel::abort(404),
+            other => {
+                tracing::warn!(owner = %repository.owner, name = %repository.name, path = %path, error = %other, "Failed to fetch repository blob from GitHub");
+                laravel::abort(502)
+            }
+        })?
+        .ok_or_else(|| laravel::abort(404))?;
 
     Ok(Json(blob))
 }
@@ -70,25 +86,37 @@ pub async fn show_by_slug(
         return Err(laravel::abort(400));
     };
     let user = auth.user().await?;
-    let user_id = user.as_ref().map(|u| u.id);
-    let token = user
-        .as_ref()
-        .and_then(|u| u.github_token.as_ref().map(|t| t.access.clone()))
-        .or_else(github_client::public_token);
+    let mut session = GitHubSession::from_user(user).await;
 
-    let scope = resolve_scope(token.as_deref(), user_id, &owner, &name).await?;
+    let mut scope = resolve_scope(&mut session, &owner, &name).await?;
     let git_ref = query.git_ref.unwrap_or_else(|| "main".to_string());
-    let blob = github_cache::read_rendered_blob(
-        scope,
-        token.as_deref(),
-        &owner,
-        &name,
-        &git_ref,
-        &path,
-    )
-    .await
-    .map_err(|_| laravel::abort(502))?
-    .ok_or_else(|| laravel::abort(404))?;
+    let blob = session
+        .call_scoped(&mut scope, |scope, token| {
+            let owner = owner.clone();
+            let name = name.clone();
+            let git_ref = git_ref.clone();
+            let path = path.clone();
+            async move {
+                github_cache::read_rendered_blob(
+                    scope,
+                    token.as_deref(),
+                    &owner,
+                    &name,
+                    &git_ref,
+                    &path,
+                )
+                .await
+            }
+        })
+        .await
+        .map_err(|err| match err {
+            GitHubApiError::Status(404) => laravel::abort(404),
+            other => {
+                tracing::warn!(owner = %owner, name = %name, path = %path, error = %other, "Failed to fetch blob by slug from GitHub");
+                laravel::abort(502)
+            }
+        })?
+        .ok_or_else(|| laravel::abort(404))?;
 
     Ok(Json(blob))
 }
@@ -123,17 +151,29 @@ pub async fn raw_by_slug(
         return Err(laravel::abort(400));
     };
     let user = auth.user().await?;
-    let user_id = user.as_ref().map(|u| u.id);
-    let token = user
-        .as_ref()
-        .and_then(|u| u.github_token.as_ref().map(|t| t.access.clone()))
-        .or_else(github_client::public_token);
+    let mut session = GitHubSession::from_user(user).await;
 
-    let scope = resolve_scope(token.as_deref(), user_id, &owner, &name).await?;
+    let scope = resolve_scope(&mut session, &owner, &name).await?;
     let git_ref = query.git_ref.unwrap_or_else(|| "main".to_string());
-    let bytes = github_client::read_file_bytes(token.as_deref(), &owner, &name, &git_ref, &path)
+    let bytes = session
+        .call(|token| {
+            let owner = owner.clone();
+            let name = name.clone();
+            let git_ref = git_ref.clone();
+            let path = path.clone();
+            async move {
+                github_client::read_file_bytes(token.as_deref(), &owner, &name, &git_ref, &path)
+                    .await
+            }
+        })
         .await
-        .map_err(|_| laravel::abort(502))?
+        .map_err(|err| match err {
+            GitHubApiError::Status(404) => laravel::abort(404),
+            other => {
+                tracing::warn!(owner = %owner, name = %name, path = %path, error = %other, "Failed to fetch raw file from GitHub");
+                laravel::abort(502)
+            }
+        })?
         .ok_or_else(|| laravel::abort(404))?;
 
     let cache_control = match scope {

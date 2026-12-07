@@ -9,11 +9,13 @@
         github_repositories = [],
         github_error = null,
         user,
+        github_connected = true,
     }: {
         repositories: Repository[];
         github_repositories?: GitHubUserRepository[];
         github_error?: string | null;
         user?: User | null;
+        github_connected?: boolean;
     } = $props();
 
     let search = $state('');
@@ -95,6 +97,9 @@
     <span class="spacer"></span>
     {#if user}
         <span class="user">{user.github_login ?? user.name}</span>
+        {#if !github_connected}
+            <a href="/auth/github/redirect" class="signin-link">Reconnect GitHub</a>
+        {/if}
         <button type="button" class="signout-btn" onclick={() => router.post('/logout')}>Sign out</button>
     {:else}
         <a href="/auth/github/redirect" class="signin-link">Sign in with GitHub</a>

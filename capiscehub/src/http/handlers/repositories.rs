@@ -201,42 +201,96 @@ pub async fn destroy(
     Ok(StatusCode::NO_CONTENT)
 }
 
-pub async fn show(
-    Params((owner, name)): Params<(String, String)>,
-    auth: Auth<User>,
-) -> laravel::Result<Page> {
-    let user = auth.user().await?;
-    let user_id = user.as_ref().map(|u| u.id);
-    let token = resolve_token(user.as_ref());
-    let (repository, scope) = resolve_repository(&owner, &name, token.as_deref(), user_id).await?;
+pub fn split_blob_ref_and_path(
+    ref_and_path: &str,
+    default_branch: &str,
+) -> Option<(String, String)> {
+    let trimmed = ref_and_path.trim_start_matches('/');
+    if trimmed.is_empty() {
+        return None;
+    }
 
-    let branch = repository.default_branch.clone();
-    let mut head_sha: Option<String> = None;
+    if !default_branch.is_empty()
+        && let Some(rest) = trimmed
+            .strip_prefix(default_branch)
+            .and_then(|s| s.strip_prefix('/'))
+        && !rest.is_empty()
+    {
+        return Some((default_branch.to_string(), rest.to_string()));
+    }
+
+    let (first, rest) = trimmed.split_once('/')?;
+    if first.is_empty() || rest.is_empty() {
+        return None;
+    }
+    Some((first.to_string(), rest.to_string()))
+}
+
+pub fn candidate_blob_splits(ref_and_path: &str, max_ref_segments: usize) -> Vec<(String, String)> {
+    let trimmed = ref_and_path.trim_start_matches('/');
+    let mut splits = Vec::new();
+    for (idx, ch) in trimmed.char_indices() {
+        if ch != '/' {
+            continue;
+        }
+        let git_ref = &trimmed[..idx];
+        let path = &trimmed[idx + 1..];
+        if !git_ref.is_empty() && !path.is_empty() {
+            splits.push((git_ref.to_string(), path.to_string()));
+            if splits.len() >= max_ref_segments {
+                break;
+            }
+        }
+    }
+    splits
+}
+
+async fn resolve_ref_sha(
+    scope: CacheScope,
+    token: Option<&str>,
+    owner: &str,
+    name: &str,
+    git_ref: &str,
+) -> Option<String> {
+    if github_cache::is_commit_sha(git_ref) {
+        return Some(git_ref.to_string());
+    }
+    github_cache::resolve_branch_sha(scope, token, owner, name, git_ref)
+        .await
+        .ok()
+}
+
+async fn render_repository_show(
+    user: Option<User>,
+    repository: RepositoryView,
+    scope: CacheScope,
+    branch: String,
+    head_sha: Option<String>,
+    initial_path: Option<String>,
+) -> laravel::Result<Page> {
+    let owner = repository.owner.as_str();
+    let name = repository.name.as_str();
+    let token = resolve_token(user.as_ref());
     let mut paths: Vec<String> = Vec::new();
     let mut hashes: HashMap<String, String> = HashMap::new();
     let mut config = CompiledCapisceConfig::default();
 
-    if let Ok(sha) =
-        github_cache::resolve_branch_sha(scope, token.as_deref(), &owner, &name, &branch).await
-    {
-        head_sha = Some(sha.clone());
-        for config_path in [".capisce/hub/config.toml", ".capisce/config.toml"] {
-            if let Ok(Some(toml_text)) =
-                github_cache::read_file(scope, token.as_deref(), &owner, &name, &sha, config_path)
-                    .await
-                && let Ok(parsed) = CompiledCapisceConfig::parse(&toml_text)
-            {
-                config = parsed;
-                break;
-            }
-        }
-        if let Ok(tree) =
-            github_cache::list_tree(scope, token.as_deref(), &owner, &name, &sha).await
+    let tree_ref = head_sha.as_deref().unwrap_or(branch.as_str());
+    for config_path in [".capisce/hub/config.toml", ".capisce/config.toml"] {
+        if let Ok(Some(toml_text)) =
+            github_cache::read_file(scope, token.as_deref(), owner, name, tree_ref, config_path)
+                .await
+            && let Ok(parsed) = CompiledCapisceConfig::parse(&toml_text)
         {
-            for entry in tree {
-                hashes.insert(entry.path.clone(), entry.sha);
-                paths.push(entry.path);
-            }
+            config = parsed;
+            break;
+        }
+    }
+    if let Ok(tree) = github_cache::list_tree(scope, token.as_deref(), owner, name, tree_ref).await
+    {
+        for entry in tree {
+            hashes.insert(entry.path.clone(), entry.sha);
+            paths.push(entry.path);
         }
     }
 
@@ -264,8 +318,61 @@ pub async fn show(
             branch,
             head_sha,
             comprehension,
+            initial_path,
         },
     ))
+}
+
+pub async fn show(
+    Params((owner, name)): Params<(String, String)>,
+    auth: Auth<User>,
+) -> laravel::Result<Page> {
+    let user = auth.user().await?;
+    let user_id = user.as_ref().map(|u| u.id);
+    let token = resolve_token(user.as_ref());
+    let (repository, scope) = resolve_repository(&owner, &name, token.as_deref(), user_id).await?;
+    let branch = repository.default_branch.clone();
+    let head_sha = resolve_ref_sha(scope, token.as_deref(), &owner, &name, &branch).await;
+
+    render_repository_show(user, repository, scope, branch, head_sha, None).await
+}
+
+pub async fn blob_show(
+    Params((owner, name, ref_and_path)): Params<(String, String, String)>,
+    auth: Auth<User>,
+) -> laravel::Result<Page> {
+    let user = auth.user().await?;
+    let user_id = user.as_ref().map(|u| u.id);
+    let token = resolve_token(user.as_ref());
+    let (repository, scope) = resolve_repository(&owner, &name, token.as_deref(), user_id).await?;
+
+    let Some((default_ref, default_path)) =
+        split_blob_ref_and_path(&ref_and_path, &repository.default_branch)
+    else {
+        return Err(laravel::abort(404));
+    };
+
+    let (branch, initial_path, head_sha) =
+        if let Some(sha) = resolve_ref_sha(scope, token.as_deref(), &owner, &name, &default_ref).await
+        {
+            (default_ref, default_path, Some(sha))
+        } else {
+            let mut matched = None;
+            for (candidate_ref, candidate_path) in candidate_blob_splits(&ref_and_path, 5) {
+                if candidate_ref == default_ref {
+                    continue;
+                }
+                if let Some(sha) =
+                    resolve_ref_sha(scope, token.as_deref(), &owner, &name, &candidate_ref).await
+                {
+                    matched = Some((candidate_ref, candidate_path, Some(sha)));
+                    break;
+                }
+            }
+            matched.unwrap_or((default_ref, default_path, None))
+        };
+
+    render_repository_show(user, repository, scope, branch, head_sha, Some(initial_path)).await
 }
 
 pub async fn pulls(

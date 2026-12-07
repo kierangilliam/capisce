@@ -1,10 +1,18 @@
 <script lang="ts">
+    import { tick, untrack } from 'svelte';
     import { highlight_line } from '@/lib/highlight';
-    import { load_rust_parser, rust_to_python } from '@/lib/mapper/rust_to_python';
+    import {
+        clamp_line_range,
+        format_line_hash,
+        map_source_range_to_display,
+        source_line_for_display_line,
+        type LineRange,
+    } from '@/lib/line_links';
+    import { load_rust_parser, render_rust, type RenderedFile } from '@/lib/mapper/rust_to_python';
     import { is_markdown_path, render_markdown, type MarkdownAssetContext } from '@/lib/markdown';
     import type { BlobResponse, Comment } from '@/lib/types';
 
-    const pseudocode_cache = new Map<string, string>();
+    const pseudocode_cache = new Map<string, RenderedFile>();
 
     let {
         blob,
@@ -13,6 +21,8 @@
         comments,
         can_comment = true,
         asset_context,
+        selected_lines = null,
+        on_select_lines,
         on_add_comment,
         on_resolve_comment,
     }: {
@@ -22,6 +32,8 @@
         comments: Comment[];
         can_comment?: boolean;
         asset_context?: MarkdownAssetContext;
+        selected_lines?: LineRange | null;
+        on_select_lines?: (range: LineRange | null) => void;
         on_add_comment: (line: number, body: string, parent_id?: number) => Promise<void>;
         on_resolve_comment: (comment_id: number) => Promise<void>;
     } = $props();
@@ -30,51 +42,142 @@
     let composing_line = $state<number | null>(null);
     let draft = $state('');
     let saving = $state(false);
-    let client_pseudocode = $state<string | null>(null);
+    let client_rendered = $state<RenderedFile | null>(null);
+    let pseudocode_pending = $state(false);
+    let anchor_source_line = $state<number | null>(null);
+    let code_scroll_el = $state<HTMLDivElement | null>(null);
+    let last_scrolled_key = '';
+    let skip_next_scroll = false;
 
     $effect(() => {
-        if (blob?.path) {
-            show_raw = false;
+        const path = blob?.path;
+        if (path) {
+            const initial_lines = untrack(() => selected_lines);
+            const has_transform = untrack(() => Boolean(blob?.transformed));
+            show_raw = Boolean(initial_lines && is_markdown_path(path) && !has_transform);
             composing_line = null;
+            anchor_source_line = initial_lines?.start ?? null;
+            last_scrolled_key = '';
+        }
+    });
+
+    $effect(() => {
+        if (selected_lines && blob && is_markdown_path(blob.path) && !blob.transformed) {
+            show_raw = true;
         }
     });
 
     $effect(() => {
         if (!blob || blob.transformed || !blob.path.endsWith('.rs')) {
-            client_pseudocode = null;
+            client_rendered = null;
+            pseudocode_pending = false;
             return;
         }
         const key = `${blob.git_ref}:${blob.path}`;
         const cached = pseudocode_cache.get(key);
         if (cached !== undefined) {
-            client_pseudocode = cached;
+            client_rendered = cached;
+            pseudocode_pending = false;
             return;
         }
         let cancelled = false;
-        client_pseudocode = null;
+        client_rendered = null;
+        pseudocode_pending = true;
         const source = blob.raw;
         void load_rust_parser()
             .then(() => {
                 if (cancelled) return;
-                const rendered = rust_to_python(source);
+                const rendered = render_rust(source);
                 pseudocode_cache.set(key, rendered);
-                client_pseudocode = rendered;
+                client_rendered = rendered;
+                pseudocode_pending = false;
             })
             .catch(() => {
-                if (!cancelled) client_pseudocode = null;
+                if (!cancelled) {
+                    client_rendered = null;
+                    pseudocode_pending = false;
+                }
             });
         return () => {
             cancelled = true;
         };
     });
 
-    let effective_transformed = $derived(blob?.transformed ?? client_pseudocode);
+    let using_rust_pseudocode = $derived(Boolean(blob && !show_raw && !blob.transformed && client_rendered));
+    let effective_transformed = $derived(
+        blob?.transformed ?? (client_rendered ? client_rendered.lines.map((line) => line.text).join('\n') : null),
+    );
     let is_markdown = $derived(blob ? is_markdown_path(blob.path) && !effective_transformed : false);
     let rendered_markdown = $derived(
         blob && is_markdown && !show_raw ? render_markdown(blob.raw, asset_context) : '',
     );
     let displayed = $derived(blob ? (show_raw || !effective_transformed ? blob.raw : effective_transformed) : '');
-    let lines = $derived(displayed ? displayed.split('\n') : []);
+    let lines = $derived(
+        using_rust_pseudocode && client_rendered
+            ? client_rendered.lines.map((line) => line.text)
+            : displayed
+              ? displayed.split('\n')
+              : [],
+    );
+    let highlighted_range = $derived.by((): LineRange | null => {
+        if (!selected_lines || !blob || lines.length === 0) return null;
+        if (using_rust_pseudocode && client_rendered) {
+            return map_source_range_to_display(selected_lines, client_rendered);
+        }
+        return clamp_line_range(selected_lines, lines.length);
+    });
+
+    $effect(() => {
+        const path = blob?.path;
+        const range = highlighted_range;
+        const raw_mode = show_raw;
+        const rust_mode = using_rust_pseudocode;
+        const pending = pseudocode_pending;
+        const markdown_preview = is_markdown && !raw_mode;
+
+        if (!path || !range || pending || markdown_preview) return;
+        const scroll_key = `${path}:${raw_mode ? 'raw' : rust_mode ? 'pseudo' : 'text'}:${range.start}-${range.end}`;
+        if (scroll_key === last_scrolled_key) return;
+        last_scrolled_key = scroll_key;
+
+        if (skip_next_scroll) {
+            skip_next_scroll = false;
+            return;
+        }
+
+        void tick().then(() => {
+            const target = code_scroll_el?.querySelector<HTMLElement>(`tr[data-display-line="${range.start}"]`);
+            target?.scrollIntoView({ block: 'center' });
+        });
+    });
+
+    function is_highlighted(display_line: number): boolean {
+        return Boolean(highlighted_range && display_line >= highlighted_range.start && display_line <= highlighted_range.end);
+    }
+
+    function line_source_number(display_line: number): number {
+        return using_rust_pseudocode ? source_line_for_display_line(display_line, client_rendered) : display_line;
+    }
+
+    function handle_line_click(event: MouseEvent, display_line: number) {
+        event.preventDefault();
+        const source_line = line_source_number(display_line);
+        let next: LineRange;
+        if (event.shiftKey) {
+            const anchor = anchor_source_line ?? selected_lines?.start ?? source_line;
+            next = {
+                start: Math.min(anchor, source_line),
+                end: Math.max(anchor, source_line),
+            };
+        } else {
+            anchor_source_line = source_line;
+            next = { start: source_line, end: source_line };
+        }
+        if (next.start !== selected_lines?.start || next.end !== selected_lines?.end) {
+            skip_next_scroll = true;
+        }
+        on_select_lines?.(next);
+    }
 
     function comments_for(line_number: number): Comment[] {
         return comments.filter((comment) => comment.line === line_number && !comment.resolved_at);
@@ -124,14 +227,31 @@
             </article>
         </div>
     {:else}
-        <div class="code-scroll">
+        <div class="code-scroll" bind:this={code_scroll_el}>
             <table class="code-table">
                 <tbody>
                     {#each lines as line_text, index (index)}
                         {@const line_number = index + 1}
+                        {@const source_line = line_source_number(line_number)}
                         {@const line_comments = comments_for(line_number)}
-                        <tr class="code-row">
-                            <td class="gutter">{line_number}</td>
+                        <tr
+                            class="code-row"
+                            class:highlighted={is_highlighted(line_number)}
+                            data-display-line={line_number}
+                            data-source-line={source_line}
+                        >
+                            <td class="gutter">
+                                <a
+                                    class="line-link"
+                                    href={format_line_hash({ start: source_line, end: source_line })}
+                                    title={using_rust_pseudocode && source_line !== line_number
+                                        ? `Line ${line_number} (source L${source_line}) — click to link, Shift+click for range`
+                                        : `Line ${source_line} — click to link, Shift+click for range`}
+                                    onclick={(event) => handle_line_click(event, line_number)}
+                                >
+                                    {line_number}
+                                </a>
+                            </td>
                             <td class="code-cell">
                                 {#if can_comment}
                                     <button
@@ -328,6 +448,24 @@
         color: var(--muted);
         user-select: none;
         vertical-align: top;
+    }
+    .line-link {
+        display: block;
+        color: inherit;
+        text-decoration: none;
+        cursor: pointer;
+    }
+    .line-link:hover {
+        color: var(--accent);
+        text-decoration: none;
+    }
+    .code-row.highlighted {
+        background: #fff8c5;
+    }
+    .code-row.highlighted .gutter {
+        background: #fae17d;
+        color: var(--text);
+        font-weight: 600;
     }
     .code-cell {
         position: relative;

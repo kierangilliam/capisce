@@ -87,3 +87,35 @@ globs = ["Cargo.lock"]
     assert_eq!(summary.changed_since_read, 1);
     assert_eq!(summary.percent, 50);
 }
+
+#[test]
+fn splits_github_blob_refs_and_paths() {
+    use app::http::handlers::repositories::{candidate_blob_splits, split_blob_ref_and_path};
+
+    assert_eq!(
+        split_blob_ref_and_path("main/src/lib.rs", "main"),
+        Some(("main".to_string(), "src/lib.rs".to_string()))
+    );
+    assert_eq!(
+        split_blob_ref_and_path("release/v1/src/lib.rs", "release/v1"),
+        Some(("release/v1".to_string(), "src/lib.rs".to_string()))
+    );
+    assert_eq!(
+        split_blob_ref_and_path("0123456789abcdef0123456789abcdef01234567/src/main.rs", "main"),
+        Some((
+            "0123456789abcdef0123456789abcdef01234567".to_string(),
+            "src/main.rs".to_string()
+        ))
+    );
+    assert_eq!(split_blob_ref_and_path("main", "main"), None);
+    assert_eq!(split_blob_ref_and_path("main/", "main"), None);
+
+    assert_eq!(
+        candidate_blob_splits("feat/line-links/src/lib.rs", 5),
+        vec![
+            ("feat".to_string(), "line-links/src/lib.rs".to_string()),
+            ("feat/line-links".to_string(), "src/lib.rs".to_string()),
+            ("feat/line-links/src".to_string(), "lib.rs".to_string()),
+        ]
+    );
+}

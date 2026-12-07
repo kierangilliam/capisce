@@ -26,28 +26,24 @@ export type SelectedCell = { column: string; text: string };
 /**
  * Given the commentable cells a selection passes through (in document order) and the
  * text selected inside each, returns the cells that should anchor the chip: `last` is the
- * final cell with selected text (the comment target) and `first` the earliest cell in the
- * same column with selected text (where the chip is drawn above). Whitespace-only
- * fragments — e.g. a selection that ends at the very start of the next line — are ignored.
+ * final cell with selected text (the comment target) and `first` the earliest one (where
+ * the chip is drawn above). Both stay in one visual column: `column` (where the drag
+ * started) when it has selected text, else the column of the first selected cell. In a
+ * split diff the DOM range interleaves left and right cells row by row, so a drag down the
+ * right column also "selects" every left cell in between; picking the last selected cell
+ * regardless of column put the comment on the wrong side. Whitespace-only fragments, such
+ * as a selection that ends at the very start of the next line, are ignored.
  */
-export function pick_comment_span(cells: SelectedCell[]): { first: number; last: number } | null {
-    let last = -1;
-    for (let i = cells.length - 1; i >= 0; i--) {
-        if (cells[i]!.text.trim() !== '') {
-            last = i;
-            break;
-        }
-    }
-    if (last === -1) return null;
-    const column = cells[last]!.column;
-    let first = last;
-    for (let i = 0; i < last; i++) {
-        const cell = cells[i]!;
-        if (cell.column === column && cell.text.trim() !== '') {
-            first = i;
-            break;
-        }
-    }
+export function pick_comment_span(cells: SelectedCell[], column?: string): { first: number; last: number } | null {
+    const has_text = (cell: SelectedCell) => cell.text.trim() !== '';
+    const target_column =
+        column !== undefined && cells.some((cell) => cell.column === column && has_text(cell))
+            ? column
+            : cells.find(has_text)?.column;
+    if (target_column === undefined) return null;
+    const in_column = (cell: SelectedCell) => cell.column === target_column && has_text(cell);
+    const first = cells.findIndex(in_column);
+    const last = cells.findLastIndex(in_column);
     return { first, last };
 }
 
@@ -95,7 +91,12 @@ function target_for(root: HTMLElement, cell: HTMLElement, top: number, pointer_x
     };
 }
 
-function target_from_selection(root: HTMLElement, selection: Selection, pointer_x: number): CommentChipTarget | null {
+function target_from_selection(
+    root: HTMLElement,
+    selection: Selection,
+    pointer_x: number,
+    column: string | undefined,
+): CommentChipTarget | null {
     const range = selection.getRangeAt(0);
     const start_cell = cell_for_point(range.startContainer, range.startOffset);
     const end_cell = cell_for_point(range.endContainer, range.endOffset);
@@ -112,6 +113,7 @@ function target_from_selection(root: HTMLElement, selection: Selection, pointer_
             column: cell.dataset.commentColumn ?? '',
             text: selected_text_in(cell, range),
         })),
+        column,
     );
     if (!span) return null;
     const first = candidates[span.first]!;
@@ -133,7 +135,7 @@ export const comment_chip: Action<
 > = (node, initial) => {
     let params = initial;
     let source: 'click' | 'selection' | null = null;
-    let down: { x: number; y: number } | null = null;
+    let down: { x: number; y: number; column: string | undefined } | null = null;
 
     function set(target: CommentChipTarget | null, from: typeof source) {
         source = target ? from : null;
@@ -142,7 +144,14 @@ export const comment_chip: Action<
 
     function on_mousedown(event: MouseEvent) {
         if ((event.target as Element | null)?.closest?.('.comment-chip')) return;
-        down = { x: event.clientX, y: event.clientY };
+        const column = (event.target as Element | null)?.closest?.<HTMLElement>(COMMENT_CELL_SELECTOR)?.dataset
+            .commentColumn;
+        down = { x: event.clientX, y: event.clientY, column };
+        // Lets the diff stylesheet keep the native selection highlight inside the column the drag started in.
+        if (node.contains(event.target as Node)) {
+            if (column) node.dataset.selectColumn = column;
+            else delete node.dataset.selectColumn;
+        }
         if (source) set(null, null);
     }
 
@@ -154,7 +163,7 @@ export const comment_chip: Action<
 
         if (selection && !selection.isCollapsed && selection.rangeCount > 0) {
             if (!node.contains(selection.anchorNode) || !node.contains(selection.focusNode)) return;
-            set(target_from_selection(node, selection, event.clientX), 'selection');
+            set(target_from_selection(node, selection, event.clientX, started.column), 'selection');
             return;
         }
 

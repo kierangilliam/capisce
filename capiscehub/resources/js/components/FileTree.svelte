@@ -8,6 +8,7 @@
         can_track = true,
         force_expand = false,
         default_expand_all = false,
+        storage_key,
         on_select,
         on_pin,
         on_prefetch,
@@ -20,6 +21,7 @@
         can_track?: boolean;
         force_expand?: boolean;
         default_expand_all?: boolean;
+        storage_key?: string;
         on_select: (path: string) => void;
         on_pin?: (path: string) => void;
         on_prefetch?: (path: string) => void;
@@ -35,11 +37,20 @@
 
     $effect(() => {
         if (default_expand_all && !seeded_default && tree.length > 0) {
+            let collapsed = new Set<string>();
+            if (storage_key && typeof localStorage !== 'undefined') {
+                try {
+                    const raw = localStorage.getItem(storage_key);
+                    if (raw) collapsed = new Set(JSON.parse(raw) as string[]);
+                } catch {
+                    // ignore storage errors
+                }
+            }
             const next: Record<string, boolean> = {};
             const walk = (nodes: typeof tree) => {
                 for (const node of nodes) {
                     if (node.kind === 'dir') {
-                        next[node.path] = true;
+                        next[node.path] = !collapsed.has(node.path);
                         walk(node.children);
                     }
                 }
@@ -66,7 +77,18 @@
     });
 
     function toggle_dir(path: string) {
-        expanded = { ...expanded, [path]: !expanded[path] };
+        const next = { ...expanded, [path]: !expanded[path] };
+        expanded = next;
+        if (storage_key && typeof localStorage !== 'undefined') {
+            try {
+                const collapsed = Object.entries(next)
+                    .filter(([, open]) => !open)
+                    .map(([dir]) => dir);
+                localStorage.setItem(storage_key, JSON.stringify(collapsed));
+            } catch {
+                // ignore storage errors
+            }
+        }
     }
 </script>
 

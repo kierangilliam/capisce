@@ -132,6 +132,7 @@
             class="row-wrap file-row"
             class:active={active === node.path}
             class:viewed={can_track && node.item.viewed}
+            data-tree-path={node.path}
             style:--depth={depth}
         >
             <button
@@ -152,13 +153,17 @@
                     </svg>
                 {/if}
                 <span class="name">{node.name}</span>
+                {#if can_track && node.item.changed}
+                    <span class="changed-dot" title="Changed since last viewed"></span>
+                {/if}
+                {#if can_track && !node.item.viewed}
+                    <span class="unviewed-dot" title="Not viewed"></span>
+                {/if}
                 {#if node.item.additions !== undefined || node.item.deletions !== undefined}
                     <span class="mini-stat">
                         {#if (node.item.additions ?? 0) > 0}<span class="stat-add">+{node.item.additions}</span>{/if}
                         {#if (node.item.deletions ?? 0) > 0}<span class="stat-del">−{node.item.deletions}</span>{/if}
                     </span>
-                {:else if can_track && node.item.changed}
-                    <span class="changed-tag" title="Changed since last read">M</span>
                 {/if}
             </button>
             <button
@@ -348,8 +353,22 @@
     .row-check.marked {
         opacity: 1;
     }
+    .changed-dot {
+        flex: none;
+        width: 7px;
+        height: 7px;
+        border-radius: 50%;
+        background: #d97706;
+    }
+    .unviewed-dot {
+        flex: none;
+        width: 6px;
+        height: 6px;
+        border-radius: 50%;
+        background: #0969da;
+    }
     .row-wrap:hover .mini-stat,
-    .row-wrap:hover .changed-tag {
+    .row-wrap:hover .unviewed-dot {
         opacity: 0;
     }
 </style>

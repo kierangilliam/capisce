@@ -1,6 +1,7 @@
 <script lang="ts">
     import type { Snippet } from 'svelte';
     import { router } from '@inertiajs/svelte';
+    import { rank_files, type FuzzyMatch } from '@/lib/fuzzy';
 
     type CommandAction = {
         id: string;
@@ -44,13 +45,21 @@
 
     let peek_open = $derived(peek_pinned || peek_hover);
 
-    let quick_open_matches = $derived.by(() => {
-        const needle = query.trim().toLowerCase();
-        const filtered = needle
-            ? files.filter((path) => path.toLowerCase().includes(needle))
-            : files;
-        return filtered.slice(0, 40);
-    });
+    let quick_open_matches = $derived<FuzzyMatch[]>(rank_files(files, query, 50));
+
+    function split_match(match: FuzzyMatch): { name: { ch: string; hit: boolean }[]; folder: { ch: string; hit: boolean }[] } {
+        const matched = new Set(match.positions);
+        const filename_start = match.path.lastIndexOf('/') + 1;
+        const name = [...match.path.slice(filename_start)].map((ch, i) => ({
+            ch,
+            hit: matched.has(filename_start + i),
+        }));
+        const folder = [...match.path.slice(0, filename_start)].map((ch, i) => ({
+            ch,
+            hit: matched.has(i),
+        }));
+        return { name, folder };
+    }
 
     let commands = $derived.by((): CommandAction[] => {
         const trimmed = query.trim();
@@ -268,7 +277,7 @@
             if (modal === 'quick_open') {
                 const pick = quick_open_matches[selected_index];
                 if (pick && on_select_file) {
-                    on_select_file(pick);
+                    on_select_file(pick.path);
                     modal = 'none';
                 }
             } else if (modal === 'command') {
@@ -331,18 +340,32 @@
                     {#if quick_open_matches.length === 0}
                         <li class="modal-empty">No matching files.</li>
                     {:else}
-                        {#each quick_open_matches as path, index (path)}
+                        {#each quick_open_matches as match, index (match.path)}
+                            {@const parts = split_match(match)}
                             <li>
                                 <button
                                     type="button"
                                     class="modal-item"
                                     class:selected={index === selected_index}
                                     onclick={() => {
-                                        on_select_file?.(path);
+                                        on_select_file?.(match.path);
                                         modal = 'none';
                                     }}
                                 >
-                                    <span class="mono">{path}</span>
+                                    <span class="finder-path">
+                                        <span class="finder-name">
+                                            {#each parts.name as seg, i (i)}
+                                                {#if seg.hit}<mark>{seg.ch}</mark>{:else}{seg.ch}{/if}
+                                            {/each}
+                                        </span>
+                                        {#if parts.folder.length > 0}
+                                            <span class="finder-folder">
+                                                {#each parts.folder as seg, i (i)}
+                                                    {#if seg.hit}<mark>{seg.ch}</mark>{:else}{seg.ch}{/if}
+                                                {/each}
+                                            </span>
+                                        {/if}
+                                    </span>
                                 </button>
                             </li>
                         {/each}
@@ -394,6 +417,9 @@
                     {/if}
                     {#if can_toggle_ide}
                         <dt><kbd>⌘I</kbd></dt><dd>Toggle IDE / All files mode</dd>
+                        <dt><kbd>j</kbd> / <kbd>k</kbd></dt><dd>Next / previous change block (All files mode)</dd>
+                        <dt><kbd>⇧J</kbd> / <kbd>⇧K</kbd></dt><dd>Next / previous file (All files mode)</dd>
+                        <dt><kbd>⌘W</kbd></dt><dd>Close active file tab in IDE mode (<kbd>⇧⌘W</kbd> closes browser tab)</dd>
                     {/if}
                 </dl>
             {/if}
@@ -505,12 +531,31 @@
         background: #dbeafe;
         color: #1e3a8a;
     }
-    .mono {
+    .finder-path {
+        display: flex;
+        align-items: baseline;
+        gap: 8px;
+        min-width: 0;
+        overflow: hidden;
         font-family: var(--mono);
         font-size: 12.5px;
+    }
+    .finder-name {
+        font-weight: 600;
+        color: var(--text);
+        white-space: nowrap;
+    }
+    .finder-folder {
+        color: var(--muted);
+        font-size: 11.5px;
         overflow: hidden;
         text-overflow: ellipsis;
         white-space: nowrap;
+    }
+    .finder-path mark {
+        background: #fff8c5;
+        color: inherit;
+        border-radius: 2px;
     }
     .item-hint {
         font: 11.5px var(--mono);

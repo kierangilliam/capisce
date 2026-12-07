@@ -2,15 +2,33 @@
     import { tick } from 'svelte';
     import { inertia, router } from '@inertiajs/svelte';
     import FileTree from '@/components/FileTree.svelte';
+    import IdeFileView from '@/components/IdeFileView.svelte';
     import IdeOverlays from '@/components/IdeOverlays.svelte';
-    import { diff_texts, parse_patch, type DiffLine } from '@/lib/diff';
+    import PrDiffTable, { type DiffLayout } from '@/components/PrDiffTable.svelte';
+    import SymbolPopover from '@/components/SymbolPopover.svelte';
+    import {
+        build_rich_diff,
+        build_symbol_index,
+        parse_patch_to_hunks,
+        type BuiltFileDiff,
+        type SymbolDefinition,
+        type SymbolInfo,
+    } from '@/lib/diff';
     import type { TreeFileItem } from '@/lib/file_tree';
-    import { highlight_line } from '@/lib/highlight';
     import { xsrf_headers } from '@/lib/http';
-    import { load_rust_parser, rust_to_python } from '@/lib/mapper/rust_to_python';
+    import { load_rust_parser, render_rust, type RenderedFile } from '@/lib/mapper/rust_to_python';
     import { render_markdown } from '@/lib/markdown';
+    import { pin_file_offset } from '@/lib/scroll';
     import { close_tab, open_tab, pin_tab, tab_labels, type OpenTabOptions, type TabState } from '@/lib/tabs';
-    import type { BlobResponse, GitHubPullDetail, GitHubPullFile, Repository, User } from '@/lib/types';
+    import type {
+        BlobResponse,
+        GitHubPullComment,
+        GitHubPullDetail,
+        GitHubPullFile,
+        PullStack,
+        Repository,
+        User,
+    } from '@/lib/types';
 
     let {
         repository,
@@ -18,7 +36,9 @@
         files,
         auto_viewed_paths,
         viewed_paths = [],
+        changed_since_viewed_shas = {},
         pull_node_id = null,
+        stack = null,
         user,
         github_connected = true,
     }: {
@@ -27,13 +47,18 @@
         files: GitHubPullFile[];
         auto_viewed_paths: string[];
         viewed_paths?: string[];
+        changed_since_viewed_shas?: Record<string, string>;
         pull_node_id?: string | null;
+        stack?: PullStack | null;
         user?: User | null;
         github_connected?: boolean;
     } = $props();
 
-    const OVERVIEW_TAB = '__overview__';
+    type Language = 'python' | 'rust';
+    type SavedPosition = { path: string; offset: number; head_sha: string };
 
+    const OVERVIEW_TAB = '__overview__';
+    const DIFFSTAT_BLOCKS = 5;
     const PR_FILTERS = [
         { id: 'all', label: 'All' },
         { id: 'unviewed', label: 'Unviewed' },
@@ -41,219 +66,374 @@
         { id: 'flagged', label: 'Flagged' },
     ] as const;
 
-    type SavedPrView = {
-        ide_mode?: boolean;
-        active?: string;
-        scroll_top?: number;
-    };
+    function read_ls<T>(key: string, fallback: T): T {
+        if (typeof localStorage === 'undefined') return fallback;
+        try {
+            const raw = localStorage.getItem(key);
+            return raw ? (JSON.parse(raw) as T) : fallback;
+        } catch {
+            return fallback;
+        }
+    }
 
-    let ide_mode = $state(true);
-    let sidebar_open = $state(true);
+    function write_ls(key: string, value: unknown): void {
+        if (typeof localStorage === 'undefined') return;
+        try {
+            localStorage.setItem(key, JSON.stringify(value));
+        } catch {
+            // ignore quota errors
+        }
+    }
+
+    function read_url_file(): string | undefined {
+        if (typeof window === 'undefined') return undefined;
+        return new URLSearchParams(window.location.search).get('file') ?? undefined;
+    }
+
+    function sync_url_file(path: string | undefined): void {
+        if (typeof window === 'undefined' || !path || path === OVERVIEW_TAB) return;
+        const url = new URL(window.location.href);
+        if (url.searchParams.get('file') === path) return;
+        url.searchParams.set('file', path);
+        window.history.replaceState(window.history.state, '', url.toString());
+    }
+
+    let narrow = $state(typeof window !== 'undefined' ? window.innerWidth < 900 : false);
+    let ide_mode = $state(read_ls<boolean>('capisce:pr:ide-mode', false));
+    let global_language = $state<Language>(read_ls<Language>('capisce:pr:language', 'python'));
+    let chosen_layout = $state<DiffLayout>(read_ls<DiffLayout>('capisce:pr:layout', 'split'));
+    let sidebar_open = $state(read_ls<boolean>('capisce:pr:sidebar', true));
+    let drawer_open = $state(false);
+    let settings_open = $state(false);
+    let stack_open = $state(false);
+    let open_file_menu = $state<string | null>(null);
+    let description_open = $state(false);
+
     let search = $state('');
     let status_filter = $state<'all' | 'unviewed' | 'viewed' | 'flagged'>('all');
     let tab_state = $state<TabState>({ tabs: [OVERVIEW_TAB], active: OVERVIEW_TAB });
     let viewed = $state<Record<string, boolean>>({});
     let flagged = $state<Record<string, boolean>>({});
+    let file_languages = $state<Record<string, Language>>({});
+    let manual_expanded = $state<Record<string, boolean>>({});
+    let full_file_mode = $state<Record<string, boolean>>({});
+    let since_viewed_mode = $state<Record<string, boolean>>({});
+    let show_deleted_file = $state<Record<string, boolean>>({});
+    let copied_path = $state<string | null>(null);
+    let pins = $state<Record<string, string[]>>({});
+    let reviewed_items = $state<Record<string, string[]>>({});
+    let hidden_items = $state<Record<string, string[]>>({});
+    let comments = $state<GitHubPullComment[]>([]);
+
     let initialized_for = $state<number | null>(null);
     let active_scroll_file = $state<string | undefined>(undefined);
-    let restoring_scroll = $state(false);
     let all_files_el = $state<HTMLDivElement | null>(null);
+    let all_files_inner_el = $state<HTMLDivElement | null>(null);
     let diff_scroll_el = $state<HTMLDivElement | null>(null);
-    let show_raw_diff = $state(false);
-    let pseudo_diffs = $state<Record<string, DiffLine[]>>({});
-    let pseudo_loading = $state<Record<string, boolean>>({});
-    const in_flight_pseudo = new Set<string>();
+    let tree_scroll_el = $state<HTMLDivElement | null>(null);
+
+    // Raw file cache: `${sha}:${path}` -> string
+    let blob_cache = $state<Record<string, string>>({});
+    // Rendered pseudocode cache: `${sha}:${path}` -> RenderedFile
+    let rendered_cache = $state<Record<string, RenderedFile>>({});
+    let loading_files = $state<Record<string, boolean>>({});
+    const in_flight_loads = new Set<string>();
+
+    // Hover symbol popover state
+    let hovered_symbol = $state<{ symbol: SymbolInfo; anchor: DOMRect; pinned: boolean } | null>(null);
+    let symbol_hide_timer: ReturnType<typeof setTimeout> | null = null;
+    let save_pos_timer: ReturnType<typeof setTimeout> | null = null;
+
+    let pr_key = $derived(`${repository.owner}/${repository.name}#${pull.number}`);
+    let flag_storage_key = $derived(`capisce:pr-flags:${pr_key}`);
+    let viewed_storage_key = $derived(`capisce:pr-viewed:${pr_key}:${pull.head_sha}`);
+    let pos_storage_key = $derived(`capisce:pr-pos:${pr_key}`);
+    let tabs_storage_key = $derived(`capisce:pr-tabs:${pr_key}`);
+    let pins_storage_key = $derived(`capisce:pr-pins:${pr_key}`);
+    let reviewed_items_key = $derived(`capisce:pr-reviewed-items:${pr_key}`);
+    let hidden_items_key = $derived(`capisce:pr-hidden-items:${pr_key}`);
+    let folder_storage_key = $derived(`capisce:pr-folders:${pr_key}`);
+
+    let all_paths = $derived(files.map((file) => file.filename));
+    let has_rust = $derived(files.some((file) => file.filename.endsWith('.rs')));
+    let effective_layout = $derived<DiffLayout>(narrow ? 'unified' : chosen_layout);
 
     async function fetch_blob_raw(git_ref: string, path: string): Promise<string> {
+        const key = `${git_ref}:${path}`;
+        if (blob_cache[key] !== undefined) return blob_cache[key]!;
         const response = await fetch(
             `/api/github/${encodeURIComponent(repository.owner)}/${encodeURIComponent(repository.name)}/blob?git_ref=${encodeURIComponent(git_ref)}&path=${encodeURIComponent(path)}`,
         );
         if (!response.ok) return '';
         const data = (await response.json()) as BlobResponse;
+        blob_cache = { ...blob_cache, [key]: data.raw };
         return data.raw;
     }
 
-    async function load_pseudocode_diff(file: GitHubPullFile) {
-        if (!file.filename.endsWith('.rs')) return;
-        if (pseudo_diffs[file.filename] || in_flight_pseudo.has(file.filename)) return;
-        in_flight_pseudo.add(file.filename);
-        pseudo_loading = { ...pseudo_loading, [file.filename]: true };
+    async function ensure_file_loaded(file: GitHubPullFile, base_override?: string) {
+        const base_sha = base_override ?? pull.base_sha;
+        const load_key = `${base_sha}:${pull.head_sha}:${file.filename}`;
+        if (in_flight_loads.has(load_key)) return;
+        const base_path = base_override ? file.filename : (file.previous_filename ?? file.filename);
+        const need_base = file.status !== 'added' && blob_cache[`${base_sha}:${base_path}`] === undefined;
+        const need_head = file.status !== 'removed' && blob_cache[`${pull.head_sha}:${file.filename}`] === undefined;
+        const is_rs = file.filename.endsWith('.rs');
+        const need_render_head =
+            is_rs && file.status !== 'removed' && rendered_cache[`${pull.head_sha}:${file.filename}`] === undefined;
+        const need_render_base =
+            is_rs && file.status !== 'added' && rendered_cache[`${base_sha}:${base_path}`] === undefined;
+
+        if (!need_base && !need_head && !need_render_head && !need_render_base) return;
+
+        in_flight_loads.add(load_key);
+        loading_files = { ...loading_files, [file.filename]: true };
         try {
             const [base_raw, head_raw] = await Promise.all([
-                file.status === 'added'
-                    ? Promise.resolve('')
-                    : fetch_blob_raw(pull.base_sha, file.previous_filename ?? file.filename),
-                file.status === 'removed'
-                    ? Promise.resolve('')
-                    : fetch_blob_raw(pull.head_sha, file.filename),
+                file.status === 'added' ? Promise.resolve('') : fetch_blob_raw(base_sha, base_path),
+                file.status === 'removed' ? Promise.resolve('') : fetch_blob_raw(pull.head_sha, file.filename),
             ]);
-            await load_rust_parser();
-            const old_py = base_raw ? rust_to_python(base_raw) : '';
-            const new_py = head_raw ? rust_to_python(head_raw) : '';
-            const lines = diff_texts(file.filename, old_py, new_py);
-            pseudo_diffs = { ...pseudo_diffs, [file.filename]: lines };
+            if (is_rs) {
+                await load_rust_parser();
+                const updates: Record<string, RenderedFile> = {};
+                if (base_raw && !rendered_cache[`${base_sha}:${base_path}`]) {
+                    updates[`${base_sha}:${base_path}`] = render_rust(base_raw);
+                }
+                if (head_raw && !rendered_cache[`${pull.head_sha}:${file.filename}`]) {
+                    updates[`${pull.head_sha}:${file.filename}`] = render_rust(head_raw);
+                }
+                if (Object.keys(updates).length > 0) {
+                    rendered_cache = { ...rendered_cache, ...updates };
+                }
+            }
         } catch {
-            // fall back to raw GitHub patch if parser or fetch fails
+            // Fall back to GitHub patch if fetch/parse fails
         } finally {
-            in_flight_pseudo.delete(file.filename);
-            pseudo_loading = { ...pseudo_loading, [file.filename]: false };
+            in_flight_loads.delete(load_key);
+            loading_files = { ...loading_files, [file.filename]: false };
         }
     }
 
-    function diff_lines_for(file: GitHubPullFile): DiffLine[] {
-        if (!show_raw_diff && file.filename.endsWith('.rs') && pseudo_diffs[file.filename]) {
-            return pseudo_diffs[file.filename] ?? [];
-        }
-        return file.patch ? parse_patch(file.patch) : [];
+    function file_language(path: string): Language {
+        return file_languages[path] ?? global_language;
     }
 
+    function is_file_expanded(path: string): boolean {
+        if (manual_expanded[path] !== undefined) return manual_expanded[path]!;
+        return !viewed[path];
+    }
+
+    function toggle_file_expanded(path: string) {
+        manual_expanded = { ...manual_expanded, [path]: !is_file_expanded(path) };
+    }
+
+    function built_diff_for(file: GitHubPullFile): BuiltFileDiff {
+        const lang = file_language(file.filename);
+        const is_rs = file.filename.endsWith('.rs');
+        const full = Boolean(full_file_mode[file.filename]);
+        const since_sha = since_viewed_mode[file.filename] ? changed_since_viewed_shas[file.filename] : undefined;
+        const base_sha = since_sha ?? pull.base_sha;
+        const base_path = since_sha ? file.filename : (file.previous_filename ?? file.filename);
+
+        const base_raw = file.status === 'added' ? '' : blob_cache[`${base_sha}:${base_path}`];
+        const head_raw = file.status === 'removed' ? '' : blob_cache[`${pull.head_sha}:${file.filename}`];
+        const have_blobs = base_raw !== undefined && head_raw !== undefined;
+
+        if (have_blobs && (full || since_sha || (is_rs && lang === 'python'))) {
+            const old_rendered =
+                is_rs && lang === 'python' && base_raw
+                    ? (rendered_cache[`${base_sha}:${base_path}`] ?? null)
+                    : null;
+            const new_rendered =
+                is_rs && lang === 'python' && head_raw
+                    ? (rendered_cache[`${pull.head_sha}:${file.filename}`] ?? null)
+                    : null;
+            return build_rich_diff({
+                filename: file.filename,
+                base_raw,
+                head_raw,
+                old_rendered,
+                new_rendered,
+                full,
+            });
+        }
+
+        if (file.patch) {
+            return { hunks: parse_patch_to_hunks(file.patch), items: {} };
+        }
+        return { hunks: [], items: {} };
+    }
+
+    let head_rendered_map = $derived.by(() => {
+        const prefix = `${pull.head_sha}:`;
+        const map: Record<string, RenderedFile> = {};
+        for (const [k, v] of Object.entries(rendered_cache)) {
+            if (k.startsWith(prefix)) map[k.slice(prefix.length)] = v;
+        }
+        return map;
+    });
+
+    let symbols = $derived(
+        build_symbol_index(head_rendered_map, repository.owner, repository.name, pull.head_sha),
+    );
+
+    let comments_by_path = $derived.by(() => {
+        const map = new Map<string, GitHubPullComment[]>();
+        for (const comment of comments) {
+            map.set(comment.path, [...(map.get(comment.path) ?? []), comment]);
+        }
+        return map;
+    });
+
+    // Load blobs & pseudocode for active IDE file or visible/expanded All Files
     $effect(() => {
-        if (show_raw_diff) return;
         if (ide_mode) {
-            if (active_file?.filename.endsWith('.rs')) {
-                void load_pseudocode_diff(active_file);
+            if (active_file) {
+                void ensure_file_loaded(active_file);
             }
         } else {
             for (const file of filtered_files) {
-                if (file.filename.endsWith('.rs') && !viewed[file.filename]) {
-                    void load_pseudocode_diff(file);
+                if (!is_file_expanded(file.filename)) continue;
+                const since_sha = since_viewed_mode[file.filename] ? changed_since_viewed_shas[file.filename] : undefined;
+                if (
+                    (file.filename.endsWith('.rs') && file_language(file.filename) === 'python') ||
+                    full_file_mode[file.filename] ||
+                    since_sha
+                ) {
+                    void ensure_file_loaded(file, since_sha);
                 }
             }
         }
     });
 
-    let flag_storage_key = $derived(`capisce:pr-flags:${repository.owner}/${repository.name}#${pull.number}`);
-    let viewed_storage_key = $derived(
-        `capisce:pr-viewed:${repository.owner}/${repository.name}#${pull.number}:${pull.head_sha}`,
-    );
-    let view_storage_key = $derived(`capisce:pr-view:${repository.owner}/${repository.name}#${pull.number}`);
-    let all_paths = $derived(files.map((file) => file.filename));
+    // Initialize state when PR changes
+    $effect(() => {
+        if (initialized_for === pull.number) return;
+        initialized_for = pull.number;
 
-    function save_view_state(scroll_top?: number) {
-        if (typeof sessionStorage === 'undefined') return;
-        const current_scroll =
-            scroll_top ?? (ide_mode ? diff_scroll_el?.scrollTop : all_files_el?.scrollTop) ?? 0;
-        const payload: SavedPrView = {
-            ide_mode,
-            active: ide_mode ? tab_state.active : active_scroll_file,
-            scroll_top: current_scroll,
-        };
-        try {
-            sessionStorage.setItem(view_storage_key, JSON.stringify(payload));
-        } catch {
-            // ignore storage errors
+        const initial: Record<string, boolean> = {};
+        if (!user) {
+            Object.assign(initial, read_ls<Record<string, boolean>>(viewed_storage_key, {}));
         }
-    }
+        for (const path of auto_viewed_paths) initial[path] = true;
+        for (const path of viewed_paths) initial[path] = true;
+        viewed = initial;
 
-    function update_active_scroll_file() {
+        flagged = read_ls<Record<string, boolean>>(flag_storage_key, {});
+        pins = read_ls<Record<string, string[]>>(pins_storage_key, {});
+        reviewed_items = read_ls<Record<string, string[]>>(reviewed_items_key, {});
+        hidden_items = read_ls<Record<string, string[]>>(hidden_items_key, {});
+
+        const valid_paths = new Set(files.map((f) => f.filename));
+        const saved_tabs = read_ls<TabState>(tabs_storage_key, { tabs: [OVERVIEW_TAB], active: OVERVIEW_TAB });
+        const url_file = read_url_file();
+        const saved_pos = read_ls<SavedPosition | null>(pos_storage_key, null);
+        const fresh_pos = saved_pos && saved_pos.head_sha === pull.head_sha ? saved_pos : null;
+        const target_file =
+            (url_file && valid_paths.has(url_file) ? url_file : undefined) ??
+            (fresh_pos?.path && valid_paths.has(fresh_pos.path) ? fresh_pos.path : undefined);
+
+        const cleaned_tabs = saved_tabs.tabs.filter((t) => t === OVERVIEW_TAB || valid_paths.has(t));
+        if (!cleaned_tabs.includes(OVERVIEW_TAB)) cleaned_tabs.unshift(OVERVIEW_TAB);
+        if (target_file && !cleaned_tabs.includes(target_file)) cleaned_tabs.push(target_file);
+        const active_tab =
+            target_file ??
+            (saved_tabs.active && cleaned_tabs.includes(saved_tabs.active) ? saved_tabs.active : cleaned_tabs[0]);
+        tab_state = { tabs: cleaned_tabs, active: active_tab };
+        active_scroll_file = target_file ?? files[0]?.filename;
+
+        // Fetch GitHub PR review comments
+        void fetch(
+            `/api/github/${encodeURIComponent(repository.owner)}/${encodeURIComponent(repository.name)}/pull/${pull.number}/comments`,
+        )
+            .then((r) => (r.ok ? (r.json() as Promise<GitHubPullComment[]>) : []))
+            .then((loaded) => {
+                comments = loaded;
+            })
+            .catch(() => {
+                comments = [];
+            });
+
+        // Restore reading position with ResizeObserver pinning in All Files mode
+        if (!ide_mode && target_file) {
+            const offset = fresh_pos && fresh_pos.path === target_file ? fresh_pos.offset : 0;
+            void tick().then(() => {
+                if (all_files_el) {
+                    pin_file_offset(all_files_el, target_file, offset, all_files_inner_el);
+                }
+            });
+        }
+    });
+
+    // Persist IDE tabs
+    $effect(() => {
+        if (initialized_for === pull.number) {
+            write_ls(tabs_storage_key, tab_state);
+            if (ide_mode && tab_state.active && tab_state.active !== OVERVIEW_TAB) {
+                sync_url_file(tab_state.active);
+            }
+        }
+    });
+
+    // Auto-scroll sidebar to keep active file visible
+    $effect(() => {
+        const current = ide_mode ? tab_state.active : active_scroll_file;
+        if (!current || !tree_scroll_el) return;
+        const row = tree_scroll_el.querySelector<HTMLElement>(`[data-tree-path="${CSS.escape(current)}"]`);
+        if (!row) return;
+        const container_rect = tree_scroll_el.getBoundingClientRect();
+        const row_rect = row.getBoundingClientRect();
+        if (row_rect.top < container_rect.top + 32) {
+            tree_scroll_el.scrollTop -= container_rect.top + 32 - row_rect.top + 8;
+        } else if (row_rect.bottom > container_rect.bottom) {
+            tree_scroll_el.scrollTop += row_rect.bottom - container_rect.bottom + 8;
+        }
+    });
+
+    function handle_all_files_scroll() {
         if (!all_files_el) return;
         const container_top = all_files_el.getBoundingClientRect().top;
-        let current: string | undefined;
+        let current_card: HTMLElement | null = null;
+        let current_path: string | undefined;
         for (const file of filtered_files) {
             const card = document.getElementById(`diff-${file.filename}`);
             if (!card) continue;
-            if (card.getBoundingClientRect().top - container_top <= 48) {
-                current = file.filename;
+            if (card.getBoundingClientRect().top - container_top <= 64) {
+                current_card = card;
+                current_path = file.filename;
             } else {
                 break;
             }
         }
-        active_scroll_file = current;
-        save_view_state(all_files_el.scrollTop);
-    }
-
-    $effect(() => {
-        if (initialized_for !== pull.number) {
-            const initial: Record<string, boolean> = {};
-            if (!user && typeof localStorage !== 'undefined') {
-                try {
-                    const raw = localStorage.getItem(viewed_storage_key);
-                    if (raw) {
-                        Object.assign(initial, JSON.parse(raw) as Record<string, boolean>);
-                    }
-                } catch {
-                    // ignore storage errors
-                }
-            }
-            for (const path of auto_viewed_paths) {
-                initial[path] = true;
-            }
-            for (const path of viewed_paths) {
-                initial[path] = true;
-            }
-            viewed = initial;
-
-            let saved: SavedPrView | null = null;
-            if (typeof sessionStorage !== 'undefined') {
-                try {
-                    const raw = sessionStorage.getItem(view_storage_key);
-                    saved = raw ? (JSON.parse(raw) as SavedPrView) : null;
-                } catch {
-                    saved = null;
-                }
-            }
-
-            if (typeof saved?.ide_mode === 'boolean') {
-                ide_mode = saved.ide_mode;
-            }
-            if (saved?.active && saved.active !== OVERVIEW_TAB && files.some((f) => f.filename === saved.active)) {
-                tab_state = { tabs: [OVERVIEW_TAB, saved.active], active: saved.active };
-                active_scroll_file = saved.active;
-            } else {
-                tab_state = { tabs: [OVERVIEW_TAB], active: OVERVIEW_TAB };
-                active_scroll_file = undefined;
-            }
-
-            if (typeof localStorage !== 'undefined') {
-                try {
-                    const raw = localStorage.getItem(flag_storage_key);
-                    flagged = raw ? (JSON.parse(raw) as Record<string, boolean>) : {};
-                } catch {
-                    flagged = {};
-                }
-            }
-            initialized_for = pull.number;
-
-            const target_scroll = saved?.scroll_top ?? 0;
-            const target_file = saved?.active;
-            if (target_scroll > 0 || (!ide_mode && target_file)) {
-                restoring_scroll = true;
-                void tick().then(() => {
-                    const el = ide_mode ? diff_scroll_el : all_files_el;
-                    if (el && target_scroll > 0) {
-                        el.scrollTop = target_scroll;
-                    } else if (!ide_mode && target_file) {
-                        document.getElementById(`diff-${target_file}`)?.scrollIntoView({ behavior: 'instant', block: 'start' });
-                    }
-                    restoring_scroll = false;
-                });
-            }
+        if (current_path) {
+            active_scroll_file = current_path;
         }
-    });
+        if (save_pos_timer) clearTimeout(save_pos_timer);
+        save_pos_timer = setTimeout(() => {
+            if (!current_card || !current_path || !all_files_el) return;
+            const offset = all_files_el.getBoundingClientRect().top - current_card.getBoundingClientRect().top;
+            write_ls(pos_storage_key, { path: current_path, offset: Math.max(0, offset), head_sha: pull.head_sha });
+            sync_url_file(current_path);
+        }, 300);
+    }
 
     function toggle_flag(path: string) {
         const next = { ...flagged, [path]: !flagged[path] };
         if (!next[path]) delete next[path];
         flagged = next;
-        if (typeof localStorage !== 'undefined') {
-            try {
-                localStorage.setItem(flag_storage_key, JSON.stringify(next));
-            } catch {
-                // ignore storage quota errors
-            }
-        }
+        write_ls(flag_storage_key, next);
     }
 
     let filtered_files = $derived.by(() => {
-        const needle = search.trim().toLowerCase();
+        const words = search.trim().toLowerCase().split(/\s+/).filter(Boolean);
         return files.filter((file) => {
             const is_viewed = Boolean(viewed[file.filename]);
             const is_flagged = Boolean(flagged[file.filename]);
             if (status_filter === 'unviewed' && is_viewed) return false;
             if (status_filter === 'viewed' && !is_viewed) return false;
             if (status_filter === 'flagged' && !is_flagged) return false;
-            if (!needle) return true;
-            return file.filename.toLowerCase().includes(needle);
+            if (words.length === 0) return true;
+            const lower = file.filename.toLowerCase();
+            return words.every((w) => lower.includes(w));
         });
     });
 
@@ -262,6 +442,7 @@
             path: file.filename,
             viewed: Boolean(viewed[file.filename]),
             flagged: Boolean(flagged[file.filename]),
+            changed: Boolean(changed_since_viewed_shas[file.filename]),
             status: file.status,
             additions: file.additions,
             deletions: file.deletions,
@@ -269,6 +450,7 @@
     );
 
     let viewed_count = $derived(files.filter((file) => Boolean(viewed[file.filename])).length);
+    let flagged_count = $derived(files.filter((file) => Boolean(flagged[file.filename])).length);
     let file_tabs = $derived(tab_state.tabs.filter((tab) => tab !== OVERVIEW_TAB));
     let labels = $derived(tab_labels(file_tabs));
     let active_file = $derived(
@@ -288,20 +470,58 @@
     );
 
     function select_file(filename: string, options: OpenTabOptions = {}) {
+        drawer_open = false;
         if (ide_mode) {
             tab_state = open_tab(tab_state, filename, options);
-            save_view_state(0);
-        } else {
-            active_scroll_file = filename;
-            const target = document.getElementById(`diff-${filename}`);
-            target?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-            save_view_state();
+            sync_url_file(filename);
+            return;
         }
+        if (!filtered_files.some((f) => f.filename === filename)) {
+            status_filter = 'all';
+            search = '';
+        }
+        active_scroll_file = filename;
+        sync_url_file(filename);
+        void tick().then(() => {
+            if (all_files_el) {
+                pin_file_offset(all_files_el, filename, 0, all_files_inner_el);
+            }
+        });
     }
 
     function toggle_ide_mode() {
         ide_mode = !ide_mode;
-        save_view_state(0);
+        write_ls('capisce:pr:ide-mode', ide_mode);
+        if (ide_mode && (!tab_state.active || tab_state.active === OVERVIEW_TAB)) {
+            const seed = active_scroll_file ?? filtered_files[0]?.filename ?? files[0]?.filename;
+            if (seed) tab_state = open_tab(tab_state, seed);
+        } else if (!ide_mode && active_file) {
+            const path = active_file.filename;
+            active_scroll_file = path;
+            void tick().then(() => {
+                if (all_files_el) pin_file_offset(all_files_el, path, 0, all_files_inner_el);
+            });
+        }
+    }
+
+    function toggle_sidebar() {
+        if (narrow) {
+            drawer_open = !drawer_open;
+        } else {
+            sidebar_open = !sidebar_open;
+            write_ls('capisce:pr:sidebar', sidebar_open);
+        }
+    }
+
+    function set_global_lang(lang: Language) {
+        global_language = lang;
+        file_languages = {};
+        write_ls('capisce:pr:language', lang);
+    }
+
+    function set_layout_mode(layout: DiffLayout) {
+        chosen_layout = layout;
+        write_ls('capisce:pr:layout', layout);
     }
 
     function pin_file(filename: string) {
@@ -314,13 +534,7 @@
     }
 
     function persist_viewed_remote(paths: string[], mark_viewed: boolean) {
-        if (typeof localStorage !== 'undefined') {
-            try {
-                localStorage.setItem(viewed_storage_key, JSON.stringify(viewed));
-            } catch {
-                // ignore storage errors
-            }
-        }
+        write_ls(viewed_storage_key, viewed);
         if (!user || paths.length === 0) return;
         void fetch(
             `/api/github/${encodeURIComponent(repository.owner)}/${encodeURIComponent(repository.name)}/pull/${pull.number}/viewed`,
@@ -340,18 +554,252 @@
     function toggle_viewed(filename: string) {
         const mark_viewed = !viewed[filename];
         viewed = { ...viewed, [filename]: mark_viewed };
+        manual_expanded = { ...manual_expanded, [filename]: !mark_viewed };
         persist_viewed_remote([filename], mark_viewed);
     }
 
     function toggle_folder_viewed(paths: string[], mark_viewed: boolean) {
         const next = { ...viewed };
+        const next_exp = { ...manual_expanded };
         for (const path of paths) {
             next[path] = mark_viewed;
+            next_exp[path] = !mark_viewed;
         }
         viewed = next;
+        manual_expanded = next_exp;
         persist_viewed_remote(paths, mark_viewed);
     }
+
+    function toggled_list(list: string[], key: string): string[] {
+        return list.includes(key) ? list.filter((k) => k !== key) : [...list, key];
+    }
+
+    function toggle_pin_item(path: string, key: string) {
+        const next = { ...pins, [path]: toggled_list(pins[path] ?? [], key) };
+        pins = next;
+        write_ls(pins_storage_key, next);
+    }
+
+    function clear_pins_for(path: string) {
+        const next = { ...pins, [path]: [] };
+        pins = next;
+        write_ls(pins_storage_key, next);
+    }
+
+    function toggle_reviewed_item(path: string, key: string) {
+        const was_reviewed = (reviewed_items[path] ?? []).includes(key);
+        const next_rev = { ...reviewed_items, [path]: toggled_list(reviewed_items[path] ?? [], key) };
+        reviewed_items = next_rev;
+        write_ls(reviewed_items_key, next_rev);
+        if (was_reviewed) {
+            const next_hid = { ...hidden_items, [path]: (hidden_items[path] ?? []).filter((k) => k !== key) };
+            hidden_items = next_hid;
+            write_ls(hidden_items_key, next_hid);
+        }
+    }
+
+    function hide_reviewed_item(path: string, key: string) {
+        const rev_list = reviewed_items[path] ?? [];
+        if (!rev_list.includes(key)) {
+            const next_rev = { ...reviewed_items, [path]: [...rev_list, key] };
+            reviewed_items = next_rev;
+            write_ls(reviewed_items_key, next_rev);
+        }
+        const hid_list = hidden_items[path] ?? [];
+        if (!hid_list.includes(key)) {
+            const next_hid = { ...hidden_items, [path]: [...hid_list, key] };
+            hidden_items = next_hid;
+            write_ls(hidden_items_key, next_hid);
+        }
+    }
+
+    function expand_reviewed_item(path: string, key: string) {
+        const next_hid = { ...hidden_items, [path]: (hidden_items[path] ?? []).filter((k) => k !== key) };
+        hidden_items = next_hid;
+        write_ls(hidden_items_key, next_hid);
+    }
+
+    async function copy_file_path(path: string) {
+        try {
+            await navigator.clipboard.writeText(path);
+            copied_path = path;
+            setTimeout(() => {
+                if (copied_path === path) copied_path = null;
+            }, 1500);
+        } catch {
+            // ignore clipboard failure
+        }
+    }
+
+    async function add_pr_comment(
+        path: string,
+        input: { line: number; side: 'LEFT' | 'RIGHT'; body: string; in_reply_to?: number },
+    ) {
+        const res = await fetch(
+            `/api/github/${encodeURIComponent(repository.owner)}/${encodeURIComponent(repository.name)}/pull/${pull.number}/comments`,
+            {
+                method: 'POST',
+                headers: xsrf_headers({ 'content-type': 'application/json' }),
+                body: JSON.stringify({
+                    ...input,
+                    path,
+                    commit_id: pull.head_sha,
+                }),
+            },
+        );
+        if (!res.ok) throw new Error(`Failed to post comment (${res.status})`);
+        const created = (await res.json()) as GitHubPullComment;
+        comments = [...comments, created];
+    }
+
+    function show_symbol_popover(symbol: SymbolInfo, anchor: DOMRect, pinned: boolean) {
+        if (symbol_hide_timer) clearTimeout(symbol_hide_timer);
+        hovered_symbol = { symbol, anchor, pinned: pinned || (hovered_symbol?.pinned ?? false) };
+    }
+
+    function hide_symbol_soon() {
+        if (symbol_hide_timer) clearTimeout(symbol_hide_timer);
+        symbol_hide_timer = setTimeout(() => {
+            if (hovered_symbol && !hovered_symbol.pinned) hovered_symbol = null;
+        }, 180);
+    }
+
+    function jump_to_symbol(def: SymbolDefinition) {
+        hovered_symbol = null;
+        if (!files.some((f) => f.filename === def.path)) {
+            window.open(def.github_url, '_blank', 'noopener');
+            return;
+        }
+        manual_expanded = { ...manual_expanded, [def.path]: true };
+        select_file(def.path);
+        void tick().then(() => {
+            const container = ide_mode ? diff_scroll_el : document.getElementById(`diff-${def.path}`);
+            const rows = [...(container?.querySelectorAll<HTMLElement>('tr[data-line]') ?? [])];
+            const target = rows.find((r) => Number(r.dataset.line) >= def.line) ?? rows.at(-1);
+            if (!target) return;
+            target.scrollIntoView({ block: 'center', behavior: 'smooth' });
+            target.classList.add('revealed');
+            setTimeout(() => target.classList.remove('revealed'), 2200);
+        });
+    }
+
+    function diffstat_blocks(additions: number, deletions: number): ('added' | 'deleted' | 'neutral')[] {
+        const total = additions + deletions;
+        let added = additions;
+        let deleted = deletions;
+        if (total > DIFFSTAT_BLOCKS) {
+            added = Math.round((additions / total) * DIFFSTAT_BLOCKS);
+            deleted = DIFFSTAT_BLOCKS - added;
+        }
+        return Array.from({ length: DIFFSTAT_BLOCKS }, (_, i) =>
+            i < added ? 'added' : i < added + deleted ? 'deleted' : 'neutral',
+        );
+    }
+
+    // Keyboard navigation: j/k (next/prev change block), Shift+J/K (next/prev file), Meta+W (close active file tab in IDE mode)
+    function is_typing_target(target: EventTarget | null): boolean {
+        if (!(target instanceof HTMLElement)) return false;
+        const tag = target.tagName;
+        return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target.isContentEditable;
+    }
+
+    function jump_change_block(direction: 1 | -1) {
+        if (!all_files_el) return;
+        const blocks = [...all_files_el.querySelectorAll<HTMLElement>('tr[data-change-block="true"]')];
+        if (blocks.length === 0) return;
+        const container_top = all_files_el.getBoundingClientRect().top;
+        const anchor_y = container_top + 110;
+
+        let target: HTMLElement | undefined;
+        if (direction === 1) {
+            target = blocks.find((el) => el.getBoundingClientRect().top > anchor_y + 4);
+        } else {
+            for (let i = blocks.length - 1; i >= 0; i--) {
+                if (blocks[i]!.getBoundingClientRect().top < anchor_y - 4) {
+                    target = blocks[i];
+                    break;
+                }
+            }
+        }
+        if (!target) return;
+        const target_rect = target.getBoundingClientRect();
+        all_files_el.scrollTo({
+            top: all_files_el.scrollTop + (target_rect.top - container_top) - 96,
+            behavior: 'smooth',
+        });
+        target.classList.add('nav-highlight');
+        setTimeout(() => target.classList.remove('nav-highlight'), 900);
+    }
+
+    function jump_file(direction: 1 | -1) {
+        if (filtered_files.length === 0) return;
+        const idx = active_scroll_file
+            ? filtered_files.findIndex((f) => f.filename === active_scroll_file)
+            : -1;
+        const next_idx =
+            idx < 0
+                ? 0
+                : Math.max(0, Math.min(filtered_files.length - 1, idx + direction));
+        const next_file = filtered_files[next_idx];
+        if (next_file) select_file(next_file.filename);
+    }
+
+    function handle_window_keydown(event: KeyboardEvent) {
+        // Meta+W in IDE mode closes active file tab; Shift+Meta+W is NOT prevented (closes browser tab)
+        if (
+            ide_mode &&
+            event.metaKey &&
+            !event.shiftKey &&
+            !event.ctrlKey &&
+            !event.altKey &&
+            event.key.toLowerCase() === 'w'
+        ) {
+            if (tab_state.active && tab_state.active !== OVERVIEW_TAB) {
+                event.preventDefault();
+                tab_state = close_tab(tab_state, tab_state.active);
+            }
+            return;
+        }
+
+        if (is_typing_target(event.target)) return;
+        if (event.metaKey || event.ctrlKey || event.altKey) return;
+
+        // File list ("All files") mode shortcuts: j/k for next/prev change, Shift+J/K for next/prev file
+        if (!ide_mode) {
+            if (event.shiftKey && (event.key === 'J' || event.key === 'K')) {
+                event.preventDefault();
+                jump_file(event.key === 'J' ? 1 : -1);
+                return;
+            }
+            if (!event.shiftKey && (event.key === 'j' || event.key === 'k')) {
+                event.preventDefault();
+                jump_change_block(event.key === 'j' ? 1 : -1);
+                return;
+            }
+        }
+    }
+
+    let progress_circumference = 2 * Math.PI * 6;
+    let progress_dash = $derived(
+        files.length === 0 ? 0 : (viewed_count / files.length) * progress_circumference,
+    );
 </script>
+
+<svelte:window
+    onkeydown={handle_window_keydown}
+    onresize={() => {
+        narrow = window.innerWidth < 900;
+    }}
+    onpointerdown={(e) => {
+        const target = e.target as HTMLElement | null;
+        if (settings_open && !target?.closest('.settings-menu')) settings_open = false;
+        if (stack_open && !target?.closest('.stack-menu')) stack_open = false;
+        if (open_file_menu && !target?.closest('.file-kebab-menu')) open_file_menu = null;
+        if (hovered_symbol && !target?.closest('.symbol-popover') && !target?.closest('.symbol-ref')) {
+            hovered_symbol = null;
+        }
+    }}
+/>
 
 <svelte:head>
     <title>#{pull.number} {pull.title} · {repository.owner}/{repository.name} · Capisce Hub</title>
@@ -362,7 +810,7 @@
         type="button"
         class="mode-toggle"
         class:active={ide_mode}
-        title="Toggle IDE / All files mode (⌘I)"
+        title={ide_mode ? 'Switch to All files diff view (⌘I)' : 'Switch to IDE full-file view (⌘I)'}
         onclick={toggle_ide_mode}
     >
         {ide_mode ? 'IDE' : 'All files'}
@@ -370,24 +818,54 @@
     <a use:inertia href="/{repository.owner}/{repository.name}" class="repo-link">
         {repository.owner}/{repository.name}
     </a>
-    <span class="pr-badge" class:draft={pull.draft}>
-        #{pull.number} · {pull.draft ? 'Draft' : pull.state}
+    <span class="pr-badge" class:draft={pull.draft} class:closed={!pull.draft && pull.state !== 'open'}>
+        {pull.draft ? 'Draft' : pull.state === 'open' ? 'Open' : pull.state}
     </span>
-    <span class="branch-flow">
-        <code>{pull.head_ref}</code> → <code>{pull.base_ref}</code>
-    </span>
+    {#if stack}
+        <div class="stack-menu">
+            <button
+                type="button"
+                class="stack-chip"
+                title="Pull requests in this stack"
+                onclick={() => (stack_open = !stack_open)}
+            >
+                Stack {stack.position}/{stack.pulls.length}
+            </button>
+            {#if stack_open}
+                <div class="popover-menu stack-popover">
+                    <div class="popover-head">Stack ({stack.pulls.length} PRs)</div>
+                    {#each [...stack.pulls].reverse() as entry (entry.number)}
+                        <a
+                            use:inertia
+                            href="/{repository.owner}/{repository.name}/pull/{entry.number}"
+                            class="stack-item"
+                            class:current={entry.number === pull.number}
+                            onclick={() => (stack_open = false)}
+                        >
+                            <span class="stack-item-title">{entry.title}</span>
+                            <span class="stack-item-meta">#{entry.number} · {entry.head_ref}</span>
+                        </a>
+                    {/each}
+                    <div class="stack-base">Base: <code>{stack.base_branch}</code></div>
+                </div>
+            {/if}
+        </div>
+    {/if}
+    <a href={pull.html_url} target="_blank" rel="noreferrer" class="pr-number">#{pull.number}</a>
+    <span class="pr-title-bar" title={pull.title}>{pull.title}</span>
     <span class="spacer"></span>
-    <span class="stats">
-        <span class="stat-add">+{pull.additions}</span>
-        <span class="stat-del">−{pull.deletions}</span>
-        <span class="stat-viewed">{viewed_count}/{files.length} viewed</span>
-    </span>
     <a use:inertia={{ prefetch: 'hover' }} href="/{repository.owner}/{repository.name}/pulls" class="topbar-btn">
         Pull requests
     </a>
-    <a href={pull.html_url} target="_blank" rel="noreferrer" class="topbar-btn">
-        GitHub ↗
-    </a>
+    <button
+        type="button"
+        class="topbar-btn"
+        class:active={description_open}
+        title="Show PR description"
+        onclick={() => (description_open = !description_open)}
+    >
+        Description
+    </button>
     {#if user}
         {#if !github_connected}
             <a href="/auth/github/redirect" class="topbar-btn primary">Reconnect GitHub</a>
@@ -398,9 +876,9 @@
     {/if}
 </header>
 
-<div class="workbench" class:collapsed={!sidebar_open}>
-    {#if sidebar_open}
-        <aside class="sidebar">
+<div class="workbench" class:collapsed={!sidebar_open && !narrow}>
+    {#if (sidebar_open && !narrow) || (narrow && drawer_open)}
+        <aside class="sidebar" class:drawer={narrow}>
             <div class="sidebar-header">
                 <input type="search" placeholder="Filter changed files…" bind:value={search} />
                 <div class="filter-pills" role="group" aria-label="Filter changed files">
@@ -417,25 +895,28 @@
                     {/each}
                 </div>
             </div>
-            <div class="tree-scroll">
-                <div
-                    class="overview-row"
-                    class:active={ide_mode && tab_state.active === OVERVIEW_TAB}
-                >
-                    <button
-                        type="button"
-                        class="overview-btn"
-                        onclick={() => (tab_state = open_tab(tab_state, OVERVIEW_TAB))}
-                    >
-                        <span class="pr-pill">PR</span>
-                        <span>Overview</span>
-                    </button>
-                </div>
+            <div class="tree-scroll" bind:this={tree_scroll_el}>
+                {#if ide_mode}
+                    <div class="overview-row" class:active={tab_state.active === OVERVIEW_TAB}>
+                        <button
+                            type="button"
+                            class="overview-btn"
+                            onclick={() => {
+                                drawer_open = false;
+                                tab_state = open_tab(tab_state, OVERVIEW_TAB);
+                            }}
+                        >
+                            <span class="pr-pill">PR</span>
+                            <span>Overview</span>
+                        </button>
+                    </div>
+                {/if}
                 <FileTree
                     items={tree_items}
                     active={ide_mode ? tab_state.active : active_scroll_file}
                     can_track={true}
                     default_expand_all={true}
+                    storage_key={folder_storage_key}
                     force_expand={Boolean(search.trim()) || status_filter !== 'all'}
                     on_select={(path) => select_file(path)}
                     on_pin={pin_file}
@@ -445,55 +926,133 @@
                 />
             </div>
         </aside>
+        {#if narrow && drawer_open}
+            <button
+                type="button"
+                class="drawer-backdrop"
+                aria-label="Close file sidebar"
+                onclick={() => (drawer_open = false)}
+            ></button>
+        {/if}
     {/if}
 
     <section class="editor-area">
         {#if ide_mode}
             <div class="tabbar" role="tablist">
-                {#each tab_state.tabs as path (path)}
-                    {@const is_overview = path === OVERVIEW_TAB}
-                    {@const label = is_overview ? { name: `PR #${pull.number}` } : (labels.get(path) ?? { name: path })}
-                    <div
-                        role="tab"
-                        tabindex="0"
-                        aria-selected={tab_state.active === path}
-                        class="tab"
-                        class:active={tab_state.active === path}
-                        class:preview={!is_overview && tab_state.preview === path}
-                        onclick={() => (tab_state = open_tab(tab_state, path))}
-                        ondblclick={() => !is_overview && (tab_state = pin_tab(tab_state, path))}
-                        onkeydown={(event) => event.key === 'Enter' && (tab_state = open_tab(tab_state, path))}
-                    >
-                        <span>{label.name}</span>
-                        {#if !is_overview && label.folder}<span class="tab-folder">{label.folder}</span>{/if}
-                        {#if !is_overview}
-                            <button
-                                type="button"
-                                class="tab-close"
-                                aria-label="Close {label.name}"
-                                onclick={(event) => {
-                                    event.stopPropagation();
+                <button
+                    type="button"
+                    class="icon-btn sidebar-toggle"
+                    title="Toggle sidebar (⌘B)"
+                    onclick={toggle_sidebar}
+                >
+                    ☰
+                </button>
+                <div class="tabs-strip">
+                    {#each tab_state.tabs as path (path)}
+                        {@const is_overview = path === OVERVIEW_TAB}
+                        {@const label = is_overview ? { name: `PR #${pull.number}` } : (labels.get(path) ?? { name: path })}
+                        <div
+                            role="tab"
+                            tabindex="0"
+                            aria-selected={tab_state.active === path}
+                            class="tab"
+                            class:active={tab_state.active === path}
+                            class:viewed={!is_overview && Boolean(viewed[path])}
+                            class:preview={!is_overview && tab_state.preview === path}
+                            onclick={() => (tab_state = open_tab(tab_state, path))}
+                            ondblclick={() => !is_overview && (tab_state = pin_tab(tab_state, path))}
+                            onauxclick={(e) => {
+                                if (!is_overview && e.button === 1) {
+                                    e.preventDefault();
                                     tab_state = close_tab(tab_state, path);
-                                }}
-                            >
-                                ×
-                            </button>
-                        {/if}
-                    </div>
-                {/each}
+                                }
+                            }}
+                            onkeydown={(event) => event.key === 'Enter' && (tab_state = open_tab(tab_state, path))}
+                        >
+                            <span>{label.name}</span>
+                            {#if !is_overview && label.folder}<span class="tab-folder">{label.folder}</span>{/if}
+                            {#if !is_overview && flagged[path]}<span class="tab-flag" title="Flagged">⚑</span>{/if}
+                            {#if !is_overview && viewed[path]}<span class="tab-viewed" title="Viewed">✓</span>{/if}
+                            {#if !is_overview}
+                                <button
+                                    type="button"
+                                    class="tab-close"
+                                    aria-label="Close {label.name}"
+                                    onclick={(event) => {
+                                        event.stopPropagation();
+                                        tab_state = close_tab(tab_state, path);
+                                    }}
+                                >
+                                    ×
+                                </button>
+                            {/if}
+                        </div>
+                    {/each}
+                </div>
+                <div class="toolbar-end">
+                    {#if flagged_count > 0}
+                        <button
+                            type="button"
+                            class="toolbar-flags"
+                            onclick={() => (status_filter = status_filter === 'flagged' ? 'all' : 'flagged')}
+                        >
+                            ⚑ {flagged_count}
+                        </button>
+                    {/if}
+                    <svg class="progress-ring" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true">
+                        <circle class="progress-track" cx="8" cy="8" r="6" />
+                        <circle
+                            class="progress-value"
+                            cx="8"
+                            cy="8"
+                            r="6"
+                            stroke-dasharray="{progress_dash} {progress_circumference}"
+                            transform="rotate(-90 8 8)"
+                        />
+                    </svg>
+                    <span class="viewed-counter"><strong>{viewed_count}/{files.length}</strong></span>
+                </div>
             </div>
 
             {#if active_file}
                 {@const is_viewed = Boolean(viewed[active_file.filename])}
-                <div class="file-header">
+                {@const lang = file_language(active_file.filename)}
+                {@const base_path = active_file.previous_filename ?? active_file.filename}
+                {@const base_raw = active_file.status === 'added' ? '' : (blob_cache[`${pull.base_sha}:${base_path}`] ?? '')}
+                {@const head_raw = active_file.status === 'removed' ? '' : (blob_cache[`${pull.head_sha}:${active_file.filename}`] ?? '')}
+                <div class="file-header ide-file-header">
                     <label class="viewed-btn" class:checked={is_viewed}>
-                        <input
-                            type="checkbox"
-                            checked={is_viewed}
-                            onchange={() => toggle_viewed(active_file.filename)}
-                        />
+                        <input type="checkbox" checked={is_viewed} onchange={() => toggle_viewed(active_file.filename)} />
                         Viewed
                     </label>
+                    <span class="file-path" title={active_file.filename}>
+                        {#if active_file.previous_filename && active_file.previous_filename !== active_file.filename}
+                            {active_file.previous_filename} →
+                        {/if}
+                        {active_file.filename}
+                    </span>
+                    <button
+                        type="button"
+                        class="icon-btn"
+                        title="Copy file path"
+                        onclick={() => void copy_file_path(active_file.filename)}
+                    >
+                        {copied_path === active_file.filename ? '✓' : '⧉'}
+                    </button>
+                    {#if active_file.filename.endsWith('.rs')}
+                        <button
+                            type="button"
+                            class="lang-chip"
+                            onclick={() =>
+                                (file_languages = {
+                                    ...file_languages,
+                                    [active_file.filename]: lang === 'python' ? 'rust' : 'python',
+                                })}
+                        >
+                            {lang === 'python' ? 'Pseudocode' : 'Rust'}
+                        </button>
+                    {/if}
+                    <span class="spacer"></span>
                     <button
                         type="button"
                         class="flag-header-btn"
@@ -502,56 +1061,39 @@
                     >
                         ⚑ {flagged[active_file.filename] ? 'Flagged' : 'Flag'}
                     </button>
-                    <span class="file-path">
-                        {#if active_file.previous_filename}
-                            {active_file.previous_filename} →
-                        {/if}
-                        {active_file.filename}
+                    <span class="diffstat">
+                        <span class="stat-add">+{active_file.additions}</span>
+                        <span class="stat-del">−{active_file.deletions}</span>
+                        <span class="diffstat-blocks">
+                            {#each diffstat_blocks(active_file.additions, active_file.deletions) as block, i (i)}
+                                <span class="diffstat-block {block}"></span>
+                            {/each}
+                        </span>
                     </span>
-                    <span class="spacer"></span>
-                    {#if active_file.filename.endsWith('.rs')}
-                        <button
-                            type="button"
-                            class="flag-header-btn"
-                            class:checked={!show_raw_diff}
-                            onclick={() => (show_raw_diff = !show_raw_diff)}
-                        >
-                            {show_raw_diff ? 'Show Pseudocode' : pseudo_loading[active_file.filename] ? 'Pseudocode…' : 'Show Raw'}
-                        </button>
-                    {/if}
-                    <span class="stat-add">+{active_file.additions}</span>
-                    <span class="stat-del">−{active_file.deletions}</span>
                 </div>
-                <div
-                    class="diff-scroll"
-                    class:restoring={restoring_scroll}
-                    bind:this={diff_scroll_el}
-                    onscroll={() => save_view_state(diff_scroll_el?.scrollTop)}
-                >
-                    {#if active_file.patch || pseudo_diffs[active_file.filename]}
-                        <table class="diff-table">
-                            <tbody>
-                                {#each diff_lines_for(active_file) as line, index (index)}
-                                    <tr class="diff-row {line.kind}">
-                                        <td class="gutter">{line.old_line ?? ''}</td>
-                                        <td class="gutter">{line.new_line ?? ''}</td>
-                                        <td class="sigil">
-                                            {line.kind === 'add' ? '+' : line.kind === 'del' ? '−' : ''}
-                                        </td>
-                                        <td class="code-cell">
-                                            {#if line.kind === 'hunk'}
-                                                {line.text}
-                                            {:else}
-                                                <!-- eslint-disable-next-line svelte/no-at-html-tags -->
-                                                {@html highlight_line(line.text) || '&nbsp;'}
-                                            {/if}
-                                        </td>
-                                    </tr>
-                                {/each}
-                            </tbody>
-                        </table>
+                <div class="diff-scroll" bind:this={diff_scroll_el}>
+                    {#if active_file.status === 'removed'}
+                        <p class="empty">This file was deleted in this PR.</p>
+                    {:else if loading_files[active_file.filename] && !head_raw}
+                        <p class="empty">Loading file…</p>
                     {:else}
-                        <p class="empty">Binary file or diff too large to display inline.</p>
+                        <IdeFileView
+                            filename={active_file.filename}
+                            {base_raw}
+                            {head_raw}
+                            old_rendered={rendered_cache[`${pull.base_sha}:${base_path}`] ?? null}
+                            new_rendered={rendered_cache[`${pull.head_sha}:${active_file.filename}`] ?? null}
+                            show_pseudocode={lang === 'python'}
+                            {symbols}
+                            pins={pins[active_file.filename] ?? []}
+                            comments={comments_by_path.get(active_file.filename) ?? []}
+                            can_comment={Boolean(user && github_connected)}
+                            on_add_comment={(input) => add_pr_comment(active_file.filename, input)}
+                            on_toggle_pin={(key) => toggle_pin_item(active_file.filename, key)}
+                            on_symbol_hover={show_symbol_popover}
+                            on_symbol_leave={hide_symbol_soon}
+                            on_symbol_jump={jump_to_symbol}
+                        />
                     {/if}
                 </div>
             {:else}
@@ -561,7 +1103,9 @@
                         <p class="overview-meta">
                             Opened by <strong>{pull.user_login}</strong> ·
                             <code>{pull.head_ref}</code> → <code>{pull.base_ref}</code> ·
-                            {pull.changed_files} changed {pull.changed_files === 1 ? 'file' : 'files'}
+                            {pull.changed_files} changed {pull.changed_files === 1 ? 'file' : 'files'} ·
+                            <span class="stat-add">+{pull.additions}</span>
+                            <span class="stat-del">−{pull.deletions}</span>
                         </p>
                         {#if rendered_body}
                             <div class="markdown-body">
@@ -575,92 +1119,383 @@
                 </div>
             {/if}
         {:else}
-            <div
-                class="all-files-scroll"
-                class:restoring={restoring_scroll}
-                bind:this={all_files_el}
-                onscroll={update_active_scroll_file}
-            >
-                <article class="overview compact">
-                    <h1>{pull.title}</h1>
-                    <p class="overview-meta">
-                        Opened by <strong>{pull.user_login}</strong> ·
-                        <code>{pull.head_ref}</code> → <code>{pull.base_ref}</code>
-                    </p>
-                    {#if rendered_body}
-                        <div class="markdown-body">
-                            <!-- eslint-disable-next-line svelte/no-at-html-tags -->
-                            {@html rendered_body}
-                        </div>
-                    {/if}
-                </article>
-                {#each filtered_files as file (file.filename)}
-                    {@const is_viewed = Boolean(viewed[file.filename])}
-                    <div class="file-card" id="diff-{file.filename}">
-                        <div class="file-header">
-                            <label class="viewed-btn" class:checked={is_viewed}>
-                                <input
-                                    type="checkbox"
-                                    checked={is_viewed}
-                                    onchange={() => toggle_viewed(file.filename)}
-                                />
-                                Viewed
-                            </label>
-                            <button
-                                type="button"
-                                class="flag-header-btn"
-                                class:flagged={Boolean(flagged[file.filename])}
-                                onclick={() => toggle_flag(file.filename)}
-                            >
-                                ⚑
-                            </button>
-                            <span class="file-path">{file.filename}</span>
-                            <span class="spacer"></span>
-                            {#if file.filename.endsWith('.rs')}
+            <div class="files-toolbar">
+                <button type="button" class="icon-btn" title="Show or hide file tree (⌘B)" onclick={toggle_sidebar}>
+                    ☰
+                </button>
+                {#if flagged_count > 0}
+                    <button
+                        type="button"
+                        class="toolbar-flags"
+                        class:active={status_filter === 'flagged'}
+                        onclick={() => (status_filter = status_filter === 'flagged' ? 'all' : 'flagged')}
+                    >
+                        ⚑ {flagged_count} flagged
+                    </button>
+                {/if}
+                <span class="shortcut-hint"><code>j</code>/<code>k</code> next/prev change · <code>⇧J</code>/<code>⇧K</code> next/prev file</span>
+                <span class="spacer"></span>
+                <svg class="progress-ring" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true">
+                    <circle class="progress-track" cx="8" cy="8" r="6" />
+                    <circle
+                        class="progress-value"
+                        cx="8"
+                        cy="8"
+                        r="6"
+                        stroke-dasharray="{progress_dash} {progress_circumference}"
+                        transform="rotate(-90 8 8)"
+                    />
+                </svg>
+                <span class="viewed-counter"><strong>{viewed_count} / {files.length}</strong> viewed</span>
+                <div class="settings-menu">
+                    <button
+                        type="button"
+                        class="icon-btn"
+                        aria-label="View settings"
+                        title="View settings"
+                        onclick={() => (settings_open = !settings_open)}
+                    >
+                        ⚙
+                    </button>
+                    {#if settings_open}
+                        <div class="popover-menu right">
+                            {#if has_rust}
+                                <div class="popover-head">Show Rust files as</div>
                                 <button
                                     type="button"
-                                    class="flag-header-btn"
-                                    onclick={() => (show_raw_diff = !show_raw_diff)}
+                                    class="popover-item"
+                                    class:selected={global_language === 'python'}
+                                    onclick={() => {
+                                        set_global_lang('python');
+                                        settings_open = false;
+                                    }}
                                 >
-                                    {show_raw_diff ? 'Show Pseudocode' : pseudo_loading[file.filename] ? 'Pseudocode…' : 'Show Raw'}
+                                    <span>Pseudocode</span>
+                                    {#if global_language === 'python'}<span>✓</span>{/if}
+                                </button>
+                                <button
+                                    type="button"
+                                    class="popover-item"
+                                    class:selected={global_language === 'rust'}
+                                    onclick={() => {
+                                        set_global_lang('rust');
+                                        settings_open = false;
+                                    }}
+                                >
+                                    <span>Rust</span>
+                                    {#if global_language === 'rust'}<span>✓</span>{/if}
                                 </button>
                             {/if}
-                            <span class="stat-add">+{file.additions}</span>
-                            <span class="stat-del">−{file.deletions}</span>
-                        </div>
-                        {#if !is_viewed}
-                            {#if file.patch || pseudo_diffs[file.filename]}
-                                <table class="diff-table">
-                                    <tbody>
-                                        {#each diff_lines_for(file) as line, index (index)}
-                                            <tr class="diff-row {line.kind}">
-                                                <td class="gutter">{line.old_line ?? ''}</td>
-                                                <td class="gutter">{line.new_line ?? ''}</td>
-                                                <td class="sigil">
-                                                    {line.kind === 'add' ? '+' : line.kind === 'del' ? '−' : ''}
-                                                </td>
-                                                <td class="code-cell">
-                                                    {#if line.kind === 'hunk'}
-                                                        {line.text}
-                                                    {:else}
-                                                        <!-- eslint-disable-next-line svelte/no-at-html-tags -->
-                                                        {@html highlight_line(line.text) || '&nbsp;'}
-                                                    {/if}
-                                                </td>
-                                            </tr>
-                                        {/each}
-                                    </tbody>
-                                </table>
-                            {:else}
-                                <p class="empty">Binary file or diff too large to display inline.</p>
+                            {#if !narrow}
+                                <div class="popover-head">Diff layout</div>
+                                <button
+                                    type="button"
+                                    class="popover-item"
+                                    class:selected={chosen_layout === 'split'}
+                                    onclick={() => {
+                                        set_layout_mode('split');
+                                        settings_open = false;
+                                    }}
+                                >
+                                    <span>Split</span>
+                                    {#if chosen_layout === 'split'}<span>✓</span>{/if}
+                                </button>
+                                <button
+                                    type="button"
+                                    class="popover-item"
+                                    class:selected={chosen_layout === 'unified'}
+                                    onclick={() => {
+                                        set_layout_mode('unified');
+                                        settings_open = false;
+                                    }}
+                                >
+                                    <span>Unified</span>
+                                    {#if chosen_layout === 'unified'}<span>✓</span>{/if}
+                                </button>
                             {/if}
-                        {/if}
-                    </div>
-                {/each}
+                        </div>
+                    {/if}
+                </div>
+            </div>
+
+            <div class="all-files-scroll" bind:this={all_files_el} onscroll={handle_all_files_scroll}>
+                <div class="all-files-inner" bind:this={all_files_inner_el}>
+                    {#each filtered_files as file (file.filename)}
+                        {@const is_viewed = Boolean(viewed[file.filename])}
+                        {@const expanded = is_file_expanded(file.filename)}
+                        {@const lang = file_language(file.filename)}
+                        {@const full = Boolean(full_file_mode[file.filename])}
+                        {@const since_sha = changed_since_viewed_shas[file.filename]}
+                        {@const since_active = Boolean(since_sha && since_viewed_mode[file.filename])}
+                        {@const hide_deleted = file.status === 'removed' && !show_deleted_file[file.filename]}
+                        {@const built = expanded && !hide_deleted ? built_diff_for(file) : null}
+                        {@const file_pins = pins[file.filename] ?? []}
+                        {@const blob_url = `https://github.com/${repository.owner}/${repository.name}/blob/${pull.head_sha}/${file.filename}`}
+                        <section class="file-card" class:viewed={is_viewed} id="diff-{file.filename}">
+                            <header class="file-header sticky-header">
+                                <button
+                                    type="button"
+                                    class="icon-btn"
+                                    aria-label={expanded ? 'Collapse file' : 'Expand file'}
+                                    onclick={() => toggle_file_expanded(file.filename)}
+                                >
+                                    {expanded ? '⌄' : '›'}
+                                </button>
+                                <span class="file-path" title={file.filename}>
+                                    {#if file.previous_filename && file.previous_filename !== file.filename}
+                                        {file.previous_filename} →
+                                    {/if}
+                                    {file.filename}
+                                </span>
+                                <button
+                                    type="button"
+                                    class="icon-btn"
+                                    title="Copy file path"
+                                    onclick={() => void copy_file_path(file.filename)}
+                                >
+                                    {copied_path === file.filename ? '✓' : '⧉'}
+                                </button>
+                                <button
+                                    type="button"
+                                    class="icon-btn"
+                                    title={full ? 'Show changes only' : 'Show the whole file'}
+                                    onclick={() => {
+                                        full_file_mode = { ...full_file_mode, [file.filename]: !full };
+                                        manual_expanded = { ...manual_expanded, [file.filename]: true };
+                                    }}
+                                >
+                                    {full ? '⇳' : '⇕'}
+                                </button>
+                                {#if file.filename.endsWith('.rs')}
+                                    <button
+                                        type="button"
+                                        class="lang-chip"
+                                        title="Switch Pseudocode / Rust for this file"
+                                        onclick={() =>
+                                            (file_languages = {
+                                                ...file_languages,
+                                                [file.filename]: lang === 'python' ? 'rust' : 'python',
+                                            })}
+                                    >
+                                        {loading_files[file.filename] && lang === 'python'
+                                            ? 'Pseudocode…'
+                                            : lang === 'python'
+                                              ? 'Pseudocode'
+                                              : 'Rust'}
+                                    </button>
+                                {/if}
+                                {#if since_sha}
+                                    <button
+                                        type="button"
+                                        class="since-chip"
+                                        class:active={since_active}
+                                        onclick={() => {
+                                            since_viewed_mode = { ...since_viewed_mode, [file.filename]: !since_active };
+                                            manual_expanded = { ...manual_expanded, [file.filename]: true };
+                                        }}
+                                    >
+                                        {since_active ? 'Since viewed' : 'Changed'}
+                                    </button>
+                                {/if}
+                                <span class="spacer"></span>
+                                {#if flagged[file.filename]}
+                                    <span class="header-flag" title="Flagged to revisit">⚑</span>
+                                {/if}
+                                <span class="diffstat" title="{file.additions} additions, {file.deletions} deletions">
+                                    <span class="stat-add">+{file.additions}</span>
+                                    <span class="stat-del">−{file.deletions}</span>
+                                    <span class="diffstat-blocks">
+                                        {#each diffstat_blocks(file.additions, file.deletions) as block, i (i)}
+                                            <span class="diffstat-block {block}"></span>
+                                        {/each}
+                                    </span>
+                                </span>
+                                <label class="viewed-btn" class:checked={is_viewed}>
+                                    <input
+                                        type="checkbox"
+                                        checked={is_viewed}
+                                        onchange={() => toggle_viewed(file.filename)}
+                                    />
+                                    Viewed
+                                </label>
+                                <div class="file-kebab-menu">
+                                    <button
+                                        type="button"
+                                        class="icon-btn"
+                                        aria-label="More file actions"
+                                        onclick={() =>
+                                            (open_file_menu = open_file_menu === file.filename ? null : file.filename)}
+                                    >
+                                        ⋯
+                                    </button>
+                                    {#if open_file_menu === file.filename}
+                                        <div class="popover-menu right">
+                                            <button
+                                                type="button"
+                                                class="popover-item"
+                                                onclick={() => {
+                                                    toggle_flag(file.filename);
+                                                    open_file_menu = null;
+                                                }}
+                                            >
+                                                {flagged[file.filename] ? 'Remove flag' : 'Flag to revisit'}
+                                            </button>
+                                            {#if file.filename.endsWith('.rs')}
+                                                <button
+                                                    type="button"
+                                                    class="popover-item"
+                                                    onclick={() => {
+                                                        file_languages = {
+                                                            ...file_languages,
+                                                            [file.filename]: lang === 'python' ? 'rust' : 'python',
+                                                        };
+                                                        open_file_menu = null;
+                                                    }}
+                                                >
+                                                    View as {lang === 'python' ? 'Rust' : 'Pseudocode'}
+                                                </button>
+                                            {/if}
+                                            <button
+                                                type="button"
+                                                class="popover-item"
+                                                onclick={() => {
+                                                    full_file_mode = { ...full_file_mode, [file.filename]: !full };
+                                                    manual_expanded = { ...manual_expanded, [file.filename]: true };
+                                                    open_file_menu = null;
+                                                }}
+                                            >
+                                                {full ? 'Show changes only' : 'Show the whole file'}
+                                            </button>
+                                            {#if file_pins.length > 0}
+                                                <button
+                                                    type="button"
+                                                    class="popover-item"
+                                                    onclick={() => {
+                                                        clear_pins_for(file.filename);
+                                                        open_file_menu = null;
+                                                    }}
+                                                >
+                                                    Close pinned Rust ({file_pins.length})
+                                                </button>
+                                            {/if}
+                                            <a
+                                                href={blob_url}
+                                                target="_blank"
+                                                rel="noreferrer"
+                                                class="popover-item"
+                                                onclick={() => (open_file_menu = null)}
+                                            >
+                                                Open file on GitHub ↗
+                                            </a>
+                                        </div>
+                                    {/if}
+                                </div>
+                            </header>
+
+                            {#if expanded}
+                                {#if hide_deleted}
+                                    <div class="deleted-notice">
+                                        <span>This file was deleted.</span>
+                                        <button
+                                            type="button"
+                                            class="link-btn"
+                                            onclick={() =>
+                                                (show_deleted_file = { ...show_deleted_file, [file.filename]: true })}
+                                        >
+                                            Expand to see deleted contents
+                                        </button>
+                                    </div>
+                                {:else if built && built.hunks.length > 0}
+                                    <div class="diff-body">
+                                        {#if since_active && since_sha}
+                                            <p class="since-banner">
+                                                Showing changes since you last marked this viewed (<code>{since_sha.slice(0, 7)}</code>).
+                                            </p>
+                                        {/if}
+                                        <PrDiffTable
+                                            hunks={built.hunks}
+                                            layout={effective_layout}
+                                            {narrow}
+                                            {symbols}
+                                            items={built.items}
+                                            pins={file_pins}
+                                            reviewed_items={reviewed_items[file.filename] ?? []}
+                                            hidden_items={hidden_items[file.filename] ?? []}
+                                            comments={comments_by_path.get(file.filename) ?? []}
+                                            can_comment={Boolean(user && github_connected)}
+                                            on_add_comment={(input) => add_pr_comment(file.filename, input)}
+                                            on_toggle_pin={(key) => toggle_pin_item(file.filename, key)}
+                                            on_toggle_reviewed_item={(key) => toggle_reviewed_item(file.filename, key)}
+                                            on_hide_reviewed_item={(key) => hide_reviewed_item(file.filename, key)}
+                                            on_expand_reviewed_item={(key) => expand_reviewed_item(file.filename, key)}
+                                            on_expand={full
+                                                ? undefined
+                                                : () => {
+                                                      full_file_mode = { ...full_file_mode, [file.filename]: true };
+                                                  }}
+                                            on_symbol_hover={show_symbol_popover}
+                                            on_symbol_leave={hide_symbol_soon}
+                                            on_symbol_jump={jump_to_symbol}
+                                        />
+                                    </div>
+                                {:else if loading_files[file.filename]}
+                                    <p class="empty">Loading diff…</p>
+                                {:else}
+                                    <p class="empty">Binary file or diff too large to display inline.</p>
+                                {/if}
+                            {/if}
+                        </section>
+                    {/each}
+                </div>
             </div>
         {/if}
     </section>
 </div>
+
+{#if description_open}
+    <button
+        type="button"
+        class="desc-backdrop"
+        aria-label="Close description"
+        onclick={() => (description_open = false)}
+    ></button>
+    <aside class="desc-drawer">
+        <div class="desc-header">
+            <strong>PR #{pull.number} Description</strong>
+            <button type="button" class="icon-btn" onclick={() => (description_open = false)}>×</button>
+        </div>
+        <div class="desc-body">
+            <h2>{pull.title}</h2>
+            <p class="overview-meta">
+                Opened by <strong>{pull.user_login}</strong> ·
+                <code>{pull.head_ref}</code> → <code>{pull.base_ref}</code> ·
+                <span class="stat-add">+{pull.additions}</span>
+                <span class="stat-del">−{pull.deletions}</span>
+            </p>
+            {#if rendered_body}
+                <div class="markdown-body">
+                    <!-- eslint-disable-next-line svelte/no-at-html-tags -->
+                    {@html rendered_body}
+                </div>
+            {:else}
+                <p class="empty-body">No description provided.</p>
+            {/if}
+        </div>
+    </aside>
+{/if}
+
+{#if hovered_symbol}
+    <SymbolPopover
+        symbol={hovered_symbol.symbol}
+        anchor={hovered_symbol.anchor}
+        on_enter={() => {
+            if (symbol_hide_timer) clearTimeout(symbol_hide_timer);
+        }}
+        on_leave={hide_symbol_soon}
+        on_jump={jump_to_symbol}
+        on_close={() => (hovered_symbol = null)}
+    />
+{/if}
 
 <IdeOverlays
     owner={repository.owner}
@@ -671,7 +1506,7 @@
     on_select_file={(path) => select_file(path, { pin: true, pin_current: true })}
     on_select_tab_index={select_tab_index}
     on_select_filter={(id) => (status_filter = id as typeof status_filter)}
-    on_toggle_sidebar={() => (sidebar_open = !sidebar_open)}
+    on_toggle_sidebar={toggle_sidebar}
     on_toggle_ide={toggle_ide_mode}
 >
     {#snippet overview()}
@@ -699,9 +1534,9 @@
     .topbar {
         display: flex;
         align-items: center;
-        gap: 10px;
+        gap: 8px;
         height: var(--topbar-height);
-        padding: 0 16px;
+        padding: 0 14px;
         border-bottom: 1px solid var(--border);
         background: var(--surface);
     }
@@ -714,42 +1549,37 @@
         font-size: 12px;
         font-weight: 600;
         color: var(--muted);
+        cursor: pointer;
+        white-space: nowrap;
     }
     .mode-toggle.active {
         background: #ddf4ff;
         border-color: #54aeff;
         color: var(--accent);
     }
-    .repo-link { font-weight: 600; color: var(--text); white-space: nowrap; }
+    .repo-link { font-weight: 600; color: var(--text); white-space: nowrap; font-size: 13px; }
     .pr-badge {
-        padding: 1px 8px;
+        padding: 2px 8px;
         border-radius: 2em;
-        background: #dafbe1;
-        color: #1a7f37;
-        font-size: 12px;
+        background: #1f883d;
+        color: #fff;
+        font-size: 11.5px;
         font-weight: 600;
         white-space: nowrap;
     }
-    .pr-badge.draft { background: var(--surface-muted); color: var(--muted); }
-    .branch-flow {
-        font-size: 12px;
-        color: var(--muted);
+    .pr-badge.draft { background: var(--surface-muted); color: var(--muted); border: 1px solid var(--border); }
+    .pr-badge.closed { background: #8250df; color: #fff; }
+    .pr-number { color: var(--muted); font-weight: 600; font-size: 13px; white-space: nowrap; }
+    .pr-title-bar {
+        font-weight: 600;
+        font-size: 13.5px;
+        color: var(--text);
         overflow: hidden;
         text-overflow: ellipsis;
         white-space: nowrap;
+        min-width: 0;
     }
     .spacer { flex: 1; }
-    .stats {
-        display: inline-flex;
-        align-items: center;
-        gap: 8px;
-        font-size: 12px;
-        font-family: var(--mono);
-        white-space: nowrap;
-    }
-    .stat-add { color: #1a7f37; font-weight: 600; }
-    .stat-del { color: var(--danger); font-weight: 600; }
-    .stat-viewed { color: var(--muted); font-family: var(--sans); }
     .topbar-btn {
         display: inline-flex;
         align-items: center;
@@ -762,9 +1592,80 @@
         font-size: 12px;
         font-weight: 600;
         white-space: nowrap;
+        cursor: pointer;
     }
     .topbar-btn:hover { background: var(--hover); text-decoration: none; }
+    .topbar-btn.active { background: #ddf4ff; border-color: #54aeff; color: var(--accent); }
     .topbar-btn.primary { border-color: transparent; background: var(--open); color: #fff; }
+    .stack-menu,
+    .settings-menu,
+    .file-kebab-menu {
+        position: relative;
+        display: inline-flex;
+    }
+    .stack-chip {
+        height: 24px;
+        padding: 0 8px;
+        border: 1px solid #d8b4fe;
+        border-radius: 2em;
+        background: #faf5ff;
+        color: #7e22ce;
+        font-size: 11.5px;
+        font-weight: 600;
+        cursor: pointer;
+        white-space: nowrap;
+    }
+    .popover-menu {
+        position: absolute;
+        top: calc(100% + 4px);
+        left: 0;
+        z-index: 50;
+        min-width: 210px;
+        padding: 6px 0;
+        border: 1px solid var(--border);
+        border-radius: 10px;
+        background: var(--surface);
+        box-shadow: 0 8px 24px rgba(15, 23, 42, 0.16);
+    }
+    .popover-menu.right { left: auto; right: 0; }
+    .stack-popover { min-width: 280px; }
+    .popover-head {
+        padding: 4px 12px;
+        font-size: 11px;
+        font-weight: 600;
+        color: var(--muted);
+        text-transform: uppercase;
+        letter-spacing: 0.03em;
+    }
+    .popover-item {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        width: 100%;
+        padding: 6px 12px;
+        border: none;
+        background: none;
+        text-align: left;
+        font-size: 12.5px;
+        color: var(--text);
+        cursor: pointer;
+        text-decoration: none;
+    }
+    .popover-item:hover { background: var(--hover); text-decoration: none; }
+    .popover-item.selected { font-weight: 600; color: var(--accent); }
+    .stack-item {
+        display: flex;
+        flex-direction: column;
+        padding: 6px 12px;
+        color: var(--text);
+        text-decoration: none;
+    }
+    .stack-item:hover { background: var(--hover); }
+    .stack-item.current { background: #ddf4ff; }
+    .stack-item-title { font-size: 12.5px; font-weight: 600; }
+    .stack-item-meta { font-size: 11px; color: var(--muted); font-family: var(--mono); }
+    .stack-base { padding: 6px 12px 2px; font-size: 11.5px; color: var(--muted); border-top: 1px solid var(--border-muted); }
+
     .workbench {
         display: grid;
         grid-template-columns: var(--sidebar-width) minmax(0, 1fr);
@@ -778,6 +1679,23 @@
         min-height: 0;
         border-right: 1px solid var(--border);
         background: var(--surface-muted);
+    }
+    .sidebar.drawer {
+        position: fixed;
+        top: var(--topbar-height);
+        bottom: 0;
+        left: 0;
+        width: min(85vw, 320px);
+        z-index: 45;
+        box-shadow: 8px 0 24px rgba(15, 23, 42, 0.2);
+    }
+    .drawer-backdrop,
+    .desc-backdrop {
+        position: fixed;
+        inset: 0;
+        z-index: 44;
+        border: none;
+        background: rgba(15, 23, 42, 0.25);
     }
     .sidebar-header {
         display: flex;
@@ -815,21 +1733,10 @@
         color: #1e3a8a;
         font-weight: 600;
     }
-    .tree-scroll {
-        flex: 1;
-        min-height: 0;
-        overflow: auto;
-    }
-    .overview-row {
-        height: 26px;
-        display: flex;
-        align-items: center;
-    }
+    .tree-scroll { flex: 1; min-height: 0; overflow: auto; }
+    .overview-row { height: 26px; display: flex; align-items: center; }
     .overview-row:hover { background: var(--hover); }
-    .overview-row.active {
-        background: #dbeafe;
-        box-shadow: inset 0 1px 0 #93c5fd, inset 0 -1px 0 #93c5fd;
-    }
+    .overview-row.active { background: #dbeafe; box-shadow: inset 0 1px 0 #93c5fd, inset 0 -1px 0 #93c5fd; }
     .overview-btn {
         display: flex;
         align-items: center;
@@ -854,20 +1761,77 @@
         border-radius: 3px;
         background: var(--border-muted);
         font: 700 10px/1 var(--mono);
-        color: var(--text);
     }
+
     .editor-area {
         display: flex;
         flex-direction: column;
         min-width: 0;
         overflow: hidden;
     }
+    .files-toolbar {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        height: 40px;
+        padding: 0 14px;
+        border-bottom: 1px solid var(--border);
+        background: var(--surface);
+        flex: none;
+    }
+    .shortcut-hint {
+        font-size: 11.5px;
+        color: var(--muted);
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+    }
+    .shortcut-hint code {
+        padding: 1px 4px;
+        border: 1px solid var(--border);
+        border-radius: 4px;
+        background: var(--surface-muted);
+        font-family: var(--mono);
+        font-size: 11px;
+    }
+    .toolbar-flags {
+        height: 24px;
+        padding: 0 8px;
+        border: 1px solid #f59e0b;
+        border-radius: 2em;
+        background: #fef3c7;
+        color: #b45309;
+        font-size: 11.5px;
+        font-weight: 600;
+        cursor: pointer;
+    }
+    .progress-ring { flex: none; }
+    .progress-track { fill: none; stroke: var(--border); stroke-width: 2.2; }
+    .progress-value { fill: none; stroke: #1f883d; stroke-width: 2.2; stroke-linecap: round; }
+    .viewed-counter { font-size: 12px; color: var(--muted); white-space: nowrap; }
+    .viewed-counter strong { color: var(--text); }
+
     .tabbar {
         display: flex;
-        overflow-x: auto;
+        align-items: center;
         height: 38px;
         background: var(--surface-muted);
         border-bottom: 1px solid var(--border);
+        flex: none;
+    }
+    .sidebar-toggle { margin: 0 6px; }
+    .tabs-strip {
+        display: flex;
+        flex: 1;
+        min-width: 0;
+        height: 100%;
+        overflow-x: auto;
+    }
+    .toolbar-end {
+        display: inline-flex;
+        align-items: center;
+        gap: 8px;
+        padding: 0 10px;
         flex: none;
     }
     .tab {
@@ -876,7 +1840,7 @@
         gap: 6px;
         padding: 0 10px;
         border-right: 1px solid var(--border-muted);
-        font-size: 13px;
+        font-size: 12.5px;
         color: var(--muted);
         cursor: pointer;
         white-space: nowrap;
@@ -887,21 +1851,123 @@
         font-weight: 600;
         box-shadow: inset 0 2px 0 var(--accent);
     }
-    .tab.preview {
-        font-style: italic;
-    }
+    .tab.viewed { opacity: 0.78; }
+    .tab.preview { font-style: italic; }
     .tab-folder { font-size: 11px; color: var(--muted); font-weight: 400; }
-    .tab-close { border: none; background: none; color: var(--muted); padding: 0 2px; }
+    .tab-flag { color: #d97706; font-size: 11px; }
+    .tab-viewed { color: #1a7f37; font-size: 11px; font-weight: 700; }
+    .tab-close { border: none; background: none; color: var(--muted); padding: 0 2px; cursor: pointer; }
+
+    .all-files-scroll,
+    .diff-scroll,
+    .overview-scroll {
+        flex: 1;
+        min-height: 0;
+        overflow: auto;
+    }
+    .all-files-scroll { padding: 14px 18px 64px; }
+    .overview-scroll { padding: 28px 36px 48px; }
+    .file-card {
+        margin-bottom: 16px;
+        border: 1px solid var(--border);
+        border-radius: 8px;
+        background: var(--surface);
+    }
     .file-header {
         display: flex;
         align-items: center;
-        gap: 8px;
-        padding: 8px 12px;
+        gap: 6px;
+        min-height: 44px;
+        padding: 6px 10px;
         border-bottom: 1px solid var(--border);
+        background: var(--surface-muted);
+        font-size: 12.5px;
+    }
+    .file-header.sticky-header {
+        position: sticky;
+        top: 0;
+        z-index: 12;
+        border-radius: 8px 8px 0 0;
+    }
+    .ide-file-header {
         background: var(--surface);
         flex: none;
-        font-size: 12px;
     }
+    .file-card.viewed .file-header.sticky-header {
+        border-bottom-color: transparent;
+        border-radius: 8px;
+    }
+    .file-path {
+        font-family: var(--mono);
+        font-size: 12.5px;
+        color: var(--text);
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+    }
+    .icon-btn {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        width: 26px;
+        height: 26px;
+        padding: 0;
+        border: 1px solid transparent;
+        border-radius: 6px;
+        background: none;
+        color: var(--muted);
+        font-size: 14px;
+        cursor: pointer;
+        flex: none;
+    }
+    .icon-btn:hover { background: var(--hover); color: var(--text); }
+    .lang-chip {
+        height: 24px;
+        padding: 0 10px;
+        border: 1px solid var(--border);
+        border-radius: 2em;
+        background: var(--surface);
+        color: var(--text);
+        font-size: 11.5px;
+        font-weight: 500;
+        cursor: pointer;
+        white-space: nowrap;
+    }
+    .lang-chip:hover { background: var(--hover); }
+    .since-chip {
+        height: 22px;
+        padding: 0 8px;
+        border: 1px solid #f59e0b;
+        border-radius: 2em;
+        background: #fef3c7;
+        color: #b45309;
+        font-size: 11px;
+        font-weight: 600;
+        cursor: pointer;
+    }
+    .since-chip.active { background: #d97706; color: #fff; }
+    .since-banner {
+        margin: 0;
+        padding: 6px 12px;
+        background: #fef3c7;
+        border-bottom: 1px solid #fde68a;
+        font-size: 12px;
+        color: #92400e;
+    }
+    .header-flag { color: #d97706; font-size: 13px; }
+    .diffstat {
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+        font: 600 12px var(--mono);
+        white-space: nowrap;
+    }
+    .stat-add { color: #1a7f37; font-weight: 600; }
+    .stat-del { color: var(--danger); font-weight: 600; }
+    .diffstat-blocks { display: inline-flex; gap: 1.5px; }
+    .diffstat-block { width: 8px; height: 8px; border-radius: 1.5px; background: var(--border); }
+    .diffstat-block.added { background: #1f883d; }
+    .diffstat-block.deleted { background: #cf222e; }
     .viewed-btn,
     .flag-header-btn {
         display: inline-flex;
@@ -916,67 +1982,59 @@
         font-weight: 600;
         color: var(--muted);
         cursor: pointer;
+        white-space: nowrap;
     }
     .viewed-btn.checked { background: #ddf4ff; border-color: #54aeff; color: var(--accent); }
     .flag-header-btn.flagged { background: #fef3c7; border-color: #f59e0b; color: #b45309; }
-    .file-path { font-family: var(--mono); color: var(--text); }
-    .diff-scroll,
-    .overview-scroll,
-    .all-files-scroll {
-        flex: 1;
-        min-height: 0;
-        overflow: auto;
+    .deleted-notice {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        padding: 14px 16px;
+        font-size: 13px;
+        color: var(--muted);
     }
-    .overview-scroll { padding: 28px 36px 48px; }
-    .all-files-scroll { display: block; padding: 16px 20px 48px; }
-    .restoring { visibility: hidden; }
-    .overview { max-width: 820px; }
-    .overview.compact {
-        max-width: none;
-        padding: 16px 20px;
-        margin-bottom: 16px;
-        border: 1px solid var(--border);
-        border-radius: var(--radius);
+    .link-btn {
+        border: none;
+        background: none;
+        color: var(--accent);
+        font-size: 13px;
+        cursor: pointer;
+        padding: 0;
+    }
+    .link-btn:hover { text-decoration: underline; }
+    .diff-body { overflow-x: auto; border-radius: 0 0 8px 8px; }
+    .empty { padding: 20px; margin: 0; color: var(--muted); font-size: 13px; }
+
+    .desc-drawer {
+        position: fixed;
+        top: 0;
+        right: 0;
+        bottom: 0;
+        width: min(560px, 95vw);
+        z-index: 46;
+        display: flex;
+        flex-direction: column;
         background: var(--surface);
+        border-left: 1px solid var(--border);
+        box-shadow: -8px 0 28px rgba(15, 23, 42, 0.18);
     }
+    .desc-header {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        padding: 12px 16px;
+        border-bottom: 1px solid var(--border);
+        background: var(--surface-muted);
+    }
+    .desc-body { flex: 1; overflow: auto; padding: 20px 24px 40px; }
+    .desc-body h2 { margin: 0 0 8px; font-size: 20px; }
+
+    .overview { max-width: 820px; }
     .overview h1 { margin: 0 0 8px; font-size: 22px; }
     .peek-pr-title { font-size: 18px !important; }
     .overview-meta { margin: 0 0 20px; font-size: 13px; color: var(--muted); }
     .empty-body { color: var(--muted); font-style: italic; }
-    .file-card {
-        margin-bottom: 16px;
-        border: 1px solid var(--border);
-        border-radius: var(--radius);
-        overflow: hidden;
-        background: var(--surface);
-    }
-    .diff-table {
-        width: 100%;
-        border-collapse: collapse;
-        font: 12px/20px var(--mono);
-    }
-    .diff-row.add { background: #e6ffec; }
-    .diff-row.del { background: #ffebe9; }
-    .diff-row.hunk { background: #ddf4ff; color: var(--muted); }
-    .gutter {
-        width: 44px;
-        padding: 0 8px;
-        text-align: right;
-        color: var(--muted);
-        user-select: none;
-        vertical-align: top;
-    }
-    .sigil {
-        width: 18px;
-        text-align: center;
-        color: var(--muted);
-        user-select: none;
-        vertical-align: top;
-    }
-    .diff-row.add .sigil { color: #1a7f37; }
-    .diff-row.del .sigil { color: var(--danger); }
-    .code-cell { padding: 0 12px 0 4px; white-space: pre-wrap; word-break: break-word; }
-    .empty { padding: 20px; margin: 0; color: var(--muted); }
     .markdown-body { font-size: 14.5px; line-height: 1.6; color: var(--text); }
     .markdown-body :global(pre) {
         overflow-x: auto;
@@ -994,4 +2052,9 @@
         font-size: 0.88em;
     }
     .markdown-body :global(pre code) { padding: 0; background: transparent; }
+
+    @media (max-width: 899px) {
+        .workbench { grid-template-columns: minmax(0, 1fr); }
+        .shortcut-hint { display: none; }
+    }
 </style>

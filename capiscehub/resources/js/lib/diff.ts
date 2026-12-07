@@ -1,10 +1,72 @@
-import { createTwoFilesPatch } from 'diff';
+import { createTwoFilesPatch, diffLines } from 'diff';
+import type { PrintedLine, RefKind } from './mapper/pretty_printer';
+import type { RenderedFile, RustItem } from './mapper/rust_to_python';
 
 export type DiffLine = {
     kind: 'hunk' | 'add' | 'del' | 'context';
     old_line: number | null;
     new_line: number | null;
     text: string;
+};
+
+export type LineRef = {
+    start: number;
+    end: number;
+    symbol: string;
+    kind: RefKind;
+};
+
+export type RichDiffLine = {
+    kind: 'add' | 'delete' | 'context';
+    old_number: number | null;
+    new_number: number | null;
+    text: string;
+    source_line: number | null;
+    refs: LineRef[];
+    item: string | null;
+};
+
+export type RichDiffHunk = {
+    header: string;
+    lines: RichDiffLine[];
+};
+
+export type PinnableItem = {
+    key: string;
+    kind: string;
+    name: string;
+    start_line: number;
+    source: string;
+    parent: string | null;
+};
+
+export type SymbolDefinition = {
+    path: string;
+    line: number;
+    python: string;
+    github_url: string;
+};
+
+export type SymbolInfo = {
+    name: string;
+    definitions: SymbolDefinition[];
+};
+
+export type BuiltFileDiff = {
+    hunks: RichDiffHunk[];
+    items: Record<string, PinnableItem>;
+};
+
+export type SplitRow = {
+    left: RichDiffLine | null;
+    right: RichDiffLine | null;
+};
+
+export type GutterKind = 'add' | 'modify' | null;
+
+export type IdeGutterMap = {
+    line_kind: Record<number, GutterKind>;
+    deleted_after: Set<number>;
 };
 
 const HUNK_RE = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/;
@@ -51,4 +113,316 @@ export function parse_patch(patch: string): DiffLine[] {
     }
 
     return result;
+}
+
+export function parse_patch_to_hunks(patch: string): RichDiffHunk[] {
+    const hunks: RichDiffHunk[] = [];
+    let current: RichDiffHunk | null = null;
+    let old_line = 0;
+    let new_line = 0;
+
+    for (const raw of patch.split('\n')) {
+        const hunk = raw.match(HUNK_RE);
+        if (hunk) {
+            old_line = Number(hunk[1]);
+            new_line = Number(hunk[2]);
+            current = { header: raw, lines: [] };
+            hunks.push(current);
+            continue;
+        }
+        if (!current) continue;
+        if (raw.startsWith('\\')) continue;
+        if (raw.startsWith('+')) {
+            current.lines.push({
+                kind: 'add',
+                old_number: null,
+                new_number: new_line,
+                text: raw.slice(1),
+                source_line: new_line,
+                refs: [],
+                item: null,
+            });
+            new_line += 1;
+        } else if (raw.startsWith('-')) {
+            current.lines.push({
+                kind: 'delete',
+                old_number: old_line,
+                new_number: null,
+                text: raw.slice(1),
+                source_line: old_line,
+                refs: [],
+                item: null,
+            });
+            old_line += 1;
+        } else {
+            const text = raw.startsWith(' ') ? raw.slice(1) : raw;
+            current.lines.push({
+                kind: 'context',
+                old_number: old_line,
+                new_number: new_line,
+                text,
+                source_line: new_line,
+                refs: [],
+                item: null,
+            });
+            old_line += 1;
+            new_line += 1;
+        }
+    }
+
+    return hunks;
+}
+
+function build_pinnable_items(
+    prefix: 'old' | 'new',
+    raw_source: string,
+    rust_items: RustItem[],
+): { map: Record<string, PinnableItem>; by_id: Map<number, string> } {
+    const raw_lines = raw_source.split('\n');
+    const by_id = new Map<number, string>();
+    const map: Record<string, PinnableItem> = {};
+    const counts = new Map<string, number>();
+
+    for (const item of rust_items) {
+        const base_key = `${prefix}:${item.kind} ${item.name}`;
+        const n = counts.get(base_key) ?? 0;
+        counts.set(base_key, n + 1);
+        const key = n === 0 ? base_key : `${base_key}#${n + 1}`;
+        by_id.set(item.id, key);
+    }
+
+    for (const item of rust_items) {
+        const key = by_id.get(item.id)!;
+        const parent = item.parent !== null ? (by_id.get(item.parent) ?? null) : null;
+        const slice = raw_lines.slice(Math.max(0, item.start_line - 1), item.end_line).join('\n');
+        map[key] = {
+            key,
+            kind: item.kind,
+            name: item.name,
+            start_line: item.start_line,
+            source: slice,
+            parent,
+        };
+    }
+
+    return { map, by_id };
+}
+
+function printed_meta(
+    line: PrintedLine | undefined,
+    item_by_id: Map<number, string>,
+): { source_line: number | null; refs: LineRef[]; item: string | null } {
+    if (!line) return { source_line: null, refs: [], item: null };
+    return {
+        source_line: line.source_line,
+        refs: line.refs.map((r) => ({
+            start: r.start,
+            end: r.end,
+            symbol: r.name,
+            kind: r.kind,
+        })),
+        item: line.item !== null ? (item_by_id.get(line.item) ?? null) : null,
+    };
+}
+
+export function build_rich_diff(params: {
+    filename: string;
+    base_raw: string;
+    head_raw: string;
+    old_rendered?: RenderedFile | null;
+    new_rendered?: RenderedFile | null;
+    full: boolean;
+}): BuiltFileDiff {
+    const { filename, base_raw, head_raw, old_rendered, new_rendered, full } = params;
+
+    const old_text = old_rendered
+        ? old_rendered.lines.map((l) => l.text).join('\n')
+        : base_raw;
+    const new_text = new_rendered
+        ? new_rendered.lines.map((l) => l.text).join('\n')
+        : head_raw;
+
+    const old_items = old_rendered
+        ? build_pinnable_items('old', base_raw, old_rendered.items)
+        : { map: {}, by_id: new Map<number, string>() };
+    const new_items = new_rendered
+        ? build_pinnable_items('new', head_raw, new_rendered.items)
+        : { map: {}, by_id: new Map<number, string>() };
+
+    const items: Record<string, PinnableItem> = { ...old_items.map, ...new_items.map };
+
+    const context = full ? Math.max(old_text.split('\n').length, new_text.split('\n').length, 100_000) : 3;
+    const unified = createTwoFilesPatch(filename, filename, old_text, new_text, '', '', { context });
+    const raw_lines = unified.split('\n');
+    const first_hunk = raw_lines.findIndex((line) => line.startsWith('@@ '));
+
+    if (first_hunk < 0) {
+        if (!full || !new_text) return { hunks: [], items };
+        const split_new = new_text.split('\n');
+        return {
+            hunks: [
+                {
+                    header: `@@ -1,${split_new.length} +1,${split_new.length} @@`,
+                    lines: split_new.map((text, idx) => {
+                        const meta = printed_meta(new_rendered?.lines[idx], new_items.by_id);
+                        return {
+                            kind: 'context',
+                            old_number: idx + 1,
+                            new_number: idx + 1,
+                            text,
+                            source_line: meta.source_line ?? idx + 1,
+                            refs: meta.refs,
+                            item: meta.item,
+                        };
+                    }),
+                },
+            ],
+            items,
+        };
+    }
+
+    const parsed = parse_patch_to_hunks(raw_lines.slice(first_hunk).join('\n'));
+    if (!old_rendered && !new_rendered) {
+        return { hunks: parsed, items };
+    }
+
+    for (const hunk of parsed) {
+        for (const line of hunk.lines) {
+            if (line.kind === 'delete' && line.old_number !== null) {
+                const meta = printed_meta(old_rendered?.lines[line.old_number - 1], old_items.by_id);
+                line.source_line = meta.source_line ?? line.old_number;
+                line.refs = meta.refs;
+                line.item = meta.item;
+            } else if (line.new_number !== null) {
+                const meta = printed_meta(new_rendered?.lines[line.new_number - 1], new_items.by_id);
+                line.source_line = meta.source_line ?? line.new_number;
+                line.refs = meta.refs;
+                line.item = meta.item;
+            }
+        }
+    }
+
+    return { hunks: parsed, items };
+}
+
+export function split_rows(lines: RichDiffLine[]): SplitRow[] {
+    const rows: SplitRow[] = [];
+    let index = 0;
+    while (index < lines.length) {
+        const line = lines[index]!;
+        if (line.kind === 'context') {
+            rows.push({ left: line, right: line });
+            index += 1;
+            continue;
+        }
+        const deleted: RichDiffLine[] = [];
+        const added: RichDiffLine[] = [];
+        while (index < lines.length && lines[index]!.kind !== 'context') {
+            const entry = lines[index]!;
+            if (entry.kind === 'delete') deleted.push(entry);
+            else added.push(entry);
+            index += 1;
+        }
+        const pair_count = Math.max(deleted.length, added.length);
+        for (let pair = 0; pair < pair_count; pair++) {
+            rows.push({ left: deleted[pair] ?? null, right: added[pair] ?? null });
+        }
+    }
+    return rows;
+}
+
+export function compute_ide_gutter(base_text: string, head_text: string): IdeGutterMap {
+    const line_kind: Record<number, GutterKind> = {};
+    const deleted_after = new Set<number>();
+
+    if (!base_text && head_text) {
+        const total = head_text.split('\n').length;
+        for (let i = 1; i <= total; i++) {
+            line_kind[i] = 'add';
+        }
+        return { line_kind, deleted_after };
+    }
+
+    const parts = diffLines(base_text, head_text);
+    let new_line = 1;
+    let i = 0;
+
+    while (i < parts.length) {
+        const part = parts[i]!;
+        const count = part.count ?? part.value.split('\n').length - (part.value.endsWith('\n') ? 1 : 0);
+
+        if (!part.added && !part.removed) {
+            new_line += count;
+            i += 1;
+            continue;
+        }
+
+        if (part.removed && parts[i + 1]?.added) {
+            const added_part = parts[i + 1]!;
+            const added_count =
+                added_part.count ??
+                added_part.value.split('\n').length - (added_part.value.endsWith('\n') ? 1 : 0);
+            for (let k = 0; k < added_count; k++) {
+                line_kind[new_line + k] = 'modify';
+            }
+            new_line += added_count;
+            i += 2;
+            continue;
+        }
+
+        if (part.added) {
+            for (let k = 0; k < count; k++) {
+                line_kind[new_line + k] = 'add';
+            }
+            new_line += count;
+            i += 1;
+            continue;
+        }
+
+        if (part.removed) {
+            deleted_after.add(Math.max(1, new_line - 1));
+            i += 1;
+            continue;
+        }
+
+        i += 1;
+    }
+
+    return { line_kind, deleted_after };
+}
+
+export function build_symbol_index(
+    rendered_by_path: Record<string, RenderedFile>,
+    owner: string,
+    name: string,
+    head_sha: string,
+): Record<string, SymbolInfo> {
+    const symbols: Record<string, SymbolInfo> = {};
+
+    for (const [path, rendered] of Object.entries(rendered_by_path)) {
+        for (const item of rendered.items) {
+            if (!item.name || item.kind === 'impl') continue;
+            const snippet_lines = rendered.lines
+                .filter((line) => line.item === item.id)
+                .slice(0, 18)
+                .map((line) => line.text);
+            if (snippet_lines.length === 0) continue;
+
+            const def: SymbolDefinition = {
+                path,
+                line: item.start_line,
+                python: snippet_lines.join('\n'),
+                github_url: `https://github.com/${owner}/${name}/blob/${head_sha}/${path}#L${item.start_line}`,
+            };
+
+            const existing = symbols[item.name];
+            if (!existing) {
+                symbols[item.name] = { name: item.name, definitions: [def] };
+            } else if (!existing.definitions.some((d) => d.path === def.path && d.line === def.line)) {
+                existing.definitions.push(def);
+            }
+        }
+    }
+
+    return symbols;
 }

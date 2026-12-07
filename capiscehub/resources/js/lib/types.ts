@@ -66,6 +66,32 @@ export type GitHubPullFile = {
     previous_filename: string | null;
 };
 
+export type GitHubPullComment = {
+    id: number;
+    path: string;
+    line: number | null;
+    side: 'LEFT' | 'RIGHT' | string;
+    body: string;
+    author: string;
+    author_avatar_url: string | null;
+    created_at: string;
+    in_reply_to_id: number | null;
+    html_url: string;
+};
+
+export type PullStackEntry = {
+    number: number;
+    title: string;
+    head_ref: string;
+    draft: boolean;
+};
+
+export type PullStack = {
+    position: number;
+    base_branch: string;
+    pulls: PullStackEntry[];
+};
+
 export type FileComprehension = {
     path: string;
     content_hash: string | null;

@@ -82,6 +82,10 @@ pub struct GitHubPullDetail {
     pub number: u64,
     pub title: String,
     pub body: Option<String>,
+    /// GitHub's own rendering of `body`. Images and videos uploaded to GitHub only load through the
+    /// short-lived signed URLs this HTML carries, so the page prefers it over rendering `body` itself.
+    #[serde(default)]
+    pub body_html: Option<String>,
     pub state: String,
     pub draft: bool,
     #[serde(default)]
@@ -224,6 +228,8 @@ struct PullDetailApiItem {
     number: u64,
     title: String,
     body: Option<String>,
+    #[serde(default)]
+    body_html: Option<String>,
     state: String,
     #[serde(default)]
     draft: bool,
@@ -455,7 +461,8 @@ pub async fn get_pull(
     number: u64,
 ) -> Result<Option<GitHubPullDetail>, GitHubApiError> {
     let url = format!("{GITHUB_API}/repos/{owner}/{name}/pulls/{number}");
-    let response = send_get(&url, token, "application/vnd.github+json").await?;
+    // `full` adds `body_html`, whose attachment URLs are signed for a few minutes.
+    let response = send_get(&url, token, "application/vnd.github.full+json").await?;
 
     let status = response.status().as_u16();
     if status == 404 {
@@ -473,6 +480,7 @@ pub async fn get_pull(
         number: item.number,
         title: item.title,
         body: item.body,
+        body_html: item.body_html,
         state: item.state,
         draft: item.draft,
         merged: item.merged,

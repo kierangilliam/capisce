@@ -44,6 +44,7 @@ export type GitHubPullDetail = {
     number: number;
     title: string;
     body: string | null;
+    body_html?: string | null;
     state: string;
     draft: boolean;
     merged: boolean;

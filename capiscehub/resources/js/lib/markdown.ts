@@ -78,3 +78,27 @@ export function render_markdown(source: string, ctx?: MarkdownAssetContext): str
     const sanitized = DOMPurify.sanitize(raw_html);
     return ctx ? rewrite_asset_urls(sanitized, ctx) : sanitized;
 }
+
+/**
+ * Sanitizes HTML GitHub already rendered (a PR's `body_html`). It is the only place the signed URLs
+ * for images and videos uploaded to GitHub appear, so it beats rendering the markdown ourselves.
+ */
+export function render_github_html(html: string): string {
+    const sanitized = DOMPurify.sanitize(html, { ADD_ATTR: ['target'] });
+    if (typeof DOMParser === 'undefined') return sanitized;
+
+    const doc = new DOMParser().parseFromString(sanitized, 'text/html');
+    // Heading permalinks point at github.com anchors that don't exist here.
+    for (const anchor of doc.querySelectorAll('a.anchor')) anchor.remove();
+    for (const link of doc.querySelectorAll('a[href^="http"]')) {
+        link.setAttribute('target', '_blank');
+        link.setAttribute('rel', 'noopener noreferrer');
+    }
+    // Uploaded videos arrive as <video>; make sure they're playable and sized by our CSS.
+    for (const video of doc.querySelectorAll('video')) {
+        video.setAttribute('controls', '');
+        video.setAttribute('playsinline', '');
+        video.removeAttribute('style');
+    }
+    return doc.body.innerHTML;
+}

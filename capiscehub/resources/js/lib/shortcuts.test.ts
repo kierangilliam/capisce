@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vite-plus/test';
-import { format_shortcut, is_hint_modifier_key } from './shortcuts';
+import { format_shortcut, is_hint_modifier_key, is_text_entry } from './shortcuts';
 
 describe('format_shortcut', () => {
     it('uses symbols on macOS', () => {
@@ -22,5 +22,22 @@ describe('is_hint_modifier_key', () => {
         expect(is_hint_modifier_key('Control', true)).toBe(false);
         expect(is_hint_modifier_key('Control', false)).toBe(true);
         expect(is_hint_modifier_key('Shift', false)).toBe(false);
+    });
+});
+
+describe('is_text_entry', () => {
+    it('treats text fields as typing targets', () => {
+        expect(is_text_entry('INPUT', null, false)).toBe(true);
+        expect(is_text_entry('INPUT', 'search', false)).toBe(true);
+        expect(is_text_entry('TEXTAREA', null, false)).toBe(true);
+        expect(is_text_entry('SELECT', null, false)).toBe(true);
+        expect(is_text_entry('DIV', null, true)).toBe(true);
+    });
+
+    it('lets shortcuts through when a checkbox or button keeps focus', () => {
+        expect(is_text_entry('INPUT', 'checkbox', false)).toBe(false);
+        expect(is_text_entry('INPUT', 'Radio', false)).toBe(false);
+        expect(is_text_entry('BUTTON', null, false)).toBe(false);
+        expect(is_text_entry('DIV', null, false)).toBe(false);
     });
 });

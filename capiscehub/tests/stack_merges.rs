@@ -6,6 +6,7 @@ use laravel::db::Json;
 use laravel::http::Method;
 use laravel::http::client::Request;
 use laravel::model::create;
+use laravel::time::ToSpan;
 use laravel::testing::prelude::*;
 use support::fake_github::{FakeGitHub, branch, head_seed, path_of, sent, sha, user_with_github_token};
 
@@ -33,6 +34,33 @@ async fn latest_run() -> StackMerge {
 
 fn step_statuses(run: &StackMerge) -> Vec<StackMergeStepStatus> {
     run.steps.iter().map(|step| step.status).collect()
+}
+
+async fn queued_run(user: &User, target: u64) -> StackMerge {
+    let steps: Vec<StackMergeStep> = (1..=target)
+        .map(|number| StackMergeStep {
+            number,
+            title: format!("Pull {number}"),
+            head_ref: branch(number),
+            head_sha: sha(head_seed(number)),
+            status: StackMergeStepStatus::Pending,
+            message: None,
+        })
+        .collect();
+    let steps = Json(steps);
+    create!(StackMerge {
+        user_id: user.id,
+        owner: "acme",
+        name: "merging",
+        pull_number: target as i64,
+        base_branch: "main",
+        merge_method: "merge",
+        delete_branches: false,
+        status: StackMergeStatus::Queued,
+        steps,
+    })
+    .await
+    .unwrap()
 }
 
 #[laravel::test]
@@ -182,30 +210,7 @@ async fn stops_before_merging_anything_when_a_head_moved_after_queueing(app: App
     let github = FakeGitHub::chain(2);
     github.edit(2, |pull| pull.head_sha = sha('9'));
     let http = github.install();
-    let steps: Vec<StackMergeStep> = (1..=2)
-        .map(|number| StackMergeStep {
-            number,
-            title: format!("Pull {number}"),
-            head_ref: branch(number),
-            head_sha: sha(head_seed(number)),
-            status: StackMergeStepStatus::Pending,
-            message: None,
-        })
-        .collect();
-    let steps = Json(steps);
-    let run = create!(StackMerge {
-        user_id: user.id,
-        owner: "acme",
-        name: "merging",
-        pull_number: 2_i64,
-        base_branch: "main",
-        merge_method: "merge",
-        delete_branches: false,
-        status: StackMergeStatus::Queued,
-        steps,
-    })
-    .await
-    .unwrap();
+    let run = queued_run(&user, 2).await;
 
     app.job(MergePullStack { stack_merge_id: run.id }).await.assert_succeeded();
 
@@ -247,4 +252,59 @@ async fn only_the_owner_can_follow_a_stack_merge(app: Application) {
         .acting_as(&stranger)
         .await
         .assert_status(404);
+}
+
+#[laravel::test]
+async fn refuses_a_second_stack_merge_while_one_is_running_and_returns_it(app: Application) {
+    let user = user_with_github_token().await;
+    let github = FakeGitHub::chain(3);
+    let http = github.install();
+    let running = queued_run(&user, 2).await;
+
+    let body = app
+        .post("/api/github/acme/merging/pull/3/stack-merge")
+        .acting_as(&user)
+        .json(json!({ "merge_method": "merge", "delete_branches": false, "pulls": expected(1..=3) }))
+        .await
+        .assert_status(409)
+        .json();
+
+    assert!(body["message"].as_str().unwrap().contains("up to #2 is still running"));
+    assert_eq!(body["stack_merge"]["id"], json!(running.id));
+    assert_eq!(StackMerge::query().count().await.unwrap(), 1);
+    assert!(!sent(&http, Method::PUT, "/pulls/1/merge"));
+}
+
+#[laravel::test]
+async fn a_queued_run_no_worker_picked_up_stops_blocking_new_stack_merges(app: Application) {
+    let user = user_with_github_token().await;
+    let github = FakeGitHub::chain(3);
+    let _http = github.install();
+    let stuck = queued_run(&user, 2).await;
+    app.travel(6.minutes());
+
+    start(&app, &user, 3, "merge", false).await;
+
+    let stuck = StackMerge::find(stuck.id).await.unwrap().unwrap();
+    assert_eq!(stuck.status, StackMergeStatus::Failed);
+    assert!(stuck.message.unwrap().contains("never started"));
+    let run = latest_run().await;
+    assert_eq!(run.status, StackMergeStatus::Merged, "{:?}", run.message);
+}
+
+#[laravel::test]
+async fn following_an_abandoned_run_reports_it_failed(app: Application) {
+    let user = user_with_github_token().await;
+    let stuck = queued_run(&user, 2).await;
+    app.travel(6.minutes());
+
+    let body = app
+        .get(format!("/api/stack-merges/{}", stuck.id))
+        .acting_as(&user)
+        .await
+        .assert_ok()
+        .json();
+
+    assert_eq!(body["status"], json!("failed"));
+    assert!(body["message"].as_str().unwrap().contains("never started"));
 }

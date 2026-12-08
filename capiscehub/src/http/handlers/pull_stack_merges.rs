@@ -30,7 +30,7 @@ pub async fn store(
     Params((owner, name, number)): Params<(String, String, u64)>,
     Authenticated(user): Authenticated<User>,
     Valid(input): Valid<MergePullStackInput>,
-) -> laravel::Result<Json<StackMerge>> {
+) -> laravel::Result<Response> {
     let user_id = user.id;
     let session = GitHubSession::from_user(Some(user)).await;
     let Some(token) = session
@@ -73,20 +73,31 @@ pub async fn store(
         ));
     }
 
-    let running = StackMerge::query()
+    // One stack merge per repository at a time. A run that will never finish (its job was lost, or no
+    // queue worker is running) is marked failed here instead of blocking every merge after it.
+    let unfinished = StackMerge::query()
         .filter(
             StackMerge::user_id.eq(user_id)
                 & StackMerge::owner.eq(owner.as_str())
                 & StackMerge::name.eq(name.as_str())
                 & StackMerge::status.is_in([StackMergeStatus::Queued, StackMergeStatus::Running]),
         )
-        .first()
+        .get()
         .await?;
-    if running.is_some() {
-        return Err(laravel::abort_with(
-            409,
-            "A stack merge is already running in this repository.",
-        ));
+    for run in unfinished {
+        let run = run.expire_if_abandoned().await?;
+        if !run.status.finished() {
+            // The run comes back with the conflict so the page can follow it instead of dead-ending.
+            let message = format!(
+                "Your stack merge up to #{} is still running in this repository. Wait for it to finish.",
+                run.pull_number
+            );
+            return Ok((
+                StatusCode::CONFLICT,
+                Json(serde_json::json!({ "message": message, "stack_merge": run })),
+            )
+                .into_response());
+        }
     }
 
     let steps: Vec<StackMergeStep> = chain
@@ -116,7 +127,7 @@ pub async fn store(
 
     MergePullStack { stack_merge_id: run.id }.dispatch().await?;
 
-    Ok(Json(StackMerge::find_or_fail(run.id).await?))
+    Ok(Json(StackMerge::find_or_fail(run.id).await?).into_response())
 }
 
 pub async fn show(
@@ -124,5 +135,5 @@ pub async fn show(
     Authenticated(user): Authenticated<User>,
 ) -> laravel::Result<Json<StackMerge>> {
     user.authorize(StackMergePolicy::view, &stack_merge).await?;
-    Ok(Json(stack_merge))
+    Ok(Json(stack_merge.expire_if_abandoned().await?))
 }

@@ -18,7 +18,6 @@
         type SymbolDefinition,
         type SymbolInfo,
     } from '@/lib/diff';
-    import { track_topbar_height } from '@/lib/topbar';
     import { build_file_tree, collect_dir_files, type TreeFileItem } from '@/lib/file_tree';
     import { xsrf_headers } from '@/lib/http';
     import { create_load_queue } from '@/lib/load_queue';
@@ -42,6 +41,7 @@
     import { shortcut_label } from '@/lib/shortcut_hints.svelte';
     import { is_typing_target } from '@/lib/shortcuts';
     import { close_tab, open_tab, pin_tab, tab_labels, type OpenTabOptions, type TabState } from '@/lib/tabs';
+    import { track_topbar_height } from '@/lib/topbar';
     import type {
         BlobResponse,
         Comment,

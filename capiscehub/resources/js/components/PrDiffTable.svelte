@@ -1,6 +1,8 @@
 <script lang="ts">
     import {
+        inline_changes,
         split_rows,
+        type CharRange,
         type PinnableItem,
         type RichDiffHunk,
         type RichDiffLine,
@@ -12,7 +14,7 @@
     import { shortcut_label } from '@/lib/shortcut_hints.svelte';
     import { highlight_code, peek_highlight } from '@/lib/syntax/highlighter';
     import { detect_language } from '@/lib/syntax/language';
-    import { assign_hunk_tokens, hunk_side_texts, slice_html, type TokenLine } from '@/lib/syntax/tokens';
+    import { assign_hunk_tokens, hunk_side_texts, mark_ranges, slice_html, type TokenLine } from '@/lib/syntax/tokens';
     import type { Comment, CommentSide, GitHubPullComment } from '@/lib/types';
     import { autofocus, comment_chip, type CommentChipTarget } from '@/lib/comment_chip';
     import {
@@ -34,7 +36,7 @@
 
     type CodePiece =
         | { kind: 'plain'; html: string }
-        | { kind: 'symbol'; text: string; symbol: SymbolInfo; ref_kind: string };
+        | { kind: 'symbol'; text: string; symbol: SymbolInfo; ref_kind: string; changed: boolean };
 
     type Side = { line: RichDiffLine; pieces: CodePiece[] } | null;
 
@@ -229,26 +231,42 @@
         return map;
     });
 
+    let line_changes = $derived.by(() => {
+        const map = new Map<RichDiffLine, CharRange[]>();
+        for (const hunk of hunks) {
+            for (const [line, ranges] of inline_changes(hunk.lines)) map.set(line, ranges);
+        }
+        return map;
+    });
+
     function build_pieces(line: RichDiffLine): CodePiece[] {
         const tokens = line_tokens.get(line);
+        const changes = line_changes.get(line) ?? [];
+        const mark_class = line.kind === 'add' ? 'word-add' : 'word-del';
+        const plain = (start: number, end = line.text.length): CodePiece => {
+            const local = changes
+                .filter(([from, to]) => to > start && from < end)
+                .map(([from, to]): CharRange => [Math.max(from, start) - start, Math.min(to, end) - start]);
+            return { kind: 'plain', html: mark_ranges(slice_html(line.text, tokens, start, end), local, mark_class) };
+        };
         const pieces: CodePiece[] = [];
         let cursor = 0;
         for (const ref of line.refs) {
             const sym = symbols[ref.symbol];
             if (!sym || ref.start < cursor) continue;
-            if (ref.start > cursor) {
-                pieces.push({ kind: 'plain', html: slice_html(line.text, tokens, cursor, ref.start) });
-            }
+            if (ref.start > cursor) pieces.push(plain(cursor, ref.start));
             pieces.push({
                 kind: 'symbol',
                 text: line.text.slice(ref.start, ref.end),
                 symbol: sym,
                 ref_kind: ref.kind,
+                changed: changes.some(([from, to]) => to > ref.start && from < ref.end),
             });
             cursor = ref.end;
         }
         if (cursor < line.text.length || pieces.length === 0) {
-            pieces.push({ kind: 'plain', html: slice_html(line.text, tokens, cursor) || '&nbsp;' });
+            const piece = plain(cursor);
+            pieces.push(piece.kind === 'plain' && !piece.html ? { kind: 'plain', html: '&nbsp;' } : piece);
         }
         return pieces;
     }
@@ -526,6 +544,7 @@
             <button
                 type="button"
                 class="symbol-ref {piece.ref_kind}-ref"
+                class:changed={piece.changed}
                 onmouseenter={(e) => on_symbol_hover?.(piece.symbol, e.currentTarget.getBoundingClientRect(), false)}
                 onmouseleave={() => on_symbol_leave?.()}
                 onclick={(e) => handle_symbol_click(piece.symbol, e)}
@@ -935,6 +954,16 @@
         color: var(--muted);
     }
     .code.add .marker { color: #1a7f37; }
+    .code :global(mark.word-add),
+    .code.add .symbol-ref.changed {
+        background: #abf2bc;
+        color: inherit;
+    }
+    .code :global(mark.word-del),
+    .code.delete .symbol-ref.changed {
+        background: #ffb3ad;
+        color: inherit;
+    }
     .code.delete .marker { color: #cf222e; }
     .line.reviewed-line td {
         opacity: 0.45;

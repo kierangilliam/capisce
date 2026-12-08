@@ -80,6 +80,10 @@ pub fn key_for_tree(scope: CacheScope, owner: &str, name: &str, sha: &str) -> St
     format!("v1:gh:{}:tree:{}:{sha}", scope.key_segment(), repo_hash(owner, name))
 }
 
+pub fn key_for_config_paths(scope: CacheScope, owner: &str, name: &str, sha: &str) -> String {
+    format!("v1:gh:{}:configs:{}:{sha}", scope.key_segment(), repo_hash(owner, name))
+}
+
 pub fn key_for_file(scope: CacheScope, owner: &str, name: &str, git_ref: &str, path: &str) -> String {
     let path_hash = &github_client::sha256_hex(path)[..24];
     format!("v1:gh:{}:file:{}:{git_ref}:{path_hash}", scope.key_segment(), repo_hash(owner, name))
@@ -124,6 +128,10 @@ pub fn key_for_pull_files(
         scope.key_segment(),
         repo_hash(owner, name)
     )
+}
+
+pub fn key_for_pull_viewed_files(user_id: u64, owner: &str, name: &str, number: u64) -> String {
+    format!("v1:gh:u{user_id}:viewed:{}:{number}", repo_hash(owner, name))
 }
 
 pub fn key_for_user_repositories(user_id: u64) -> String {
@@ -271,6 +279,29 @@ pub async fn forget_pull(user_id: Option<u64>, owner: &str, name: &str, number: 
     }
 }
 
+/// The pull's node id and the files the user marked viewed on GitHub. Cached as briefly as the pull
+/// itself, and forgotten whenever the user marks files from here...
+pub async fn get_pull_viewed_files(
+    user_id: u64,
+    token: &str,
+    owner: &str,
+    name: &str,
+    number: u64,
+) -> Result<(Option<String>, Vec<String>), GitHubApiError> {
+    let key = key_for_pull_viewed_files(user_id, owner, name, number);
+    if let Ok(Some(viewed)) = cache::get::<(Option<String>, Vec<String>)>(&key).await {
+        return Ok(viewed);
+    }
+
+    let viewed = github_client::get_pull_viewed_files(token, owner, name, number).await?;
+    let _ = cache::put(&key, &viewed, METADATA_TTL).await;
+    Ok(viewed)
+}
+
+pub async fn forget_pull_viewed_files(user_id: u64, owner: &str, name: &str, number: u64) {
+    let _ = cache::forget(&key_for_pull_viewed_files(user_id, owner, name, number)).await;
+}
+
 pub async fn list_pull_files(
     scope: CacheScope,
     token: Option<&str>,
@@ -302,12 +333,17 @@ pub async fn read_rendered_blob(
         return Ok(Some(cached));
     }
 
-    let Some(raw) = read_file(scope, token, owner, name, git_ref, path).await? else {
+    let (raw, config_paths) = tokio::join!(
+        read_file(scope, token, owner, name, git_ref, path),
+        config_paths_at(scope, token, owner, name, git_ref),
+    );
+    let Some(raw) = raw? else {
         return Ok(None);
     };
 
     let mut transformed = None;
     let mut transform_error = None;
+    let mut lookup_failed = false;
 
     // Walk from nearest ancestor directory to repo root, preferring `.capisce/hub/config.toml`
     // (with `.capisce/config.toml` as fallback).
@@ -327,10 +363,21 @@ pub async fn read_rendered_blob(
                 format!("{base_dir}/{config_subdir}/config.toml")
             };
 
-            let Ok(Some(toml_text)) =
-                read_file(scope, token, owner, name, git_ref, &config_path).await
-            else {
+            if config_paths
+                .as_ref()
+                .is_some_and(|paths| !paths.contains(&config_path))
+            {
                 continue;
+            }
+
+            let toml_text = match read_file(scope, token, owner, name, git_ref, &config_path).await {
+                Ok(Some(text)) => text,
+                Ok(None) => continue,
+                Err(error) => {
+                    tracing::warn!(owner, name, git_ref, config_path, error = %error, "Failed to read capisce config");
+                    lookup_failed = true;
+                    break 'search;
+                }
             };
 
             let Ok(config) = CompiledCapisceConfig::parse(&toml_text) else {
@@ -352,12 +399,15 @@ pub async fn read_rendered_blob(
                 } else {
                     format!("{base_dir}/{config_subdir}/{clean_script}")
                 };
-                if let Ok(Some(js_source)) =
-                    read_file(scope, token, owner, name, git_ref, &script_path).await
-                {
-                    match run_js_transform(&js_source, &raw, path) {
+                match read_file(scope, token, owner, name, git_ref, &script_path).await {
+                    Ok(Some(js_source)) => match run_js_transform(&js_source, &raw, path) {
                         Ok(output) => transformed = Some(output.text),
                         Err(error) => transform_error = Some(error.to_string()),
+                    },
+                    Ok(None) => {}
+                    Err(error) => {
+                        tracing::warn!(owner, name, git_ref, script_path, error = %error, "Failed to read capisce transform script");
+                        lookup_failed = true;
                     }
                 }
             }
@@ -373,7 +423,7 @@ pub async fn read_rendered_blob(
         transform_error,
     };
 
-    let ttl = if blob.transform_error.is_some() {
+    let ttl = if blob.transform_error.is_some() || lookup_failed {
         ERROR_TTL
     } else {
         ttl_for_ref(git_ref)
@@ -381,4 +431,51 @@ pub async fn read_rendered_blob(
     let _ = cache::put(&key, &blob, ttl).await;
 
     Ok(Some(blob))
+}
+
+/// The capisce config files present at a commit, so a blob only fetches configs that exist instead of
+/// probing every ancestor directory. `None` when the tree can't answer (a branch ref, a truncated
+/// listing, or a failed request), which falls back to probing...
+async fn config_paths_at(
+    scope: CacheScope,
+    token: Option<&str>,
+    owner: &str,
+    name: &str,
+    git_ref: &str,
+) -> Option<Vec<String>> {
+    if !is_commit_sha(git_ref) {
+        return None;
+    }
+
+    let key = key_for_config_paths(scope, owner, name, git_ref);
+    if let Ok(Some(paths)) = cache::get::<Vec<String>>(&key).await {
+        return Some(paths);
+    }
+
+    let tree = match github_client::get_tree(token, owner, name, git_ref).await {
+        Ok(tree) => tree,
+        Err(error) => {
+            tracing::warn!(owner, name, git_ref, error = %error, "Failed to list tree for capisce config lookup");
+            return None;
+        }
+    };
+    let _ = cache::put(&key_for_tree(scope, owner, name, git_ref), &tree.entries, IMMUTABLE_TTL).await;
+    if tree.truncated {
+        return None;
+    }
+
+    let paths: Vec<String> = tree
+        .entries
+        .into_iter()
+        .map(|entry| entry.path)
+        .filter(|path| is_config_path(path))
+        .collect();
+    let _ = cache::put(&key, &paths, IMMUTABLE_TTL).await;
+    Some(paths)
+}
+
+fn is_config_path(path: &str) -> bool {
+    [".capisce/hub/config.toml", ".capisce/config.toml"]
+        .iter()
+        .any(|suffix| path == *suffix || path.ends_with(&format!("/{suffix}")))
 }

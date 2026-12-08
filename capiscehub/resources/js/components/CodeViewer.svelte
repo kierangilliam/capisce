@@ -137,19 +137,24 @@
     let syntax_language = $derived(
         blob && (show_raw || !effective_transformed) && !using_rust_pseudocode ? detect_language(blob.path) : null,
     );
-    let syntax_lines = $state.raw<TokenLine[] | null>(null);
+    // Only the worker result is written from the effect; a synchronous write during mount would re-run
+    // every block of the file eagerly...
+    let resolved_syntax = $state.raw<{ lang: string; code: string; lines: TokenLine[] | null } | null>(null);
+    let syntax_lines = $derived.by((): TokenLine[] | null => {
+        const lang = syntax_language;
+        const code = displayed;
+        if (!lang || !code) return null;
+        if (resolved_syntax?.lang === lang && resolved_syntax.code === code) return resolved_syntax.lines;
+        return peek_highlight(lang, code);
+    });
 
     $effect(() => {
         const lang = syntax_language;
         const code = displayed;
-        if (!lang || !code) {
-            syntax_lines = null;
-            return;
-        }
-        syntax_lines = peek_highlight(lang, code);
+        if (!lang || !code || peek_highlight(lang, code)) return;
         let cancelled = false;
-        void highlight_code(lang, code).then((result) => {
-            if (!cancelled) syntax_lines = result;
+        void highlight_code(lang, code).then((lines) => {
+            if (!cancelled) resolved_syntax = { lang, code, lines };
         });
         return () => {
             cancelled = true;

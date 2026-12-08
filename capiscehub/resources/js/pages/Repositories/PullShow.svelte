@@ -5,6 +5,7 @@
     import IdeFileView from '@/components/IdeFileView.svelte';
     import IdeOverlays from '@/components/IdeOverlays.svelte';
     import MergeButton from '@/components/MergeButton.svelte';
+    import RepoSearch from '@/components/RepoSearch.svelte';
     import StackMergeButton from '@/components/StackMergeButton.svelte';
     import PrDiffTable, { type DiffLayout } from '@/components/PrDiffTable.svelte';
     import RepositorySettingsModal from '@/components/RepositorySettingsModal.svelte';
@@ -18,8 +19,10 @@
         type SymbolDefinition,
         type SymbolInfo,
     } from '@/lib/diff';
+    import type { SearchHit } from '@/lib/code_search';
     import { build_file_tree, collect_dir_files, type TreeFileItem } from '@/lib/file_tree';
     import { xsrf_headers } from '@/lib/http';
+    import { build_blob_url } from '@/lib/line_links';
     import { create_load_queue } from '@/lib/load_queue';
     import type { RenderedFile } from '@/lib/rendered';
     import { render_markdown } from '@/lib/markdown';
@@ -37,7 +40,7 @@
         revert_viewed_change,
         type ViewedUndoEntry,
     } from '@/lib/review_nav';
-    import { pin_container_scroll, pin_file_offset } from '@/lib/scroll';
+    import { cancel_scroll_pin, pin_container_scroll, pin_file_offset } from '@/lib/scroll';
     import { shortcut_label } from '@/lib/shortcut_hints.svelte';
     import { is_typing_target } from '@/lib/shortcuts';
     import { close_tab, open_tab, pin_tab, tab_labels, type OpenTabOptions, type TabState } from '@/lib/tabs';
@@ -1028,17 +1031,31 @@
             window.open(def.github_url, '_blank', 'noopener');
             return;
         }
-        manual_expanded = { ...manual_expanded, [def.path]: true };
-        select_file(def.path);
+        reveal_line(def.path, def.line);
+    }
+
+    function reveal_line(path: string, line: number, options: OpenTabOptions = {}) {
+        manual_expanded = { ...manual_expanded, [path]: true };
+        select_file(path, options);
         void tick().then(() => {
-            const container = ide_mode ? diff_scroll_el : document.getElementById(`diff-${def.path}`);
+            const container = ide_mode ? diff_scroll_el : document.getElementById(`diff-${path}`);
             const rows = [...(container?.querySelectorAll<HTMLElement>('tr[data-line]') ?? [])];
-            const target = rows.find((r) => Number(r.dataset.line) >= def.line) ?? rows.at(-1);
+            const target = rows.find((r) => Number(r.dataset.line) >= line) ?? rows.at(-1);
             if (!target) return;
+            cancel_scroll_pin();
             target.scrollIntoView({ block: 'center', behavior: 'smooth' });
             target.classList.add('revealed');
             setTimeout(() => target.classList.remove('revealed'), 2200);
         });
+    }
+
+    function open_search_hit(hit: SearchHit) {
+        if (files.some((f) => f.filename === hit.path)) {
+            reveal_line(hit.path, hit.line, { pin: true, pin_current: true });
+            return;
+        }
+        const range = { start: hit.line, end: hit.line };
+        window.open(build_blob_url(repository.owner, repository.name, pull.head_sha, hit.path, range), '_blank', 'noopener');
     }
 
     function diffstat_blocks(additions: number, deletions: number): ('added' | 'deleted' | 'neutral')[] {
@@ -2127,6 +2144,14 @@
         on_close={() => (hovered_symbol = null)}
     />
 {/if}
+
+<RepoSearch
+    owner={repository.owner}
+    name={repository.name}
+    git_ref={pull.head_sha}
+    ref_label={pull.head_ref}
+    on_open={open_search_hit}
+/>
 
 <IdeOverlays
     owner={repository.owner}

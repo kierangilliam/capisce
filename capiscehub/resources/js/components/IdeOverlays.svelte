@@ -410,6 +410,7 @@
                     <dt><kbd>⌘1</kbd>–<kbd>⌘9</kbd></dt><dd>Switch to tab 1–9</dd>
                     <dt><kbd>⌘B</kbd></dt><dd>Toggle sidebar</dd>
                     <dt><kbd>⌘P</kbd></dt><dd>Quick open file</dd>
+                    <dt><kbd>⌘⇧F</kbd></dt><dd>Search all files in this branch</dd>
                     <dt><kbd>⌘⇧P</kbd></dt><dd>Command palette (<code>#123</code> for PRs, <code>pull requests</code>)</dd>
                     <dt><kbd>⌘O</kbd></dt><dd>Peek overview drawer (or hover right edge)</dd>
                     <dt><kbd>⌘K</kbd></dt><dd>Show keyboard shortcuts</dd>

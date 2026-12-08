@@ -5,6 +5,8 @@
     import IdeOverlays from '@/components/IdeOverlays.svelte';
     import RepositorySettingsModal from '@/components/RepositorySettingsModal.svelte';
     import ShortcutHint from '@/components/ShortcutHint.svelte';
+    import RepoSearch from '@/components/RepoSearch.svelte';
+    import type { SearchHit } from '@/lib/code_search';
     import type { TreeFileItem } from '@/lib/file_tree';
     import { xsrf_headers } from '@/lib/http';
     import { build_blob_url, parse_line_hash, type LineRange } from '@/lib/line_links';
@@ -246,6 +248,11 @@
             }
         }
         void load_blob(path);
+    }
+
+    function open_search_hit(hit: SearchHit) {
+        selected_lines = { start: hit.line, end: hit.line };
+        select_file(hit.path, { pin: true, pin_current: true, preserve_lines: true });
     }
 
     function handle_select_lines(range: LineRange | null) {
@@ -502,6 +509,14 @@
         {/if}
     </section>
 </div>
+
+<RepoSearch
+    owner={repository.owner}
+    name={repository.name}
+    git_ref={head_sha ?? branch}
+    ref_label={branch}
+    on_open={open_search_hit}
+/>
 
 <IdeOverlays
     owner={repository.owner}

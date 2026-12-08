@@ -2,7 +2,8 @@ use laravel::http::middleware::PreventRequestForgery;
 use laravel::prelude::*;
 
 use crate::http::handlers::{
-    branch_reads, comments, github_auth, pull_merges, pull_stack_merges, repositories, repository_blobs, resolved_comments, welcome,
+    branch_reads, comments, github_auth, pull_merges, pull_stack_merges, repositories, repository_blobs,
+    repository_searches, resolved_comments, welcome,
 };
 
 pub fn routes(route: &mut Router) {
@@ -20,6 +21,7 @@ pub fn routes(route: &mut Router) {
         route.delete("/repositories/{repository}", repositories::destroy);
         route.get("/github/{owner}/{name}/blob", repository_blobs::show_by_slug);
         route.get("/github/{owner}/{name}/raw", repository_blobs::raw_by_slug);
+        route.get("/github/{owner}/{name}/search", repository_searches::index);
         route.post("/github/{owner}/{name}/pull/{number}/viewed", repositories::pull_mark_viewed);
         route.get("/github/{owner}/{name}/pull/{number}/merge", pull_merges::show);
         route.post("/github/{owner}/{name}/pull/{number}/merge", pull_merges::store);

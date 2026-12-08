@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use laravel::http::client;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -393,6 +395,32 @@ pub async fn read_file_bytes(
     }
 
     Ok(Some(response.bytes().to_vec()))
+}
+
+pub async fn download_tarball(
+    token: Option<&str>,
+    owner: &str,
+    name: &str,
+    sha: &str,
+) -> Result<Vec<u8>, GitHubApiError> {
+    let url = format!("{GITHUB_API}/repos/{owner}/{name}/tarball/{sha}");
+    let request = client::get(&url)
+        .header("user-agent", "capiscehub")
+        .header("accept", "application/vnd.github+json")
+        .header("x-github-api-version", "2022-11-28")
+        .timeout(Duration::from_secs(120));
+    let response = match token {
+        Some(access) => request.token(access).await,
+        None => request.await,
+    }
+    .map_err(|error| GitHubApiError::Request(error.to_string()))?;
+
+    let status = response.status().as_u16();
+    if !response.successful() {
+        return Err(GitHubApiError::Status(status));
+    }
+
+    Ok(response.bytes().to_vec())
 }
 
 pub async fn list_pulls(

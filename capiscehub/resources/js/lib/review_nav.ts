@@ -161,3 +161,33 @@ export function change_block_starts(changed: boolean[]): number[] {
     });
     return starts;
 }
+
+/** Index of the rect covering the most of [view_top, view_bottom] (ties go to the earlier one), or null when none overlaps. */
+export function most_visible_index(
+    rects: { top: number; bottom: number }[],
+    view_top: number,
+    view_bottom: number,
+): number | null {
+    let best: number | null = null;
+    let best_visible = 0;
+    rects.forEach((rect, index) => {
+        const visible = Math.min(rect.bottom, view_bottom) - Math.max(rect.top, view_top);
+        if (visible > best_visible) {
+            best = index;
+            best_visible = visible;
+        }
+    });
+    return best;
+}
+
+/**
+ * Where focus goes after `v` marks the file at `index` viewed: onward in the direction the reviewer
+ * was moving. With no direction yet, the first file steps down, the last steps up, and anything else
+ * steps down. Null when there is nowhere to go.
+ */
+export function index_after_viewed(index: number, length: number, direction: 1 | -1 | null): number | null {
+    if (length < 2 || index < 0 || index >= length) return null;
+    const step = direction ?? (index === length - 1 ? -1 : 1);
+    const next = index + step;
+    return next >= 0 && next < length ? next : null;
+}

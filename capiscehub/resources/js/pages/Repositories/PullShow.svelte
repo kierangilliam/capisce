@@ -18,6 +18,7 @@
         type SymbolDefinition,
         type SymbolInfo,
     } from '@/lib/diff';
+    import { track_topbar_height } from '@/lib/topbar';
     import { build_file_tree, collect_dir_files, type TreeFileItem } from '@/lib/file_tree';
     import { xsrf_headers } from '@/lib/http';
     import { create_load_queue } from '@/lib/load_queue';
@@ -1316,7 +1317,7 @@
     <title>#{pull.number} {pull.title} · {repository.owner}/{repository.name} · Capisce Hub</title>
 </svelte:head>
 
-<header class="topbar">
+<header class="topbar" use:track_topbar_height>
     <button
         type="button"
         class="mode-toggle"
@@ -2175,7 +2176,7 @@
         display: flex;
         align-items: center;
         gap: 8px;
-        height: var(--topbar-height);
+        min-height: 52px;
         padding: 0 14px;
         border-bottom: 1px solid var(--border);
         background: var(--surface);
@@ -2725,5 +2726,15 @@
 
     @media (max-width: 899px) {
         .workbench { grid-template-columns: minmax(0, 1fr); }
+    }
+
+    @media (max-width: 720px) {
+        .topbar {
+            flex-wrap: wrap;
+            row-gap: 6px;
+            padding-block: 8px;
+        }
+        /* The title gets its own row; the actions wrap onto the rows below it. */
+        .pr-title-bar { flex: 1 1 100%; }
     }
 </style>

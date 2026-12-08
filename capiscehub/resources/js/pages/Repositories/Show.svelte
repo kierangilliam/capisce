@@ -5,6 +5,7 @@
     import IdeOverlays from '@/components/IdeOverlays.svelte';
     import RepositorySettingsModal from '@/components/RepositorySettingsModal.svelte';
     import ShortcutHint from '@/components/ShortcutHint.svelte';
+    import { track_topbar_height } from '@/lib/topbar';
     import type { TreeFileItem } from '@/lib/file_tree';
     import { xsrf_headers } from '@/lib/http';
     import { build_blob_url, parse_line_hash, type LineRange } from '@/lib/line_links';
@@ -363,7 +364,7 @@
     <title>{repository.owner}/{repository.name} · Capisce Hub</title>
 </svelte:head>
 
-<header class="topbar">
+<header class="topbar" use:track_topbar_height>
     <a use:inertia href={user ? '/repositories' : '/'} class="repo-link">{repository.owner}/{repository.name}</a>
     <code class="branch-pill">{branch}</code>
     <span class="spacer"></span>
@@ -548,7 +549,7 @@
         display: flex;
         align-items: center;
         gap: 10px;
-        height: var(--topbar-height);
+        min-height: 52px;
         padding: 0 16px;
         border-bottom: 1px solid var(--border);
         background: var(--surface);
@@ -710,4 +711,12 @@
     .peek-desc { margin: 0 0 14px; font-size: 13.5px; color: var(--muted); }
     .peek-meta { margin: 0 0 8px; font-size: 13px; color: var(--muted); }
     .peek-links { display: flex; gap: 8px; margin-top: 16px; }
+
+    @media (max-width: 720px) {
+        .topbar {
+            flex-wrap: wrap;
+            row-gap: 6px;
+            padding-block: 8px;
+        }
+    }
 </style>

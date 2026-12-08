@@ -6,6 +6,7 @@
     import IdeOverlays from '@/components/IdeOverlays.svelte';
     import MergeButton from '@/components/MergeButton.svelte';
     import PrDiffTable, { type DiffLayout } from '@/components/PrDiffTable.svelte';
+    import RepositorySettingsModal from '@/components/RepositorySettingsModal.svelte';
     import ShortcutHint from '@/components/ShortcutHint.svelte';
     import SymbolPopover from '@/components/SymbolPopover.svelte';
     import {
@@ -21,6 +22,7 @@
     import { load_rust_parser, render_rust, type RenderedFile } from '@/lib/mapper/rust_to_python';
     import { render_markdown } from '@/lib/markdown';
     import { line_snippet } from '@/lib/pr_comments';
+    import { empty_filter_message, load_pr_filter, save_pr_filter, type PrFilter } from '@/lib/pr_filter';
     import {
         adjacent_path,
         apply_viewed_change,
@@ -46,12 +48,14 @@
         Repository,
         User,
     } from '@/lib/types';
+    import { UNCONFIGURED_VIEWED_SETTINGS, reconcile_auto_viewed, type ViewedSettings } from '@/lib/viewed_globs';
 
     let {
         repository,
         pull,
         files,
         auto_viewed_paths,
+        viewed_settings = UNCONFIGURED_VIEWED_SETTINGS,
         viewed_paths = [],
         changed_since_viewed_shas = {},
         pull_node_id = null,
@@ -64,6 +68,7 @@
         pull: GitHubPullDetail;
         files: GitHubPullFile[];
         auto_viewed_paths: string[];
+        viewed_settings?: ViewedSettings;
         viewed_paths?: string[];
         changed_since_viewed_shas?: Record<string, string>;
         pull_node_id?: string | null;
@@ -134,7 +139,8 @@
     let description_open = $state(false);
 
     let search = $state('');
-    let status_filter = $state<'all' | 'unviewed' | 'viewed' | 'flagged'>('all');
+    let status_filter = $state<PrFilter>(load_pr_filter());
+    let repo_settings_open = $state(false);
     let tab_state = $state<TabState>({ tabs: [OVERVIEW_TAB], active: OVERVIEW_TAB });
     let viewed = $state<Record<string, boolean>>({});
     let flagged = $state<Record<string, boolean>>({});
@@ -461,6 +467,31 @@
         }, 300);
     }
 
+    // Every filter the reviewer picks is remembered across PRs; automatic resets (revealing a hidden file) are not.
+    function choose_filter(filter: PrFilter) {
+        status_filter = filter;
+        save_pr_filter(filter);
+    }
+
+    function show_all_files() {
+        search = '';
+        choose_filter('all');
+    }
+
+    // Saved settings change which files start viewed: re-apply them without a full page reload.
+    function apply_saved_settings() {
+        const previous_auto = auto_viewed_paths;
+        router.reload({
+            only: ['repository', 'viewed_settings', 'auto_viewed_paths', 'viewed_paths'],
+            onSuccess: (page) => {
+                const next_auto = (page.props.auto_viewed_paths as string[] | undefined) ?? [];
+                const manual = (page.props.viewed_paths as string[] | undefined) ?? [];
+                viewed = reconcile_auto_viewed(viewed, previous_auto, next_auto, manual);
+                if (!user) write_ls(viewed_storage_key, viewed);
+            },
+        });
+    }
+
     function toggle_flag(path: string) {
         const next = { ...flagged, [path]: !flagged[path] };
         if (!next[path]) delete next[path];
@@ -494,6 +525,9 @@
         })),
     );
 
+    let empty_message = $derived(
+        filtered_files.length === 0 ? empty_filter_message(status_filter, search, files.length) : null,
+    );
     let viewed_count = $derived(files.filter((file) => Boolean(viewed[file.filename])).length);
     let flagged_count = $derived(files.filter((file) => Boolean(flagged[file.filename])).length);
     // Files in sidebar order (folders first), honouring the active filter: what j/k walk in IDE mode.
@@ -1213,6 +1247,9 @@
               : null}
     />
     {#if user}
+        <button type="button" class="topbar-btn" title="Repository review settings" onclick={() => (repo_settings_open = true)}>
+            Settings
+        </button>
         {#if !github_connected}
             <a href="/auth/github/redirect" class="topbar-btn primary">Reconnect GitHub</a>
         {/if}
@@ -1234,7 +1271,7 @@
                             class="filter-pill"
                             class:active={status_filter === option.id}
                             title="{option.label} ({index + 1})"
-                            onclick={() => (status_filter = option.id)}
+                            onclick={() => choose_filter(option.id)}
                         >
                             {option.label}
                             <ShortcutHint combo={String(index + 1)} />
@@ -1271,6 +1308,12 @@
                     on_toggle_folder_viewed={toggle_folder_viewed}
                     on_toggle_flag={toggle_flag}
                 />
+                {#if empty_message}
+                    <div class="filter-empty">
+                        <p>{empty_message}</p>
+                        <button type="button" class="filter-empty-btn" onclick={show_all_files}>Show all files</button>
+                    </div>
+                {/if}
             </div>
         </aside>
         {#if narrow && drawer_open}
@@ -1346,7 +1389,7 @@
                         <button
                             type="button"
                             class="toolbar-flags"
-                            onclick={() => (status_filter = status_filter === 'flagged' ? 'all' : 'flagged')}
+                            onclick={() => choose_filter(status_filter === 'flagged' ? 'all' : 'flagged')}
                         >
                             ⚑ {flagged_count}
                         </button>
@@ -1493,7 +1536,7 @@
                         type="button"
                         class="toolbar-flags"
                         class:active={status_filter === 'flagged'}
-                        onclick={() => (status_filter = status_filter === 'flagged' ? 'all' : 'flagged')}
+                        onclick={() => choose_filter(status_filter === 'flagged' ? 'all' : 'flagged')}
                     >
                         ⚑ {flagged_count} flagged
                     </button>
@@ -1587,6 +1630,12 @@
 
             <div class="all-files-scroll" bind:this={all_files_el} onscroll={handle_all_files_scroll}>
                 <div class="all-files-inner" bind:this={all_files_inner_el}>
+                    {#if empty_message}
+                        <div class="filter-empty">
+                            <p>{empty_message}</p>
+                            <button type="button" class="filter-empty-btn" onclick={show_all_files}>Show all files</button>
+                        </div>
+                    {/if}
                     {#each filtered_files as file (file.filename)}
                         {@const is_viewed = Boolean(viewed[file.filename])}
                         {@const expanded = is_file_expanded(file.filename)}
@@ -1889,7 +1938,7 @@
     can_toggle_ide={true}
     on_select_file={(path) => select_file(path, { pin: true, pin_current: true })}
     on_select_tab_index={select_tab_index}
-    on_select_filter={(id) => (status_filter = id as typeof status_filter)}
+    on_select_filter={(id) => choose_filter(id as PrFilter)}
     on_toggle_sidebar={toggle_sidebar}
     on_toggle_ide={toggle_ide_mode}
 >
@@ -1913,6 +1962,14 @@
         </article>
     {/snippet}
 </IdeOverlays>
+
+<RepositorySettingsModal
+    {repository}
+    settings={viewed_settings}
+    bind:open={repo_settings_open}
+    preview_files={files.map((file) => ({ path: file.filename, status: file.status }))}
+    on_saved={apply_saved_settings}
+/>
 
 <style>
     .topbar {
@@ -2381,6 +2438,19 @@
     }
     .link-btn:hover { text-decoration: underline; }
     .diff-body { overflow-x: auto; border-radius: 0 0 8px 8px; }
+    .filter-empty { padding: 16px 20px; color: var(--muted); font-size: 13px; }
+    .filter-empty p { margin: 0 0 8px; }
+    .filter-empty-btn {
+        padding: 3px 10px;
+        border: 1px solid var(--border);
+        border-radius: var(--radius);
+        background: var(--surface-muted);
+        color: var(--text);
+        font-size: 12px;
+        font-weight: 600;
+        cursor: pointer;
+    }
+    .filter-empty-btn:hover { background: var(--hover); }
     .empty { padding: 20px; margin: 0; color: var(--muted); font-size: 13px; }
 
     .desc-drawer {

@@ -3,6 +3,7 @@
     import CodeViewer from '@/components/CodeViewer.svelte';
     import FileTree from '@/components/FileTree.svelte';
     import IdeOverlays from '@/components/IdeOverlays.svelte';
+    import RepositorySettingsModal from '@/components/RepositorySettingsModal.svelte';
     import ShortcutHint from '@/components/ShortcutHint.svelte';
     import type { TreeFileItem } from '@/lib/file_tree';
     import { xsrf_headers } from '@/lib/http';
@@ -11,13 +12,14 @@
     import { is_typing_target } from '@/lib/shortcuts';
     import { close_tab, open_tab, pin_tab, tab_labels, type OpenTabOptions, type TabState } from '@/lib/tabs';
     import type { BlobResponse, Comment, ComprehensionSummary, FileComprehension, Repository, User } from '@/lib/types';
+    import { UNCONFIGURED_VIEWED_SETTINGS, type ViewedSettings } from '@/lib/viewed_globs';
 
     let {
         repository,
         branch,
         head_sha,
         comprehension,
-        viewed_globs = [],
+        viewed_settings = UNCONFIGURED_VIEWED_SETTINGS,
         initial_path = null,
         user,
         github_connected = true,
@@ -26,7 +28,7 @@
         branch: string;
         head_sha: string | null;
         comprehension: ComprehensionSummary;
-        viewed_globs?: string[];
+        viewed_settings?: ViewedSettings;
         initial_path?: string | null;
         user?: User | null;
         github_connected?: boolean;
@@ -34,10 +36,6 @@
 
     let sidebar_open = $state(true);
     let settings_open = $state(false);
-    let settings_branch = $state('');
-    let settings_globs = $state('');
-    let settings_saving = $state(false);
-    let settings_error = $state<string | null>(null);
     let search = $state('');
     let status_filter = $state<'all' | 'unread' | 'viewed' | 'flagged' | 'changed'>('all');
     let flagged = $state<Record<string, boolean>>({});
@@ -357,41 +355,6 @@
             comments = comments.map((entry) => (entry.id === updated.id ? updated : entry));
         }
     }
-
-    function open_settings() {
-        settings_branch = repository.default_branch;
-        settings_globs = viewed_globs.join('\n');
-        settings_error = null;
-        settings_open = true;
-    }
-
-    async function save_settings(event: SubmitEvent) {
-        event.preventDefault();
-        if (!repository.id || settings_saving) return;
-        settings_saving = true;
-        settings_error = null;
-        try {
-            const globs = settings_globs
-                .split('\n')
-                .map((line) => line.trim())
-                .filter(Boolean);
-            const response = await fetch(`/api/repositories/${repository.id}/settings`, {
-                method: 'PUT',
-                headers: xsrf_headers({ 'content-type': 'application/json' }),
-                body: JSON.stringify({
-                    default_branch: settings_branch.trim() || repository.default_branch,
-                    viewed_globs: globs,
-                }),
-            });
-            if (!response.ok) throw new Error('Could not save repository settings.');
-            settings_open = false;
-            router.reload();
-        } catch (caught) {
-            settings_error = caught instanceof Error ? caught.message : String(caught);
-        } finally {
-            settings_saving = false;
-        }
-    }
 </script>
 
 <svelte:window onkeydown={handle_window_keydown} />
@@ -416,7 +379,7 @@
         Pull requests
     </a>
     {#if can_track}
-        <button type="button" class="topbar-btn" onclick={open_settings}>Settings</button>
+        <button type="button" class="topbar-btn" onclick={() => (settings_open = true)}>Settings</button>
     {/if}
     {#if user}
         {#if !github_connected}
@@ -573,36 +536,12 @@
     {/snippet}
 </IdeOverlays>
 
-{#if settings_open}
-    <div class="settings-backdrop" role="presentation" onclick={() => (settings_open = false)}>
-        <!-- svelte-ignore a11y_click_events_have_key_events a11y_no_noninteractive_element_interactions -->
-        <div class="settings-modal" role="dialog" aria-modal="true" tabindex="-1" onclick={(e) => e.stopPropagation()}>
-            <div class="settings-header">
-                <strong>Repository settings</strong>
-                <button type="button" class="settings-close" onclick={() => (settings_open = false)}>×</button>
-            </div>
-            <form class="settings-form" onsubmit={save_settings}>
-                <label class="settings-field">
-                    <span>Default branch</span>
-                    <input type="text" bind:value={settings_branch} required />
-                </label>
-                <label class="settings-field">
-                    <span>Viewed by default (one glob per line)</span>
-                    <textarea rows="6" bind:value={settings_globs} placeholder="*.lock&#10;Cargo.lock&#10;database/migrations/**"></textarea>
-                </label>
-                {#if settings_error}
-                    <p class="settings-error">{settings_error}</p>
-                {/if}
-                <div class="settings-actions">
-                    <button type="button" class="topbar-btn" onclick={() => (settings_open = false)}>Cancel</button>
-                    <button type="submit" class="topbar-btn primary" disabled={settings_saving}>
-                        {settings_saving ? 'Saving…' : 'Save'}
-                    </button>
-                </div>
-            </form>
-        </div>
-    </div>
-{/if}
+<RepositorySettingsModal
+    {repository}
+    settings={viewed_settings}
+    bind:open={settings_open}
+    on_saved={() => router.reload()}
+/>
 
 <style>
     .topbar {
@@ -771,70 +710,4 @@
     .peek-desc { margin: 0 0 14px; font-size: 13.5px; color: var(--muted); }
     .peek-meta { margin: 0 0 8px; font-size: 13px; color: var(--muted); }
     .peek-links { display: flex; gap: 8px; margin-top: 16px; }
-    .settings-backdrop {
-        position: fixed;
-        inset: 0;
-        z-index: 60;
-        background: rgba(15, 23, 42, 0.28);
-        display: flex;
-        align-items: flex-start;
-        justify-content: center;
-        padding-top: 12vh;
-    }
-    .settings-modal {
-        width: min(480px, calc(100vw - 32px));
-        background: var(--surface);
-        border: 1px solid var(--border);
-        border-radius: 10px;
-        box-shadow: 0 20px 50px rgba(15, 23, 42, 0.24);
-        overflow: hidden;
-    }
-    .settings-header {
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        padding: 12px 16px;
-        border-bottom: 1px solid var(--border);
-        font-size: 14px;
-    }
-    .settings-close {
-        border: none;
-        background: none;
-        font-size: 18px;
-        color: var(--muted);
-        cursor: pointer;
-    }
-    .settings-form {
-        display: flex;
-        flex-direction: column;
-        gap: 14px;
-        padding: 16px;
-    }
-    .settings-field {
-        display: flex;
-        flex-direction: column;
-        gap: 6px;
-        font-size: 12.5px;
-        font-weight: 600;
-        color: var(--text);
-    }
-    .settings-field input,
-    .settings-field textarea {
-        padding: 8px 10px;
-        border: 1px solid var(--border);
-        border-radius: var(--radius);
-        background: var(--surface);
-        font: 12.5px/1.45 var(--mono);
-        color: var(--text);
-    }
-    .settings-error {
-        margin: 0;
-        font-size: 12.5px;
-        color: var(--danger);
-    }
-    .settings-actions {
-        display: flex;
-        justify-content: flex-end;
-        gap: 8px;
-    }
 </style>

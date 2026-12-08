@@ -1,13 +1,16 @@
 <script lang="ts">
     import { inertia, router } from '@inertiajs/svelte';
     import IdeOverlays from '@/components/IdeOverlays.svelte';
+    import RepositorySettingsModal from '@/components/RepositorySettingsModal.svelte';
     import ShortcutHint from '@/components/ShortcutHint.svelte';
     import { shortcut_label } from '@/lib/shortcut_hints.svelte';
     import { is_typing_target } from '@/lib/shortcuts';
     import type { GitHubPullRequest, Repository, User } from '@/lib/types';
+    import { UNCONFIGURED_VIEWED_SETTINGS, type ViewedSettings } from '@/lib/viewed_globs';
 
     let {
         repository,
+        viewed_settings = UNCONFIGURED_VIEWED_SETTINGS,
         pulls,
         state: pr_state = 'open',
         error,
@@ -15,6 +18,7 @@
         github_connected = true,
     }: {
         repository: Repository;
+        viewed_settings?: ViewedSettings;
         pulls: GitHubPullRequest[];
         state?: string;
         error: string | null;
@@ -52,6 +56,35 @@
             event.preventDefault();
             show_state(tab.id);
         }
+    }
+
+    let settings_open = $state(false);
+    let settings_suggest = $state(false);
+    let can_edit_settings = $derived(Boolean(user));
+    let callout_key = $derived(`capisce:review-faster-dismissed:${repository.owner}/${repository.name}`);
+    let callout_dismissed = $state(true);
+    let show_callout = $derived(can_edit_settings && !viewed_settings.configured && !callout_dismissed);
+
+    $effect(() => {
+        try {
+            callout_dismissed = localStorage.getItem(callout_key) === '1';
+        } catch {
+            callout_dismissed = false;
+        }
+    });
+
+    function dismiss_callout() {
+        callout_dismissed = true;
+        try {
+            localStorage.setItem(callout_key, '1');
+        } catch {
+            // ignore storage errors
+        }
+    }
+
+    function open_settings(suggest: boolean) {
+        settings_suggest = suggest;
+        settings_open = true;
     }
 
     let query = $state('');
@@ -96,6 +129,9 @@
         IDE
     </a>
     <span class="topbar-btn active">Pull requests ({pulls.length})</span>
+    {#if can_edit_settings}
+        <button type="button" class="topbar-btn" onclick={() => open_settings(false)}>Settings</button>
+    {/if}
     {#if user}
         {#if !github_connected}
             <a href="/auth/github/redirect" class="topbar-btn primary">Reconnect GitHub</a>
@@ -107,6 +143,23 @@
 </header>
 
 <main class="page">
+    {#if show_callout}
+        <aside class="callout" aria-label="Review faster">
+            <div class="callout-text">
+                <strong>Review faster: skip the noise.</strong>
+                <p>
+                    Auto-mark lockfiles, snapshots, tests and deleted files as viewed on every pull request here, so
+                    the files left to review are the ones that need a human read. They stay one click away.
+                </p>
+            </div>
+            <div class="callout-actions">
+                <button type="button" class="topbar-btn primary" onclick={() => open_settings(true)}>Set up</button>
+                <button type="button" class="callout-dismiss" aria-label="Dismiss" title="Dismiss" onclick={dismiss_callout}>
+                    ×
+                </button>
+            </div>
+        </aside>
+    {/if}
     <div class="header-row">
         <div class="state-tabs" role="tablist" aria-label="Pull request state">
             {#each STATES as tab, index (tab.id)}
@@ -177,6 +230,14 @@
 
 <IdeOverlays owner={repository.owner} name={repository.name} />
 
+<RepositorySettingsModal
+    {repository}
+    settings={viewed_settings}
+    bind:open={settings_open}
+    suggest={settings_suggest}
+    on_saved={() => router.reload()}
+/>
+
 <style>
     .topbar {
         display: flex;
@@ -219,6 +280,31 @@
         background: var(--open);
         color: #fff;
     }
+    button.topbar-btn { cursor: pointer; }
+    .callout {
+        display: flex;
+        align-items: flex-start;
+        gap: 16px;
+        margin-bottom: 16px;
+        padding: 12px 14px;
+        border: 1px solid #54aeff66;
+        border-radius: var(--radius);
+        background: #ddf4ff66;
+    }
+    .callout-text { flex: 1; font-size: 13px; }
+    .callout-text p { margin: 2px 0 0; color: var(--muted); }
+    .callout-actions { display: flex; align-items: center; gap: 6px; }
+    .callout-dismiss {
+        width: 24px;
+        height: 24px;
+        border: none;
+        border-radius: var(--radius);
+        background: none;
+        color: var(--muted);
+        font-size: 16px;
+        cursor: pointer;
+    }
+    .callout-dismiss:hover { background: var(--hover); color: var(--text); }
     .page {
         max-width: 920px;
         margin: 0 auto;

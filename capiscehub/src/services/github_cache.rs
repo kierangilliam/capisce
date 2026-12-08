@@ -130,6 +130,10 @@ pub fn key_for_pull_files(
     )
 }
 
+pub fn key_for_pull_viewed_files(user_id: u64, owner: &str, name: &str, number: u64) -> String {
+    format!("v1:gh:u{user_id}:viewed:{}:{number}", repo_hash(owner, name))
+}
+
 pub fn key_for_user_repositories(user_id: u64) -> String {
     format!("v1:gh:u{user_id}:user_repos")
 }
@@ -273,6 +277,29 @@ pub async fn forget_pull(user_id: Option<u64>, owner: &str, name: &str, number: 
             let _ = cache::forget(&key_for_pulls(scope, owner, name, state)).await;
         }
     }
+}
+
+/// The pull's node id and the files the user marked viewed on GitHub. Cached as briefly as the pull
+/// itself, and forgotten whenever the user marks files from here...
+pub async fn get_pull_viewed_files(
+    user_id: u64,
+    token: &str,
+    owner: &str,
+    name: &str,
+    number: u64,
+) -> Result<(Option<String>, Vec<String>), GitHubApiError> {
+    let key = key_for_pull_viewed_files(user_id, owner, name, number);
+    if let Ok(Some(viewed)) = cache::get::<(Option<String>, Vec<String>)>(&key).await {
+        return Ok(viewed);
+    }
+
+    let viewed = github_client::get_pull_viewed_files(token, owner, name, number).await?;
+    let _ = cache::put(&key, &viewed, METADATA_TTL).await;
+    Ok(viewed)
+}
+
+pub async fn forget_pull_viewed_files(user_id: u64, owner: &str, name: &str, number: u64) {
+    let _ = cache::forget(&key_for_pull_viewed_files(user_id, owner, name, number)).await;
 }
 
 pub async fn list_pull_files(

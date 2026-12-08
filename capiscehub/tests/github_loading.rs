@@ -139,3 +139,74 @@ async fn blob_with_a_failed_config_read_is_retried_soon(app: Application) {
     app.get(&url).await.assert_ok();
     assert_eq!(config_reads.load(std::sync::atomic::Ordering::SeqCst), 2);
 }
+
+#[laravel::test]
+async fn pull_page_reuses_viewed_state_until_the_user_marks_files(app: Application) -> laravel::Result<()> {
+    let user = signed_in_user().await?;
+    create!(Repository {
+        owner: "acme",
+        name: "demo",
+        default_branch: "main"
+    })
+    .await?;
+    let http = client::fake()
+        .with(
+            "api.github.com/repos/acme/demo/pulls/42/files*",
+            json!([{ "filename": "src/lib.rs", "status": "modified", "additions": 1, "deletions": 0, "changes": 1, "patch": "@@ -1 +1 @@\n-a\n+b" }]),
+        )
+        .with("api.github.com/repos/acme/demo/pulls/42", pull_json(42, "feature", "main"))
+        .with(
+            "api.github.com/repos/acme/demo/pulls?*",
+            json!([pull_json(42, "feature", "main"), pull_json(43, "child", "feature")]),
+        )
+        .with("api.github.com/repos/acme/demo", repo_json())
+        .with("api.github.com/graphql", viewed_json(&["src/lib.rs"]));
+
+    for _ in 0..2 {
+        app.get("/acme/demo/pull/42")
+            .acting_as(&user)
+            .await
+            .assert_ok()
+            .assert_inertia()
+            .equals("viewed_paths", json!(["src/lib.rs"]))
+            .equals("pull_node_id", "PR_42")
+            .equals("stack.pulls.1.number", 43);
+    }
+    assert_eq!(http.sent().iter().filter(|request| is_graphql_read(request)).count(), 1);
+
+    app.post("/api/github/acme/demo/pull/42/viewed")
+        .acting_as(&user)
+        .json(json!({ "paths": ["src/lib.rs"], "viewed": false, "head_sha": HEAD, "pull_node_id": "PR_42" }))
+        .await
+        .assert_ok();
+    app.get("/acme/demo/pull/42").acting_as(&user).await.assert_ok();
+    assert_eq!(http.sent().iter().filter(|request| is_graphql_read(request)).count(), 2);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn merge_reload_still_refreshes_pull_and_stack(app: Application) -> laravel::Result<()> {
+    let user = signed_in_user().await?;
+    let _http = client::fake()
+        .with("api.github.com/repos/acme/demo/pulls/42/files*", json!([]))
+        .with(
+            "api.github.com/repos/acme/demo/pulls/42",
+            pull_json(42, "feature", "main"),
+        )
+        .with(
+            "api.github.com/repos/acme/demo/pulls?*",
+            json!([pull_json(41, "main", "trunk")]),
+        )
+        .with("api.github.com/repos/acme/demo", repo_json())
+        .with("api.github.com/graphql", viewed_json(&[]));
+
+    let page = app.get("/acme/demo/pull/42").acting_as(&user).await.assert_inertia();
+    page.reload_only(&["pull", "stack"])
+        .await
+        .equals("pull.number", 42)
+        .equals("stack.pulls.0.number", 41)
+        .missing("files");
+
+    Ok(())
+}

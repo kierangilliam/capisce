@@ -657,18 +657,42 @@ pub async fn pulls(
     ))
 }
 
-pub async fn pull_show(
-    Params((owner, name, number)): Params<(String, String, u64)>,
-    auth: Auth<User>,
-) -> laravel::Result<Page> {
-    let user = auth.user().await?;
-    let mut session = GitHubSession::from_user(user).await;
-    let (repository, mut scope) = resolve_repository(&owner, &name, &mut session).await?;
+/// Starts the pull page's reads that don't depend on the pull itself while the pull and its files load.
+/// They only warm the cache: the session-wrapped calls below read the cached results and still handle
+/// token refresh when GitHub rejects the token...
+fn prefetch_pull_reads(
+    session: &GitHubSession,
+    scope: CacheScope,
+    owner: &str,
+    name: &str,
+    number: u64,
+) -> impl Future<Output = ()> + use<> {
+    let token = session.token().map(str::to_string);
+    let viewed = session.user_id().filter(|_| session.using_user_token()).zip(token.clone());
+    let (owner, name) = (owner.to_string(), name.to_string());
 
+    async move {
+        let viewed_files = async {
+            if let Some((uid, user_token)) = &viewed {
+                let _ = github_cache::get_pull_viewed_files(*uid, user_token, &owner, &name, number).await;
+            }
+        };
+        let open_pulls = github_cache::list_pulls(scope, token.as_deref(), &owner, &name, "open");
+        let _ = tokio::join!(viewed_files, open_pulls);
+    }
+}
+
+async fn load_pull_and_files(
+    session: &mut GitHubSession,
+    scope: &mut CacheScope,
+    owner: &str,
+    name: &str,
+    number: u64,
+) -> laravel::Result<(github_client::GitHubPullDetail, Vec<github_client::GitHubPullFile>)> {
     let pull = match session
-        .call_scoped(&mut scope, |scope, token| {
-            let owner = owner.clone();
-            let name = name.clone();
+        .call_scoped(scope, |scope, token| {
+            let owner = owner.to_string();
+            let name = name.to_string();
             async move {
                 github_cache::get_pull(scope, token.as_deref(), &owner, &name, number).await
             }
@@ -684,9 +708,9 @@ pub async fn pull_show(
     };
 
     let files = match session
-        .call_scoped(&mut scope, |scope, token| {
-            let owner = owner.clone();
-            let name = name.clone();
+        .call_scoped(scope, |scope, token| {
+            let owner = owner.to_string();
+            let name = name.to_string();
             let head_sha = pull.head_sha.clone();
             async move {
                 github_cache::list_pull_files(
@@ -708,6 +732,23 @@ pub async fn pull_show(
             Vec::new()
         }
     };
+    Ok((pull, files))
+}
+
+pub async fn pull_show(
+    Params((owner, name, number)): Params<(String, String, u64)>,
+    auth: Auth<User>,
+) -> laravel::Result<Page> {
+    let user = auth.user().await?;
+    let mut session = GitHubSession::from_user(user).await;
+    let (repository, mut scope) = resolve_repository(&owner, &name, &mut session).await?;
+
+    let prefetch = prefetch_pull_reads(&session, scope, &owner, &name, number);
+    let (pull_and_files, ()) = tokio::join!(
+        load_pull_and_files(&mut session, &mut scope, &owner, &name, number),
+        prefetch,
+    );
+    let (pull, files) = pull_and_files?;
 
     let viewed_settings = ViewedSettings::load(repository.id).await?;
     let auto_viewed_paths = viewed_settings.auto_viewed_paths(&files);
@@ -722,7 +763,7 @@ pub async fn pull_show(
                 let owner = owner.clone();
                 let name = name.clone();
                 async move {
-                    github_client::get_pull_viewed_files(&token, &owner, &name, number).await
+                    github_cache::get_pull_viewed_files(uid, &token, &owner, &name, number).await
                 }
             })
             .await
@@ -875,7 +916,8 @@ pub async fn pull_mark_viewed(
                     let owner = owner.clone();
                     let name = name.clone();
                     async move {
-                        github_client::get_pull_viewed_files(&token, &owner, &name, number).await
+                        github_cache::get_pull_viewed_files(user_id, &token, &owner, &name, number)
+                            .await
                     }
                 })
                 .await
@@ -901,6 +943,7 @@ pub async fn pull_mark_viewed(
             }
         }
     }
+    github_cache::forget_pull_viewed_files(user_id, &owner, &name, number).await;
 
     Ok(Json(serde_json::json!({ "ok": true, "synced_to_github": synced_to_github })))
 }

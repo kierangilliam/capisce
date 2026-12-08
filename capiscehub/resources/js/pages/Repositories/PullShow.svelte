@@ -37,7 +37,7 @@
         revert_viewed_change,
         type ViewedUndoEntry,
     } from '@/lib/review_nav';
-    import { pin_container_scroll, pin_file_offset } from '@/lib/scroll';
+    import { is_scroll_pinned, pin_container_scroll, pin_file_offset } from '@/lib/scroll';
     import { shortcut_label } from '@/lib/shortcut_hints.svelte';
     import { is_typing_target } from '@/lib/shortcuts';
     import { close_tab, open_tab, pin_tab, tab_labels, type OpenTabOptions, type TabState } from '@/lib/tabs';
@@ -540,14 +540,22 @@
         const container_top = all_files_el.getBoundingClientRect().top;
         let current_card: HTMLElement | null = null;
         let current_path: string | undefined;
-        for (const file of filtered_files) {
-            const card = document.getElementById(`diff-${file.filename}`);
-            if (!card) continue;
-            if (card.getBoundingClientRect().top - container_top <= 64) {
-                current_card = card;
-                current_path = file.filename;
-            } else {
-                break;
+        // While a jump (j/k, a sidebar click, a deep link) holds its file at the top, that file stays current,
+        // even when it is a short collapsed card or too near the end to reach the top.
+        if (is_scroll_pinned(all_files_el) && active_scroll_file) {
+            current_path = active_scroll_file;
+            current_card = document.getElementById(`diff-${active_scroll_file}`);
+        }
+        if (!current_path) {
+            for (const file of filtered_files) {
+                const card = document.getElementById(`diff-${file.filename}`);
+                if (!card) continue;
+                if (card.getBoundingClientRect().top - container_top <= 64) {
+                    current_card = card;
+                    current_path = file.filename;
+                } else {
+                    break;
+                }
             }
         }
         if (current_path) {
@@ -2516,7 +2524,9 @@
         min-height: 0;
         overflow: auto;
     }
-    .all-files-scroll { padding: 14px 18px 64px; }
+    /* Top padding lives on the inner wrapper: on the scroller it would leave a gap above sticky file headers. */
+    .all-files-scroll { padding: 0 18px 64px; }
+    .all-files-inner { padding-top: 14px; }
     .overview-scroll { padding: 28px 36px 48px; }
     .file-card {
         margin-bottom: 16px;

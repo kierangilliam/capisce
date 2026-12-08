@@ -2,9 +2,15 @@ const PIN_MS = 4000;
 const USER_SCROLL_EVENTS = ['wheel', 'touchmove', 'keydown', 'mousedown'] as const;
 
 let release_pin: (() => void) | undefined;
+let pinned_container: HTMLElement | undefined;
 
 export function cancel_scroll_pin(): void {
     release_pin?.();
+}
+
+/** Whether a jump is still holding `container` in place, so its scroll events aren't the user's. */
+export function is_scroll_pinned(container: HTMLElement): boolean {
+    return release_pin !== undefined && pinned_container === container;
 }
 
 export function pin_container_scroll(
@@ -13,6 +19,7 @@ export function pin_container_scroll(
     observe_target?: HTMLElement | null,
 ): void {
     release_pin?.();
+    pinned_container = container;
     jump();
 
     const resizes = new ResizeObserver(jump);
@@ -30,7 +37,10 @@ export function pin_container_scroll(
         for (const event of USER_SCROLL_EVENTS) {
             window.removeEventListener(event, unpin_on_user_scroll);
         }
-        if (release_pin === unpin) release_pin = undefined;
+        if (release_pin === unpin) {
+            release_pin = undefined;
+            pinned_container = undefined;
+        }
     }
 
     for (const event of USER_SCROLL_EVENTS) {

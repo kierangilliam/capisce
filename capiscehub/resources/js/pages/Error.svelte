@@ -2,48 +2,152 @@
     import { router } from '@inertiajs/svelte';
     import type { User } from '@/lib/types';
 
+    // Inertia hands the error page an `error` prop; `status` among the shared props is the session flash.
     let {
-        status,
-        message,
+        error,
         user,
         github_connected = true,
     }: {
-        status: number;
-        message?: string;
+        error?: { status: number; message?: string | null };
         user?: User | null;
         github_connected?: boolean;
     } = $props();
+
+    const HEADLINES: Record<number, string> = {
+        403: 'You don’t have access to this page',
+        404: 'Page not found',
+        409: 'This page is out of date',
+        419: 'Your session expired',
+        429: 'Too many requests',
+        500: 'Something went wrong',
+        502: 'GitHub didn’t respond',
+        503: 'Capisce Hub is unavailable',
+    };
+
+    const DETAILS: Record<number, string> = {
+        403: 'Your GitHub account can’t see this repository or pull request.',
+        404: 'The repository, pull request or file doesn’t exist, or your GitHub account can’t see it.',
+        419: 'Reload the page and try again.',
+        429: 'GitHub is rate limiting requests. Wait a moment and try again.',
+        502: 'GitHub returned an error while loading this page. Try again in a moment.',
+    };
+
+    let status = $derived(error?.status ?? 500);
+    let headline = $derived(HEADLINES[status] ?? error?.message ?? 'Something went wrong');
+    let detail = $derived(DETAILS[status] ?? null);
 </script>
 
 <svelte:head>
-    <title>{status}</title>
+    <title>{headline} · Capisce Hub</title>
 </svelte:head>
 
 <main class="error-page">
-    <h1>{status}</h1>
-    <p>{message ?? 'Something went wrong.'}</p>
-    <a href="/">Go home</a>
-    {#if user}
-        {#if !github_connected}
-            <a href="/auth/github/redirect">Reconnect GitHub</a>
+    <div class="card">
+        <p class="status">{status}</p>
+        <h1>{headline}</h1>
+        {#if detail}
+            <p class="detail">{detail}</p>
         {/if}
-        <button type="button" onclick={() => router.post('/logout')}>Sign out</button>
-    {/if}
+        {#if user && !github_connected}
+            <p class="detail">Your GitHub connection has expired. Reconnecting may restore access.</p>
+        {/if}
+        <div class="actions">
+            {#if user}
+                <a class="primary-btn" href="/repositories">Your repositories</a>
+                {#if !github_connected}
+                    <a class="secondary-btn" href="/auth/github/redirect">Reconnect GitHub</a>
+                {/if}
+            {:else}
+                <a class="primary-btn" href="/auth/github/redirect">Sign in with GitHub</a>
+                <a class="secondary-btn" href="/">Home</a>
+            {/if}
+        </div>
+        {#if user}
+            <p class="signed-in">
+                Signed in as <strong>{user.github_login ?? user.name}</strong>.
+                <button type="button" class="link-btn" onclick={() => router.post('/logout')}>Sign out</button>
+            </p>
+        {/if}
+    </div>
 </main>
 
 <style>
     .error-page {
         min-height: 100vh;
         display: flex;
-        flex-direction: column;
         align-items: center;
         justify-content: center;
-        gap: 8px;
+        padding: 24px 16px;
+        background: var(--surface-muted);
+    }
+    .card {
+        width: 100%;
+        max-width: 460px;
+        padding: 32px;
+        border: 1px solid var(--border);
+        border-radius: 12px;
+        background: var(--surface);
+        text-align: center;
+    }
+    .status {
+        margin: 0 0 4px;
+        font: 600 13px var(--mono);
         color: var(--muted);
     }
     h1 {
-        margin: 0;
+        margin: 0 0 8px;
+        font-size: 22px;
         color: var(--text);
-        font-size: 40px;
+    }
+    .detail {
+        margin: 0 0 8px;
+        color: var(--muted);
+        line-height: 1.5;
+    }
+    .actions {
+        display: flex;
+        flex-wrap: wrap;
+        justify-content: center;
+        gap: 8px;
+        margin-top: 20px;
+    }
+    .primary-btn,
+    .secondary-btn {
+        display: inline-flex;
+        align-items: center;
+        height: 34px;
+        padding: 0 14px;
+        border-radius: var(--radius);
+        font-weight: 600;
+        font-size: 13px;
+    }
+    .primary-btn {
+        background: var(--open);
+        color: #fff;
+    }
+    .secondary-btn {
+        border: 1px solid var(--border);
+        background: var(--surface-muted);
+        color: var(--text);
+    }
+    .primary-btn:hover,
+    .secondary-btn:hover {
+        text-decoration: none;
+        filter: brightness(0.96);
+    }
+    .signed-in {
+        margin: 20px 0 0;
+        font-size: 12px;
+        color: var(--muted);
+    }
+    .link-btn {
+        padding: 0;
+        border: none;
+        background: none;
+        color: var(--accent);
+        font-size: 12px;
+    }
+    .link-btn:hover {
+        text-decoration: underline;
     }
 </style>

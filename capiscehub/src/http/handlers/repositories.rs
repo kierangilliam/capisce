@@ -652,6 +652,22 @@ pub async fn pulls(
         }
     };
 
+    // The top bar counts open pull requests whichever state tab is showing; other tabs read the cached open list.
+    let open_count = match state.as_str() {
+        _ if error.is_some() => None,
+        "open" => Some(pulls.len()),
+        "all" => Some(pulls.iter().filter(|pull| pull.state == "open").count()),
+        _ => session
+            .call_scoped(&mut scope, |scope, token| {
+                let owner = owner.clone();
+                let name = name.clone();
+                async move { github_cache::list_pulls(scope, token.as_deref(), &owner, &name, "open").await }
+            })
+            .await
+            .ok()
+            .map(|open| open.len()),
+    };
+
     let github_connected = session.github_connected();
     let viewed_settings = ViewedSettings::load(repository.id).await?;
 
@@ -661,6 +677,7 @@ pub async fn pulls(
             repository,
             viewed_settings,
             pulls,
+            open_count,
             state,
             error,
             github_connected,

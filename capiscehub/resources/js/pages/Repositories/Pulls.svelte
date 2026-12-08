@@ -13,6 +13,7 @@
         repository,
         viewed_settings = UNCONFIGURED_VIEWED_SETTINGS,
         pulls,
+        open_count = null,
         state: pr_state = 'open',
         error,
         user,
@@ -21,6 +22,8 @@
         repository: Repository;
         viewed_settings?: ViewedSettings;
         pulls: GitHubPullRequest[];
+        /** Open pull requests, whichever state tab is showing; null when GitHub couldn't say. */
+        open_count?: number | null;
         state?: string;
         error: string | null;
         user?: User | null;
@@ -129,7 +132,9 @@
     <a use:inertia={{ prefetch: 'hover' }} href="/{repository.owner}/{repository.name}" class="topbar-btn">
         IDE
     </a>
-    <span class="topbar-btn active">Pull requests ({pulls.length})</span>
+    <span class="topbar-btn active" title={open_count === null ? undefined : `${open_count} open`}>
+        Pull requests{open_count === null ? '' : ` (${open_count})`}
+    </span>
     {#if can_edit_settings}
         <button type="button" class="topbar-btn" onclick={() => open_settings(false)}>Settings</button>
     {/if}

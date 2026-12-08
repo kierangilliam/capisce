@@ -245,3 +245,33 @@ async fn repositories_page_renders_before_the_github_repository_list(app: Applic
 
     Ok(())
 }
+
+#[laravel::test]
+async fn pulls_page_counts_open_pulls_on_every_state_tab(app: Application) -> laravel::Result<()> {
+    let user = signed_in_user().await?;
+    let mut closed = pull_json(40, "old", "main");
+    closed["state"] = json!("closed");
+    let _http = client::fake()
+        .with(
+            "api.github.com/repos/acme/demo/pulls?state=open*",
+            json!([pull_json(42, "feature", "main"), pull_json(43, "child", "feature")]),
+        )
+        .with("api.github.com/repos/acme/demo/pulls?state=closed*", json!([closed.clone()]))
+        .with(
+            "api.github.com/repos/acme/demo/pulls?state=all*",
+            json!([pull_json(42, "feature", "main"), closed]),
+        )
+        .with("api.github.com/repos/acme/demo", repo_json());
+
+    for (state, listed, open) in [("open", 2, 2), ("closed", 1, 2), ("all", 2, 1)] {
+        app.get(format!("/acme/demo/pulls?state={state}"))
+            .acting_as(&user)
+            .await
+            .assert_ok()
+            .assert_inertia()
+            .equals("open_count", open)
+            .has_count("pulls", listed);
+    }
+
+    Ok(())
+}

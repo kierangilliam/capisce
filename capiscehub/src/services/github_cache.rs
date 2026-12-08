@@ -135,7 +135,7 @@ pub fn key_for_pull_files(
 }
 
 pub fn key_for_pull_viewed_files(user_id: u64, owner: &str, name: &str, number: u64) -> String {
-    format!("v1:gh:u{user_id}:viewed:{}:{number}", repo_hash(owner, name))
+    format!("v2:gh:u{user_id}:viewed:{}:{number}", repo_hash(owner, name))
 }
 
 pub fn key_for_user_repositories(user_id: u64) -> String {
@@ -284,16 +284,20 @@ pub async fn forget_pull(user_id: Option<u64>, owner: &str, name: &str, number: 
 }
 
 /// The pull's node id and the files the user marked viewed on GitHub. Cached as briefly as the pull
-/// itself, and forgotten whenever the user marks files from here...
+/// itself, forgotten whenever the user marks files from here, and refetched when it was read at a
+/// different head than `expected_head`: a push dismisses the viewed state of the files it changed.
 pub async fn get_pull_viewed_files(
     user_id: u64,
     token: &str,
     owner: &str,
     name: &str,
     number: u64,
-) -> Result<(Option<String>, Vec<String>), GitHubApiError> {
+    expected_head: Option<&str>,
+) -> Result<github_client::PullViewedFiles, GitHubApiError> {
     let key = key_for_pull_viewed_files(user_id, owner, name, number);
-    if let Ok(Some(viewed)) = cache::get::<(Option<String>, Vec<String>)>(&key).await {
+    if let Ok(Some(viewed)) = cache::get::<github_client::PullViewedFiles>(&key).await
+        && expected_head.is_none_or(|head| viewed.head_sha.as_deref() == Some(head))
+    {
         return Ok(viewed);
     }
 

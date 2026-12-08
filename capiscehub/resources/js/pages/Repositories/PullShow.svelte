@@ -173,6 +173,8 @@
     let manual_expanded = $state<Record<string, boolean>>({});
     let full_file_mode = $state<Record<string, boolean>>({});
     let since_viewed_mode = $state<Record<string, boolean>>({});
+    // Files changed since the user last viewed them; marking one viewed again clears its "Changed" badge.
+    let changed_since = $state<Record<string, string>>({});
     let show_deleted_file = $state<Record<string, boolean>>({});
     let copied_path = $state<string | null>(null);
     let pins = $state<Record<string, string[]>>({});
@@ -305,7 +307,7 @@
         const lang = file_language(file.filename);
         const is_rs = file.filename.endsWith('.rs');
         const full = Boolean(full_file_mode[file.filename]);
-        const since_sha = since_viewed_mode[file.filename] ? changed_since_viewed_shas[file.filename] : undefined;
+        const since_sha = since_viewed_mode[file.filename] ? changed_since[file.filename] : undefined;
         const base_sha = since_sha ?? pull.base_sha;
         const base_path = since_sha ? file.filename : (file.previous_filename ?? file.filename);
 
@@ -400,7 +402,7 @@
         const wanted: { file: GitHubPullFile; base_override?: string; index: number }[] = [];
         filtered_files.forEach((file, index) => {
             if (!is_file_expanded(file.filename)) return;
-            const since_sha = since_viewed_mode[file.filename] ? changed_since_viewed_shas[file.filename] : undefined;
+            const since_sha = since_viewed_mode[file.filename] ? changed_since[file.filename] : undefined;
             if (
                 (file.filename.endsWith('.rs') && file_language(file.filename) === 'python') ||
                 full_file_mode[file.filename] ||
@@ -479,6 +481,7 @@
         for (const path of auto_viewed_paths) initial[path] = true;
         for (const path of viewed_paths) initial[path] = true;
         viewed = initial;
+        changed_since = { ...changed_since_viewed_shas };
 
         flagged = read_ls<Record<string, boolean>>(flag_storage_key, {});
         pins = read_ls<Record<string, string[]>>(pins_storage_key, {});
@@ -669,7 +672,7 @@
             path: file.filename,
             viewed: Boolean(viewed[file.filename]),
             flagged: Boolean(flagged[file.filename]),
-            changed: Boolean(changed_since_viewed_shas[file.filename]),
+            changed: Boolean(changed_since[file.filename]),
             status: file.status,
             additions: file.additions,
             deletions: file.deletions,
@@ -950,9 +953,17 @@
         if (!undo) return;
         const changed = Object.keys(undo.previous);
         viewed = next;
+        if (mark_viewed) clear_changed_since(changed);
         expand_for_viewed([{ paths: changed, viewed: mark_viewed }]);
         viewed_undo = [...viewed_undo.slice(-(VIEWED_UNDO_LIMIT - 1)), undo];
         persist_viewed_remote(changed, mark_viewed);
+    }
+
+    function clear_changed_since(paths: string[]) {
+        if (!paths.some((path) => path in changed_since)) return;
+        const next = { ...changed_since };
+        for (const path of paths) delete next[path];
+        changed_since = next;
     }
 
     function undo_viewed(): boolean {
@@ -2042,7 +2053,7 @@
                         {@const expanded = is_file_expanded(file.filename)}
                         {@const lang = file_language(file.filename)}
                         {@const full = Boolean(full_file_mode[file.filename])}
-                        {@const since_sha = changed_since_viewed_shas[file.filename]}
+                        {@const since_sha = changed_since[file.filename]}
                         {@const since_active = Boolean(since_sha && since_viewed_mode[file.filename])}
                         {@const hide_deleted = file.status === 'removed' && !show_deleted_file[file.filename]}
                         {@const built = expanded && !hide_deleted ? built_diff_for(file) : null}

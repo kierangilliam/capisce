@@ -1003,17 +1003,27 @@ async fn send_graphql(
         .map_err(|error| GitHubApiError::Request(error.to_string()))
 }
 
+/// GitHub's viewed state for a pull, read at `head_sha`. A push dismisses the viewed state of the
+/// files it changed, so a list read at an older head is stale.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct PullViewedFiles {
+    pub node_id: Option<String>,
+    pub head_sha: Option<String>,
+    pub viewed: Vec<String>,
+}
+
 pub async fn get_pull_viewed_files(
     token: &str,
     owner: &str,
     name: &str,
     number: u64,
-) -> Result<(Option<String>, Vec<String>), GitHubApiError> {
+) -> Result<PullViewedFiles, GitHubApiError> {
     const QUERY: &str = r#"
         query($owner: String!, $name: String!, $number: Int!) {
             repository(owner: $owner, name: $name) {
                 pullRequest(number: $number) {
                     id
+                    headRefOid
                     files(first: 100) {
                         nodes {
                             path
@@ -1034,6 +1044,7 @@ pub async fn get_pull_viewed_files(
 
     let pr = &body["data"]["repository"]["pullRequest"];
     let node_id = pr["id"].as_str().map(str::to_string);
+    let head_sha = pr["headRefOid"].as_str().map(str::to_string);
     let viewed = pr["files"]["nodes"]
         .as_array()
         .map(|nodes| {
@@ -1045,7 +1056,7 @@ pub async fn get_pull_viewed_files(
         })
         .unwrap_or_default();
 
-    Ok((node_id, viewed))
+    Ok(PullViewedFiles { node_id, head_sha, viewed })
 }
 
 pub async fn set_pull_file_viewed(

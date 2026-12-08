@@ -160,6 +160,15 @@ struct GitRefObject {
 #[derive(Deserialize)]
 struct GitTreeResponse {
     tree: Vec<GitTreeItem>,
+    #[serde(default)]
+    truncated: bool,
+}
+
+/// A commit's blobs, and whether GitHub cut the listing short for a very large repository.
+#[derive(Debug, Clone)]
+pub struct GitTree {
+    pub entries: Vec<TreeEntry>,
+    pub truncated: bool,
 }
 
 #[derive(Deserialize)]
@@ -309,6 +318,15 @@ pub async fn list_tree(
     name: &str,
     sha: &str,
 ) -> Result<Vec<TreeEntry>, GitHubApiError> {
+    get_tree(token, owner, name, sha).await.map(|tree| tree.entries)
+}
+
+pub async fn get_tree(
+    token: Option<&str>,
+    owner: &str,
+    name: &str,
+    sha: &str,
+) -> Result<GitTree, GitHubApiError> {
     let url = format!("{GITHUB_API}/repos/{owner}/{name}/git/trees/{sha}?recursive=1");
     let response = send_get(&url, token, "application/vnd.github+json").await?;
 
@@ -321,15 +339,18 @@ pub async fn list_tree(
         .json()
         .map_err(|error| GitHubApiError::Request(error.to_string()))?;
 
-    Ok(parsed
-        .tree
-        .into_iter()
-        .filter(|item| item.kind == "blob")
-        .map(|item| TreeEntry {
-            path: item.path,
-            sha: item.sha,
-        })
-        .collect())
+    Ok(GitTree {
+        entries: parsed
+            .tree
+            .into_iter()
+            .filter(|item| item.kind == "blob")
+            .map(|item| TreeEntry {
+                path: item.path,
+                sha: item.sha,
+            })
+            .collect(),
+        truncated: parsed.truncated,
+    })
 }
 
 pub async fn read_file(

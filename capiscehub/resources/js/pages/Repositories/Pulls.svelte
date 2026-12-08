@@ -3,6 +3,7 @@
     import IdeOverlays from '@/components/IdeOverlays.svelte';
     import RepositorySettingsModal from '@/components/RepositorySettingsModal.svelte';
     import ShortcutHint from '@/components/ShortcutHint.svelte';
+    import { track_topbar_height } from '@/lib/topbar';
     import { shortcut_label } from '@/lib/shortcut_hints.svelte';
     import { is_typing_target } from '@/lib/shortcuts';
     import type { GitHubPullRequest, Repository, User } from '@/lib/types';
@@ -119,7 +120,7 @@
     <title>Pull requests · {repository.owner}/{repository.name} · Capisce Hub</title>
 </svelte:head>
 
-<header class="topbar">
+<header class="topbar" use:track_topbar_height>
     <a use:inertia href="/{repository.owner}/{repository.name}" class="repo-link">
         {repository.owner}/{repository.name}
     </a>
@@ -243,7 +244,7 @@
         display: flex;
         align-items: center;
         gap: 10px;
-        height: var(--topbar-height);
+        min-height: 52px;
         padding: 0 16px;
         border-bottom: 1px solid var(--border);
         background: var(--surface);
@@ -402,5 +403,15 @@
         gap: 12px;
         font-size: 12px;
         color: var(--muted);
+    }
+
+    @media (max-width: 720px) {
+        .topbar {
+            flex-wrap: wrap;
+            row-gap: 6px;
+            padding-block: 8px;
+        }
+        .header-row { flex-wrap: wrap; }
+        .filter { flex: 1 1 100%; width: auto; min-width: 0; }
     }
 </style>

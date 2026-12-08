@@ -56,6 +56,8 @@ export type BuiltFileDiff = {
     hunks: RichDiffHunk[];
     items: Record<string, PinnableItem>;
     pseudocode?: boolean;
+    /** Set when the pseudocode diff came out empty and the raw patch is shown instead. */
+    pseudocode_unchanged?: boolean;
 };
 
 export type SplitRow = {

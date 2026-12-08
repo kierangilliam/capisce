@@ -280,7 +280,7 @@
                 is_rs && lang === 'python' && head_raw
                     ? (rendered_cache[`${pull.head_sha}:${file.filename}`] ?? null)
                     : null;
-            return build_rich_diff({
+            const rich = build_rich_diff({
                 filename: file.filename,
                 base_raw,
                 head_raw,
@@ -288,6 +288,11 @@
                 new_rendered,
                 full,
             });
+            // Changes the pseudocode omits (e.g. `mod`/`use` lines) leave its diff empty; show the Rust patch instead.
+            if (rich.pseudocode && rich.hunks.length === 0 && file.patch) {
+                return { hunks: parse_patch_to_hunks(file.patch), items: {}, pseudocode_unchanged: true };
+            }
+            return rich;
         }
 
         if (file.patch) {
@@ -1785,6 +1790,11 @@
                                     </div>
                                 {:else if built && built.hunks.length > 0}
                                     <div class="diff-body">
+                                        {#if built.pseudocode_unchanged}
+                                            <p class="since-banner">
+                                                The pseudocode is unchanged; these changes only affect lines it leaves out. Showing the Rust diff.
+                                            </p>
+                                        {/if}
                                         {#if since_active && since_sha}
                                             <p class="since-banner">
                                                 Showing changes since you last marked this viewed (<code>{since_sha.slice(0, 7)}</code>).
@@ -1825,7 +1835,11 @@
                                 {:else if loading_files[file.filename]}
                                     <p class="empty">Loading diff…</p>
                                 {:else}
-                                    <p class="empty">Binary file or diff too large to display inline.</p>
+                                    <p class="empty">
+                                        {!file.patch
+                                            ? 'Binary file or diff too large to display inline.'
+                                            : 'No visible changes in this file.'}
+                                    </p>
                                 {/if}
                             {/if}
                         </section>

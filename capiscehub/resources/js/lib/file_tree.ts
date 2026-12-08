@@ -123,3 +123,10 @@ export function ancestor_dir_paths(nodes: TreeNode[], target_file: string): stri
     walk(nodes);
     return ancestors;
 }
+
+/** Paths in the order the file tree lists them: folders before files at every level, each alphabetical. */
+export function tree_file_order(paths: string[]): string[] {
+    return build_file_tree(paths.map((path) => ({ path, viewed: false })))
+        .flatMap(collect_dir_files)
+        .map((item) => item.path);
+}

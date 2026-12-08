@@ -22,7 +22,7 @@
     import { xsrf_headers } from '@/lib/http';
     import { create_load_queue } from '@/lib/load_queue';
     import type { RenderedFile } from '@/lib/rendered';
-    import { render_markdown } from '@/lib/markdown';
+    import { render_github_html, render_markdown } from '@/lib/markdown';
     import { describe_staleness, fetch_merge_state, same_stack } from '@/lib/merge_state';
     import { line_snippet } from '@/lib/pr_comments';
     import { empty_filter_message, load_pr_filter, save_pr_filter, type PrFilter } from '@/lib/pr_filter';
@@ -684,7 +684,9 @@
             : null,
     );
     let rendered_body = $derived(
-        pull.body
+        pull.body_html
+            ? render_github_html(pull.body_html)
+            : pull.body
             ? render_markdown(pull.body, {
                   owner: repository.owner,
                   name: repository.name,
@@ -2835,6 +2837,9 @@
         font-size: 0.88em;
     }
     .markdown-body :global(pre code) { padding: 0; background: transparent; }
+    .markdown-body :global(img),
+    .markdown-body :global(video) { max-width: 100%; height: auto; border-radius: var(--radius); }
+    .markdown-body :global(video) { display: block; max-height: 640px; background: #000; }
 
     @media (max-width: 899px) {
         .workbench { grid-template-columns: minmax(0, 1fr); }

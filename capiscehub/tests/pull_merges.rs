@@ -22,6 +22,7 @@ fn cached_pull() -> GitHubPullDetail {
         number: 7,
         title: "Ship it".to_string(),
         body: None,
+        body_html: None,
         state: "open".to_string(),
         draft: false,
         merged: false,

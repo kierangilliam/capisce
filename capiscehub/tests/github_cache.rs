@@ -101,6 +101,7 @@ async fn public_blob_endpoint_serves_cached_transformed_blob_without_session_err
         number: 42,
         title: "Add scheduler test".to_string(),
         body: Some("Details here".to_string()),
+        body_html: None,
         state: "open".to_string(),
         draft: false,
         merged: false,

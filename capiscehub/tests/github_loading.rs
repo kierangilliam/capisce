@@ -210,3 +210,38 @@ async fn merge_reload_still_refreshes_pull_and_stack(app: Application) -> larave
 
     Ok(())
 }
+
+#[laravel::test]
+async fn repositories_page_renders_before_the_github_repository_list(app: Application) -> laravel::Result<()> {
+    let user = signed_in_user().await?;
+    create!(Repository {
+        owner: "acme",
+        name: "demo",
+        default_branch: "main"
+    })
+    .await?;
+    let _http = client::fake().with(
+        "api.github.com/user/repos*",
+        json!([{
+            "name": "other",
+            "full_name": "acme/other",
+            "default_branch": "main",
+            "description": null,
+            "private": true,
+            "updated_at": "2026-12-07T12:00:00Z",
+            "owner": { "login": "acme" }
+        }]),
+    );
+
+    let page = app.get("/repositories").acting_as(&user).await.assert_inertia();
+    page.equals("repositories.0.name", "demo")
+        .missing("github_listing")
+        .deferred("default", &["github_listing"]);
+    page.load_deferred_props()
+        .await
+        .equals("github_listing.repositories.0.full_name", "acme/other")
+        .equals("github_listing.error", serde_json::Value::Null)
+        .equals("github_listing.connected", true);
+
+    Ok(())
+}

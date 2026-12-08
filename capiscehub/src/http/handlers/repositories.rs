@@ -237,9 +237,16 @@ async fn resolve_repository(
     }
 }
 
+#[derive(Debug, Clone, Serialize)]
+pub struct GitHubRepositoryListing {
+    pub repositories: Vec<github_client::GitHubUserRepository>,
+    pub error: Option<String>,
+    pub connected: bool,
+}
+
 pub async fn index(auth: Auth<User>) -> laravel::Result<Page> {
     let user = auth.user().await?;
-    let mut session = GitHubSession::from_user(user).await;
+    let session = GitHubSession::from_user(user).await;
     let repositories = if session.user().is_some() {
         Repository::query()
             .order_by(Repository::name.asc())
@@ -248,43 +255,47 @@ pub async fn index(auth: Auth<User>) -> laravel::Result<Page> {
     } else {
         Vec::new()
     };
-
-    let (github_repositories, github_error) = match session.user_id() {
-        Some(uid) => {
-            match session
-                .call_authenticated(|token| async move {
-                    github_cache::list_user_repositories(uid, &token).await
-                })
-                .await
-            {
-                Ok(repos) => (repos, None),
-                Err(GitHubApiError::Status(401)) => (
-                    Vec::new(),
-                    Some(
-                        "Your GitHub session expired. Reconnect GitHub to load your repositories."
-                            .to_string(),
-                    ),
-                ),
-                Err(err) => {
-                    tracing::warn!(user_id = uid, error = %err, "Failed to list user GitHub repositories");
-                    (Vec::new(), Some(err.to_string()))
-                }
-            }
-        }
-        None => (Vec::new(), None),
-    };
-
     let github_connected = session.github_connected();
+    let user_id = session.user_id();
 
     Ok(inertia::render(
         "Repositories/Index",
         props! {
             repositories,
-            github_repositories,
-            github_error,
             github_connected,
+            if let Some(uid) = user_id {
+                github_listing => inertia::defer(async move || {
+                    Ok::<_, laravel::Error>(load_github_repositories(session, uid).await)
+                })
+                .rescue(),
+            }
         },
     ))
+}
+
+async fn load_github_repositories(mut session: GitHubSession, uid: u64) -> GitHubRepositoryListing {
+    let (repositories, error) = match session
+        .call_authenticated(|token| async move {
+            github_cache::list_user_repositories(uid, &token).await
+        })
+        .await
+    {
+        Ok(repos) => (repos, None),
+        Err(GitHubApiError::Status(401)) => (
+            Vec::new(),
+            Some("Your GitHub session expired. Reconnect GitHub to load your repositories.".to_string()),
+        ),
+        Err(err) => {
+            tracing::warn!(user_id = uid, error = %err, "Failed to list user GitHub repositories");
+            (Vec::new(), Some(err.to_string()))
+        }
+    };
+
+    GitHubRepositoryListing {
+        repositories,
+        error,
+        connected: session.github_connected(),
+    }
 }
 
 pub async fn store(

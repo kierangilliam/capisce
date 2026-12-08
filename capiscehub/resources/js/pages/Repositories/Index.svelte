@@ -1,22 +1,25 @@
 <script lang="ts">
-    import { inertia, router } from '@inertiajs/svelte';
+    import { Deferred, inertia, router } from '@inertiajs/svelte';
     import IdeOverlays from '@/components/IdeOverlays.svelte';
     import { xsrf_headers } from '@/lib/http';
     import type { GitHubUserRepository, Repository, User } from '@/lib/types';
 
     let {
         repositories,
-        github_repositories = [],
-        github_error = null,
+        github_listing,
         user,
-        github_connected = true,
+        github_connected: session_connected = true,
     }: {
         repositories: Repository[];
-        github_repositories?: GitHubUserRepository[];
-        github_error?: string | null;
+        github_listing?: { repositories: GitHubUserRepository[]; error: string | null; connected: boolean };
         user?: User | null;
         github_connected?: boolean;
     } = $props();
+
+    // The GitHub repository list is a deferred prop, so tracked repositories render without waiting on GitHub.
+    let github_repositories = $derived(github_listing?.repositories ?? []);
+    let github_error = $derived(github_listing?.error ?? null);
+    let github_connected = $derived(github_listing?.connected ?? session_connected);
 
     let search = $state('');
     let opening = $state<string | null>(null);
@@ -67,6 +70,10 @@
             error = caught instanceof Error ? caught.message : String(caught);
             opening = null;
         }
+    }
+
+    function reload_github_listing() {
+        router.reload({ only: ['github_listing'] });
     }
 
     async function remove_repository(id: number | null) {
@@ -157,10 +164,6 @@
                 />
             </div>
 
-            {#if github_error}
-                <p class="error">Could not load repositories from GitHub: {github_error}</p>
-            {/if}
-
             {#if manual_slug && !filtered_github.some((r) => r.full_name.toLowerCase() === `${manual_slug.owner}/${manual_slug.name}`.toLowerCase())}
                 <div class="manual-banner">
                     <span>Open <code>{manual_slug.owner}/{manual_slug.name}</code> directly</span>
@@ -175,49 +178,67 @@
                 </div>
             {/if}
 
-            <div class="list">
-                {#if filtered_github.length === 0}
-                    <p class="empty">
-                        {github_repositories.length === 0
-                            ? 'No GitHub repositories found for this account.'
-                            : 'No repositories match that search.'}
+            <Deferred data="github_listing">
+                {#snippet fallback()}
+                    <div class="list">
+                        <p class="empty" role="status">Loading your GitHub repositories…</p>
+                    </div>
+                {/snippet}
+                {#snippet rescue({ reloading })}
+                    <p class="error">
+                        Could not load repositories from GitHub.
+                        <button type="button" class="open-btn" disabled={reloading} onclick={reload_github_listing}>
+                            {reloading ? 'Retrying…' : 'Retry'}
+                        </button>
                     </p>
-                {:else}
-                    {#each filtered_github as repo (repo.full_name)}
-                        {@const is_tracked = tracked_slugs.has(repo.full_name.toLowerCase())}
-                        <div class="row">
-                            <button
-                                type="button"
-                                class="row-pick"
-                                disabled={opening === repo.full_name}
-                                onclick={() => void track_and_open(repo.owner, repo.name, repo.default_branch)}
-                            >
-                                <div class="repo-top">
-                                    <strong>{repo.full_name}</strong>
-                                    {#if repo.private}
-                                        <span class="pill private">Private</span>
-                                    {/if}
-                                    {#if is_tracked}
-                                        <span class="pill tracked">Tracked</span>
-                                    {/if}
-                                    <span class="branch">{repo.default_branch}</span>
-                                </div>
-                                {#if repo.description}
-                                    <p class="desc">{repo.description}</p>
-                                {/if}
-                            </button>
-                            <button
-                                type="button"
-                                class="open-btn"
-                                disabled={opening === repo.full_name}
-                                onclick={() => void track_and_open(repo.owner, repo.name, repo.default_branch)}
-                            >
-                                {opening === repo.full_name ? 'Opening…' : 'Open'}
-                            </button>
-                        </div>
-                    {/each}
+                {/snippet}
+                {#if github_error}
+                    <p class="error">Could not load repositories from GitHub: {github_error}</p>
                 {/if}
-            </div>
+                <div class="list">
+                    {#if filtered_github.length === 0}
+                        <p class="empty">
+                            {github_repositories.length === 0
+                                ? 'No GitHub repositories found for this account.'
+                                : 'No repositories match that search.'}
+                        </p>
+                    {:else}
+                        {#each filtered_github as repo (repo.full_name)}
+                            {@const is_tracked = tracked_slugs.has(repo.full_name.toLowerCase())}
+                            <div class="row">
+                                <button
+                                    type="button"
+                                    class="row-pick"
+                                    disabled={opening === repo.full_name}
+                                    onclick={() => void track_and_open(repo.owner, repo.name, repo.default_branch)}
+                                >
+                                    <div class="repo-top">
+                                        <strong>{repo.full_name}</strong>
+                                        {#if repo.private}
+                                            <span class="pill private">Private</span>
+                                        {/if}
+                                        {#if is_tracked}
+                                            <span class="pill tracked">Tracked</span>
+                                        {/if}
+                                        <span class="branch">{repo.default_branch}</span>
+                                    </div>
+                                    {#if repo.description}
+                                        <p class="desc">{repo.description}</p>
+                                    {/if}
+                                </button>
+                                <button
+                                    type="button"
+                                    class="open-btn"
+                                    disabled={opening === repo.full_name}
+                                    onclick={() => void track_and_open(repo.owner, repo.name, repo.default_branch)}
+                                >
+                                    {opening === repo.full_name ? 'Opening…' : 'Open'}
+                                </button>
+                            </div>
+                        {/each}
+                    {/if}
+                </div>
+            </Deferred>
         </section>
     {/if}
 </main>

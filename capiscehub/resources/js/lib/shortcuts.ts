@@ -23,8 +23,16 @@ export function is_hint_modifier_key(key: string, mac: boolean): boolean {
     return key === 'Meta' || (!mac && key === 'Control');
 }
 
+// Inputs that don't take typed text; focus left on these (e.g. after clicking a Viewed checkbox) must not swallow shortcuts.
+const NON_TEXT_INPUTS = new Set(['checkbox', 'radio', 'button', 'submit', 'reset', 'range', 'color', 'file', 'image']);
+
+export function is_text_entry(tag: string, input_type: string | null, editable: boolean): boolean {
+    if (editable) return true;
+    if (tag === 'INPUT') return !NON_TEXT_INPUTS.has((input_type || 'text').toLowerCase());
+    return tag === 'TEXTAREA' || tag === 'SELECT';
+}
+
 export function is_typing_target(target: EventTarget | null): boolean {
-    if (!(target instanceof HTMLElement)) return false;
-    const tag = target.tagName;
-    return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target.isContentEditable;
+    if (typeof HTMLElement === 'undefined' || !(target instanceof HTMLElement)) return false;
+    return is_text_entry(target.tagName, target.getAttribute('type'), target.isContentEditable);
 }

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vite-plus/test';
-import { describe_staleness, same_stack } from './merge_state';
+import { describe_staleness, same_stack, has_conflicts } from './merge_state';
 import type { GitHubPullDetail, PullMergeState, PullStack } from './types';
 
 const pull = {
@@ -56,5 +56,19 @@ describe('same_stack', () => {
         expect(same_stack(stack, { ...stack, position: 1, pulls: stack.pulls.slice(1) })).toBe(false);
         expect(same_stack(stack, null)).toBe(false);
         expect(same_stack(null, null)).toBe(true);
+    });
+});
+
+describe('has_conflicts', () => {
+    it('is true when GitHub says the branch is unmergeable or dirty', () => {
+        expect(has_conflicts({ mergeable: false, mergeable_state: 'dirty' })).toBe(true);
+        expect(has_conflicts({ mergeable: false, mergeable_state: null })).toBe(true);
+        expect(has_conflicts({ mergeable: null, mergeable_state: 'dirty' })).toBe(true);
+    });
+
+    it('is false while GitHub is still computing, or when only checks or reviews block the merge', () => {
+        expect(has_conflicts({ mergeable: null, mergeable_state: 'unknown' })).toBe(false);
+        expect(has_conflicts({ mergeable: true, mergeable_state: 'blocked' })).toBe(false);
+        expect(has_conflicts({ mergeable: true, mergeable_state: 'behind' })).toBe(false);
     });
 });

@@ -74,3 +74,44 @@ export function assign_hunk_tokens<T extends DiffSideLine>(
         if (line.kind !== 'delete') new_index++;
     }
 }
+
+/**
+ * Wraps the text characters of `html` that fall in `ranges` (offsets into its decoded text) in
+ * `<mark class="…">`, closing and reopening around tags so the syntax spans stay well nested.
+ */
+export function mark_ranges(html: string, ranges: [number, number][], class_name: string): string {
+    if (ranges.length === 0) return html;
+    const open = `<mark class="${class_name}">`;
+    const out: string[] = [];
+    let offset = 0;
+    let marking = false;
+    let index = 0;
+    const inside = (at: number) => ranges.some(([start, end]) => at >= start && at < end);
+    while (index < html.length) {
+        const ch = html[index]!;
+        if (ch === '<') {
+            const close = html.indexOf('>', index);
+            const end = close < 0 ? html.length : close + 1;
+            if (marking) out.push('</mark>');
+            out.push(html.slice(index, end));
+            if (marking) out.push(open);
+            index = end;
+            continue;
+        }
+        let end = index + 1;
+        if (ch === '&') {
+            const semi = html.indexOf(';', index);
+            if (semi > 0 && semi - index <= 8) end = semi + 1;
+        }
+        const want = inside(offset);
+        if (want !== marking) {
+            out.push(want ? open : '</mark>');
+            marking = want;
+        }
+        out.push(html.slice(index, end));
+        offset += 1;
+        index = end;
+    }
+    if (marking) out.push('</mark>');
+    return out.join('').replaceAll(`${open}</mark>`, '');
+}

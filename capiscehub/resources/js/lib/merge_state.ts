@@ -46,3 +46,10 @@ export function same_stack(a: PullStack | null, b: PullStack | null): boolean {
         })
     );
 }
+
+export type Mergeability = Pick<GitHubPullDetail, 'mergeable' | 'mergeable_state'>;
+
+/** Whether GitHub reports conflicts with the base branch (`mergeable` is null while it's still computing). */
+export function has_conflicts(state: Mergeability): boolean {
+    return state.mergeable === false || state.mergeable_state === 'dirty';
+}

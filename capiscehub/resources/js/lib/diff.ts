@@ -1,4 +1,4 @@
-import { createTwoFilesPatch, diffLines } from 'diff';
+import { createTwoFilesPatch, diffLines, diffWordsWithSpace } from 'diff';
 import type { PrintedLine, RefKind, RenderedFile, RustItem } from './rendered';
 
 export type DiffLine = {
@@ -424,4 +424,71 @@ export function build_symbol_index(
     }
 
     return symbols;
+}
+
+/** Character ranges [start, end) within a line's text. */
+export type CharRange = [number, number];
+
+// Below this share of unchanged text, a "modified" pair is really a rewrite and highlighting words is noise.
+const MIN_SHARED_RATIO = 0.4;
+
+/**
+ * The words that changed within each modified line. Deleted and added lines in one change block
+ * pair up in order (as the split view shows them); unpaired lines get no ranges.
+ */
+export function inline_changes(lines: RichDiffLine[]): Map<RichDiffLine, CharRange[]> {
+    const result = new Map<RichDiffLine, CharRange[]>();
+    let index = 0;
+    while (index < lines.length) {
+        if (lines[index]!.kind === 'context') {
+            index += 1;
+            continue;
+        }
+        const deleted: RichDiffLine[] = [];
+        const added: RichDiffLine[] = [];
+        while (index < lines.length && lines[index]!.kind !== 'context') {
+            const line = lines[index]!;
+            (line.kind === 'delete' ? deleted : added).push(line);
+            index += 1;
+        }
+        const pairs = Math.min(deleted.length, added.length);
+        for (let pair = 0; pair < pairs; pair++) {
+            const ranges = word_ranges(deleted[pair]!.text, added[pair]!.text);
+            if (!ranges) continue;
+            result.set(deleted[pair]!, ranges.old);
+            result.set(added[pair]!, ranges.new);
+        }
+    }
+    return result;
+}
+
+function word_ranges(old_text: string, new_text: string): { old: CharRange[]; new: CharRange[] } | null {
+    if (old_text === new_text) return null;
+    const old_ranges: CharRange[] = [];
+    const new_ranges: CharRange[] = [];
+    let old_at = 0;
+    let new_at = 0;
+    let shared = 0;
+    const push = (ranges: CharRange[], start: number, end: number) => {
+        const last = ranges.at(-1);
+        if (last && last[1] === start) last[1] = end;
+        else ranges.push([start, end]);
+    };
+    for (const part of diffWordsWithSpace(old_text, new_text)) {
+        const length = part.value.length;
+        if (part.removed) {
+            push(old_ranges, old_at, old_at + length);
+            old_at += length;
+        } else if (part.added) {
+            push(new_ranges, new_at, new_at + length);
+            new_at += length;
+        } else {
+            shared += part.value.trim().length;
+            old_at += length;
+            new_at += length;
+        }
+    }
+    const longest = Math.max(old_text.trim().length, new_text.trim().length);
+    if (longest === 0 || shared / longest < MIN_SHARED_RATIO) return null;
+    return { old: old_ranges, new: new_ranges };
 }

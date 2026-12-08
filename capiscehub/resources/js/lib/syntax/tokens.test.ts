@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vite-plus/test';
-import { assign_hunk_tokens, hunk_side_texts, render_tokens, slice_html, type TokenLine } from './tokens';
+import { assign_hunk_tokens, hunk_side_texts, mark_ranges, render_tokens, slice_html, type TokenLine } from './tokens';
 
 const line: TokenLine = [
     ['let', '#cf222e', 0],
@@ -67,5 +67,21 @@ describe('hunk sides', () => {
         const map = new Map<(typeof lines)[number], TokenLine>();
         assign_hunk_tokens(lines, null, null, map);
         expect(map.size).toBe(0);
+    });
+});
+
+describe('mark_ranges', () => {
+    it('wraps text offsets, counting an entity as one character', () => {
+        expect(mark_ranges('a &lt; b', [[2, 3]], 'm')).toBe('a <mark class="m">&lt;</mark> b');
+    });
+
+    it('closes and reopens around syntax spans so tags stay nested', () => {
+        expect(mark_ranges('eq(<span style="color:red">"admin"</span>)', [[3, 10]], 'm')).toBe(
+            'eq(<span style="color:red"><mark class="m">"admin"</mark></span>)',
+        );
+    });
+
+    it('returns the html unchanged without ranges', () => {
+        expect(mark_ranges('<b>x</b>', [], 'm')).toBe('<b>x</b>');
     });
 });

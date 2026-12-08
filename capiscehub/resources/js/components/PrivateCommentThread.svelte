@@ -3,6 +3,7 @@
     import { autofocus } from '@/lib/comment_chip';
     import type { PrivateThread } from '@/lib/pr_comments';
     import { relative_time } from '@/lib/scroll';
+    import { shortcut_label } from '@/lib/shortcut_hints.svelte';
 
     // A private agent comment thread inline in a PR diff: never on GitHub, resolvable here or by the agent.
     let {
@@ -66,7 +67,7 @@
             <textarea
                 use:autofocus
                 rows="2"
-                placeholder="Reply privately… (⌘Enter to save)"
+                placeholder="Reply privately… ({shortcut_label('mod+enter')} to save)"
                 bind:value={text}
                 onkeydown={(event) => {
                     if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) {

@@ -1,6 +1,7 @@
 <script lang="ts">
     import AgentCommentHelp from '@/components/AgentCommentHelp.svelte';
     import { autofocus } from '@/lib/comment_chip';
+    import { shortcut_label } from '@/lib/shortcut_hints.svelte';
     import {
         initial_destination,
         read_destination,
@@ -92,8 +93,8 @@
         use:autofocus
         rows="3"
         placeholder={destination === 'github'
-            ? 'Leave a GitHub review comment… (⌘Enter to post)'
-            : 'Leave a private comment for your agent… (⌘Enter to save)'}
+            ? `Leave a GitHub review comment… (${shortcut_label('mod+enter')} to post)`
+            : `Leave a private comment for your agent… (${shortcut_label('mod+enter')} to save)`}
         bind:value={text}
         onkeydown={(event) => {
             if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) {

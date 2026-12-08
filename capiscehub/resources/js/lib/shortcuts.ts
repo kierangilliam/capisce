@@ -8,12 +8,13 @@ export function detect_mac(): boolean {
 
 const MAC_SYMBOLS: Record<string, string> = { mod: '⌘', alt: '⌥', shift: '⇧', ctrl: '⌃' };
 const OTHER_NAMES: Record<string, string> = { mod: 'Ctrl', alt: 'Alt', shift: 'Shift', ctrl: 'Ctrl' };
-const KEY_NAMES: Record<string, string> = { enter: '↵', escape: 'Esc', '.': '.' };
+const MAC_KEY_NAMES: Record<string, string> = { enter: '↵', escape: 'Esc' };
+const OTHER_KEY_NAMES: Record<string, string> = { enter: 'Enter', escape: 'Esc' };
 
 export function format_shortcut(combo: string, mac: boolean): string {
     const parts = combo.split('+').filter(Boolean);
     const key = parts.pop() ?? '';
-    const key_label = KEY_NAMES[key] ?? key.toUpperCase();
+    const key_label = (mac ? MAC_KEY_NAMES : OTHER_KEY_NAMES)[key] ?? key.toUpperCase();
     if (mac) return parts.map((part) => MAC_SYMBOLS[part] ?? part).join('') + key_label;
     return [...parts.map((part) => OTHER_NAMES[part] ?? part), key_label].join('+');
 }

@@ -322,7 +322,7 @@
                                                 <textarea
                                                     use:autofocus
                                                     rows="2"
-                                                    placeholder="Leave a private comment for your agent… (⌘Enter to save)"
+                                                    placeholder="Leave a private comment for your agent… ({shortcut_label('mod+enter')} to save)"
                                                     bind:value={draft}
                                                     onkeydown={(event) => {
                                                         if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) {

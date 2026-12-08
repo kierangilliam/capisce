@@ -2,6 +2,7 @@
     import type { Snippet } from 'svelte';
     import { router } from '@inertiajs/svelte';
     import { rank_files, type FuzzyMatch } from '@/lib/fuzzy';
+    import { shortcut_label } from '@/lib/shortcut_hints.svelte';
 
     type CommandAction = {
         id: string;
@@ -120,7 +121,7 @@
                       {
                           id: 'sidebar',
                           label: 'Toggle sidebar',
-                          hint: '⌘B',
+                          hint: shortcut_label('mod+b'),
                           run: () => on_toggle_sidebar(),
                       },
                   ]
@@ -130,7 +131,7 @@
                       {
                           id: 'peek',
                           label: 'Peek overview',
-                          hint: '⌘O',
+                          hint: shortcut_label('mod+o'),
                           run: () => (peek_pinned = !peek_pinned),
                       },
                   ]
@@ -140,7 +141,7 @@
                       {
                           id: 'ide',
                           label: 'Toggle IDE mode',
-                          hint: '⌘I',
+                          hint: shortcut_label('mod+i'),
                           run: () => on_toggle_ide(),
                       },
                   ]
@@ -156,7 +157,7 @@
             {
                 id: 'shortcuts',
                 label: 'Show keyboard shortcuts',
-                hint: '⌘K',
+                hint: shortcut_label('mod+k'),
                 run: () => open_modal('shortcuts'),
             },
         ];
@@ -312,7 +313,7 @@
         >
             <div class="peek-header">
                 <span class="peek-title">Overview</span>
-                <span class="peek-hint">⌘O</span>
+                <span class="peek-hint">{shortcut_label('mod+o')}</span>
                 <button type="button" class="peek-close" aria-label="Close overview" onclick={() => { peek_pinned = false; peek_hover = false; }}>
                     ×
                 </button>
@@ -407,23 +408,23 @@
                     <button type="button" class="peek-close" onclick={() => (modal = 'none')}>×</button>
                 </div>
                 <dl class="shortcuts-grid">
-                    <dt><kbd>⌘1</kbd>–<kbd>⌘9</kbd></dt><dd>Switch to tab 1–9</dd>
-                    <dt><kbd>⌘B</kbd></dt><dd>Toggle sidebar</dd>
-                    <dt><kbd>⌘P</kbd></dt><dd>Quick open file</dd>
-                    <dt><kbd>⌘⇧P</kbd></dt><dd>Command palette (<code>#123</code> for PRs, <code>pull requests</code>)</dd>
-                    <dt><kbd>⌘O</kbd></dt><dd>Peek overview drawer (or hover right edge)</dd>
-                    <dt><kbd>⌘K</kbd></dt><dd>Show keyboard shortcuts</dd>
+                    <dt><kbd>{shortcut_label('mod+1')}</kbd>–<kbd>{shortcut_label('mod+9')}</kbd></dt><dd>Switch to tab 1–9</dd>
+                    <dt><kbd>{shortcut_label('mod+b')}</kbd></dt><dd>Toggle sidebar</dd>
+                    <dt><kbd>{shortcut_label('mod+p')}</kbd></dt><dd>Quick open file</dd>
+                    <dt><kbd>{shortcut_label('mod+shift+p')}</kbd></dt><dd>Command palette (<code>#123</code> for PRs, <code>pull requests</code>)</dd>
+                    <dt><kbd>{shortcut_label('mod+o')}</kbd></dt><dd>Peek overview drawer (or hover right edge)</dd>
+                    <dt><kbd>{shortcut_label('mod+k')}</kbd></dt><dd>Show keyboard shortcuts</dd>
                     {#if filters.length > 0}
                         <dt><kbd>1</kbd>–<kbd>{filters.length}</kbd></dt>
                         <dd>Filter files ({filters.map((filter) => filter.label).join(' / ')})</dd>
                     {/if}
                     {#if can_toggle_ide}
-                        <dt><kbd>⌘I</kbd></dt><dd>Toggle IDE / All files mode</dd>
+                        <dt><kbd>{shortcut_label('mod+i')}</kbd></dt><dd>Toggle IDE / All files mode</dd>
                         <dt><kbd>j</kbd> / <kbd>k</kbd></dt><dd>Next / previous changed file</dd>
-                        <dt><kbd>⇧J</kbd> / <kbd>⇧K</kbd></dt><dd>Next / previous change block (continues into the next file in IDE mode)</dd>
-                        <dt><kbd>v</kbd></dt><dd>Toggle the focused file viewed, or mark the focused change block's file viewed (also with <kbd>⇧</kbd> still held)</dd>
-                        <dt><kbd>⌘Z</kbd></dt><dd>Undo viewed changes</dd>
-                        <dt><kbd>⌘W</kbd></dt><dd>Close active file tab in IDE mode (<kbd>⇧⌘W</kbd> closes browser tab)</dd>
+                        <dt><kbd>{shortcut_label('shift+j')}</kbd> / <kbd>{shortcut_label('shift+k')}</kbd></dt><dd>Next / previous change block (continues into the next file in IDE mode)</dd>
+                        <dt><kbd>v</kbd></dt><dd>Toggle the focused file viewed, or mark the focused change block's file viewed (also while Shift is still held)</dd>
+                        <dt><kbd>{shortcut_label('mod+z')}</kbd></dt><dd>Undo viewed changes</dd>
+                        <dt><kbd>{shortcut_label('mod+w')}</kbd> / <kbd>{shortcut_label('alt+w')}</kbd></dt><dd>Close active file tab in IDE mode (<kbd>{shortcut_label('alt+w')}</kbd> works in a normal browser tab, where the browser keeps <kbd>{shortcut_label('mod+w')}</kbd>)</dd>
                     {/if}
                     {#if stack_navigation}
                         <dt><kbd>[</kbd> / <kbd>]</kbd></dt><dd>Parent / child pull request in the stack (keeps IDE or All files view)</dd>

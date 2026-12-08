@@ -13,6 +13,8 @@ describe('format_shortcut', () => {
         expect(format_shortcut('mod+o', false)).toBe('Ctrl+O');
         expect(format_shortcut('alt+w', false)).toBe('Alt+W');
         expect(format_shortcut('2', false)).toBe('2');
+        expect(format_shortcut('mod+enter', false)).toBe('Ctrl+Enter');
+        expect(format_shortcut('mod+shift+p', false)).toBe('Ctrl+Shift+P');
     });
 });
 

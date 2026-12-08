@@ -59,3 +59,36 @@ pub async fn store(
 
     Ok(Json(record))
 }
+
+#[laravel::input]
+#[validate(authenticated)]
+pub struct UnmarkBranchReads {
+    #[validate(required)]
+    pub branch: String,
+    pub paths: Vec<String>,
+}
+
+/// Unmarks files as read on a branch, so they count as unread again.
+pub async fn destroy(
+    repository: Repository,
+    Authenticated(user): Authenticated<User>,
+    Valid(input): Valid<UnmarkBranchReads>,
+) -> laravel::Result<Json<serde_json::Value>> {
+    let reads = BranchRead::query()
+        .filter(
+            BranchRead::repository_id.eq(repository.id)
+                & BranchRead::user_id.eq(user.id)
+                & BranchRead::branch.eq(&input.branch)
+                & BranchRead::item_key.eq("")
+                & BranchRead::path.is_in(input.paths),
+        )
+        .get()
+        .await?;
+
+    let unmarked = reads.len();
+    for read in reads {
+        read.delete().await?;
+    }
+
+    Ok(Json(serde_json::json!({ "unmarked": unmarked })))
+}

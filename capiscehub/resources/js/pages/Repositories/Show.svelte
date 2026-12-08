@@ -319,10 +319,24 @@
         router.reload({ only: ['comprehension'] });
     }
 
+    async function unmark_read_paths(paths: string[]) {
+        if (!can_track || !repository.id || paths.length === 0) return;
+        await fetch(`/api/repositories/${repository.id}/reads`, {
+            method: 'DELETE',
+            headers: xsrf_headers({ 'content-type': 'application/json' }),
+            body: JSON.stringify({ branch, paths }),
+        });
+        router.reload({ only: ['comprehension'] });
+    }
+
     async function toggle_read_path(path: string) {
         const file = comprehension.files.find((entry) => entry.path === path);
         if (!file || file.auto_viewed) return;
-        await mark_read_paths([path]);
+        await (file.read ? unmark_read_paths([path]) : mark_read_paths([path]));
+    }
+
+    async function set_folder_read(paths: string[], mark_viewed: boolean) {
+        await (mark_viewed ? mark_read_paths(paths) : unmark_read_paths(paths));
     }
 
     async function add_comment(line: number, body: string, parent_id?: number) {
@@ -421,7 +435,7 @@
                     on_pin={pin_file}
                     on_prefetch={(path) => void load_blob(path, true)}
                     on_toggle_viewed={(path) => void toggle_read_path(path)}
-                    on_toggle_folder_viewed={(paths) => void mark_read_paths(paths)}
+                    on_toggle_folder_viewed={(paths, mark_viewed) => void set_folder_read(paths, mark_viewed)}
                     on_toggle_flag={toggle_flag}
                 />
             </div>

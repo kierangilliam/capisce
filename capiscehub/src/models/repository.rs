@@ -10,6 +10,10 @@ pub struct Repository {
     pub default_branch: String,
     pub github_installation_id: Option<i64>,
     pub last_synced_sha: Option<String>,
+    #[default]
+    pub auto_view_removed_files: bool,
+    #[default]
+    pub viewed_settings_configured: bool,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
 }

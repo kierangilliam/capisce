@@ -181,19 +181,27 @@
 
     let syntax_language = $derived(pseudocode || !filename ? null : detect_language(filename));
     let hunk_texts = $derived(syntax_language ? hunks.map((hunk) => hunk_side_texts(hunk.lines)) : []);
-    let hunk_tokens = $state.raw<SideTokens[]>([]);
+    // Tokens that arrived from the worker for the current texts. The effect below never writes state
+    // synchronously: an effect write during mount re-runs every block in the table eagerly, which made
+    // the first render of a large PR take seconds...
+    let resolved_tokens = $state.raw<{ texts: typeof hunk_texts; tokens: SideTokens[] } | null>(null);
+    let hunk_tokens = $derived.by((): SideTokens[] => {
+        const lang = syntax_language;
+        if (!lang) return [];
+        if (resolved_tokens?.texts === hunk_texts) return resolved_tokens.tokens;
+        return hunk_texts.map(({ old_text, new_text }) => ({
+            old_tokens: peek_highlight(lang, old_text),
+            new_tokens: peek_highlight(lang, new_text),
+        }));
+    });
 
     $effect(() => {
         const lang = syntax_language;
         const texts = hunk_texts;
-        if (!lang) {
-            hunk_tokens = [];
+        if (!lang) return;
+        if (texts.every(({ old_text, new_text }) => peek_highlight(lang, old_text) && peek_highlight(lang, new_text))) {
             return;
         }
-        hunk_tokens = texts.map(({ old_text, new_text }) => ({
-            old_tokens: peek_highlight(lang, old_text),
-            new_tokens: peek_highlight(lang, new_text),
-        }));
         let cancelled = false;
         void Promise.all(
             texts.map(async ({ old_text, new_text }) => {
@@ -204,7 +212,7 @@
                 return { old_tokens, new_tokens };
             }),
         ).then((result) => {
-            if (!cancelled) hunk_tokens = result;
+            if (!cancelled) resolved_tokens = { texts, tokens: result };
         });
         return () => {
             cancelled = true;

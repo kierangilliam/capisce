@@ -1,5 +1,5 @@
 <script lang="ts">
-    import { tick } from 'svelte';
+    import { tick, untrack } from 'svelte';
     import { inertia, router } from '@inertiajs/svelte';
     import FileTree from '@/components/FileTree.svelte';
     import IdeFileView from '@/components/IdeFileView.svelte';
@@ -20,6 +20,7 @@
     } from '@/lib/diff';
     import { build_file_tree, collect_dir_files, type TreeFileItem } from '@/lib/file_tree';
     import { xsrf_headers } from '@/lib/http';
+    import { create_load_queue } from '@/lib/load_queue';
     import { load_rust_parser, render_rust, type RenderedFile } from '@/lib/mapper/rust_to_python';
     import { render_markdown } from '@/lib/markdown';
     import { describe_staleness, fetch_merge_state, same_stack } from '@/lib/merge_state';
@@ -223,10 +224,12 @@
         return data.raw;
     }
 
-    async function ensure_file_loaded(file: GitHubPullFile, base_override?: string) {
+    function file_load_key(file: GitHubPullFile, base_override?: string): string {
+        return `${base_override ?? pull.base_sha}:${pull.head_sha}:${file.filename}`;
+    }
+
+    function needs_load(file: GitHubPullFile, base_override?: string): boolean {
         const base_sha = base_override ?? pull.base_sha;
-        const load_key = `${base_sha}:${pull.head_sha}:${file.filename}`;
-        if (in_flight_loads.has(load_key)) return;
         const base_path = base_override ? file.filename : (file.previous_filename ?? file.filename);
         const need_base = file.status !== 'added' && blob_cache[`${base_sha}:${base_path}`] === undefined;
         const need_head = file.status !== 'removed' && blob_cache[`${pull.head_sha}:${file.filename}`] === undefined;
@@ -235,8 +238,15 @@
             is_rs && file.status !== 'removed' && rendered_cache[`${pull.head_sha}:${file.filename}`] === undefined;
         const need_render_base =
             is_rs && file.status !== 'added' && rendered_cache[`${base_sha}:${base_path}`] === undefined;
+        return need_base || need_head || need_render_head || need_render_base;
+    }
 
-        if (!need_base && !need_head && !need_render_head && !need_render_base) return;
+    async function ensure_file_loaded(file: GitHubPullFile, base_override?: string) {
+        const base_sha = base_override ?? pull.base_sha;
+        const load_key = file_load_key(file, base_override);
+        if (in_flight_loads.has(load_key) || !needs_load(file, base_override)) return;
+        const base_path = base_override ? file.filename : (file.previous_filename ?? file.filename);
+        const is_rs = file.filename.endsWith('.rs');
 
         in_flight_loads.add(load_key);
         loading_files = { ...loading_files, [file.filename]: true };
@@ -342,26 +352,108 @@
         return map;
     });
 
-    // Load blobs & pseudocode for active IDE file or visible/expanded All Files
-    $effect(() => {
-        if (ide_mode) {
-            if (active_file) {
-                void ensure_file_loaded(active_file);
-            }
-        } else {
-            for (const file of filtered_files) {
-                if (!is_file_expanded(file.filename)) continue;
-                const since_sha = since_viewed_mode[file.filename] ? changed_since_viewed_shas[file.filename] : undefined;
-                if (
-                    (file.filename.endsWith('.rs') && file_language(file.filename) === 'python') ||
-                    full_file_mode[file.filename] ||
-                    since_sha
-                ) {
-                    void ensure_file_loaded(file, since_sha);
-                }
-            }
-        }
+    // Blob and pseudocode loads go through a queue: the ?file= target (or the IDE tab) first, then cards on
+    // screen top to bottom, then cards within a screen or so, then the rest one at a time in the background.
+    // Every file costs two blob requests, so three files at once keeps within a browser's per-host limit...
+    const LOAD_TIER_SPAN = 100_000;
+    const LOAD_IDLE_TIER = 3;
+    const load_queue = create_load_queue({
+        concurrency: 3,
+        idle_from: LOAD_IDLE_TIER * LOAD_TIER_SPAN,
+        idle_concurrency: 1,
     });
+    const queued_load_positions = new Map<string, { path: string; index: number }>();
+    const visible_cards = new Set<string>();
+    const near_cards = new Set<string>();
+    let card_visibility_known = false;
+    let card_observers: IntersectionObserver[] = [];
+
+    function load_priority(path: string, index: number): number {
+        const target = ide_mode ? tab_state.active : read_url_file();
+        let tier = 2;
+        if (path === target) tier = 0;
+        else if (card_visibility_known) tier = visible_cards.has(path) ? 1 : near_cards.has(path) ? 2 : LOAD_IDLE_TIER;
+        return tier * LOAD_TIER_SPAN + index;
+    }
+
+    function reprioritize_loads() {
+        load_queue.reprioritize((key) => {
+            const position = queued_load_positions.get(key);
+            return position ? load_priority(position.path, position.index) : LOAD_IDLE_TIER * LOAD_TIER_SPAN;
+        });
+    }
+
+    function wanted_loads(): { file: GitHubPullFile; base_override?: string; index: number }[] {
+        if (ide_mode) return active_file ? [{ file: active_file, index: 0 }] : [];
+        const wanted: { file: GitHubPullFile; base_override?: string; index: number }[] = [];
+        filtered_files.forEach((file, index) => {
+            if (!is_file_expanded(file.filename)) return;
+            const since_sha = since_viewed_mode[file.filename] ? changed_since_viewed_shas[file.filename] : undefined;
+            if (
+                (file.filename.endsWith('.rs') && file_language(file.filename) === 'python') ||
+                full_file_mode[file.filename] ||
+                since_sha
+            ) {
+                wanted.push({ file, base_override: since_sha, index });
+            }
+        });
+        return wanted;
+    }
+
+    // Queue loads for the active IDE file or the expanded All files cards. Only the wanted list is tracked:
+    // arriving blobs don't re-run this...
+    $effect(() => {
+        const wanted = wanted_loads();
+        untrack(() => {
+            for (const { file, base_override, index } of wanted) {
+                if (!needs_load(file, base_override)) continue;
+                const key = file_load_key(file, base_override);
+                queued_load_positions.set(key, { path: file.filename, index });
+                load_queue.want(key, load_priority(file.filename, index), () =>
+                    ensure_file_loaded(file, base_override).finally(() => queued_load_positions.delete(key)),
+                );
+            }
+        });
+    });
+
+    $effect(() => {
+        const root = all_files_el;
+        if (!root || typeof IntersectionObserver === 'undefined') return;
+        const watch = (cards: Set<string>, rootMargin: string) =>
+            new IntersectionObserver(
+                (entries) => {
+                    for (const entry of entries) {
+                        const path = (entry.target as HTMLElement).dataset.path;
+                        if (!path) continue;
+                        if (entry.isIntersecting) cards.add(path);
+                        else cards.delete(path);
+                    }
+                    card_visibility_known = true;
+                    reprioritize_loads();
+                },
+                { root, rootMargin },
+            );
+        card_observers = [watch(visible_cards, '0px'), watch(near_cards, '150% 0px')];
+        for (const card of root.querySelectorAll<HTMLElement>('.file-card')) {
+            for (const observer of card_observers) observer.observe(card);
+        }
+        return () => {
+            for (const observer of card_observers) observer.disconnect();
+            card_observers = [];
+            visible_cards.clear();
+            near_cards.clear();
+            card_visibility_known = false;
+        };
+    });
+
+    function observe_card(card: HTMLElement) {
+        for (const observer of card_observers) observer.observe(card);
+        return {
+            destroy() {
+                for (const observer of card_observers) observer.unobserve(card);
+            },
+        };
+    }
 
     // Initialize state when PR changes
     $effect(() => {
@@ -1766,6 +1858,7 @@
                             class:focused={file_focused}
                             id="diff-{file.filename}"
                             data-path={file.filename}
+                            use:observe_card
                         >
                             <header class="file-header sticky-header">
                                 <button
@@ -1945,7 +2038,7 @@
                                         </button>
                                     </div>
                                 {:else if built && built.hunks.length > 0}
-                                    <div class="diff-body">
+                                    <div class="diff-body" data-pseudocode={built.pseudocode ? 'true' : undefined}>
                                         {#if built.pseudocode_unchanged}
                                             <p class="since-banner">
                                                 The pseudocode is unchanged; these changes only affect lines it leaves out. Showing the Rust diff.

@@ -185,7 +185,7 @@
                     class:marked={node.item.viewed}
                     checked={node.item.viewed}
                     disabled={Boolean(node.item.auto_viewed)}
-                    title={node.item.auto_viewed ? 'Marked viewed by .capisce/config.toml' : 'Mark file as viewed'}
+                    title={node.item.auto_viewed ? 'Viewed by default (repository settings)' : 'Mark file as viewed'}
                     onchange={() => on_toggle_viewed(node.path)}
                 />
             {/if}

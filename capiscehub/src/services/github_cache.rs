@@ -346,7 +346,7 @@ pub async fn read_rendered_blob(
     };
 
     let (transform, lookup_failed) =
-        load_transform(scope, token, owner, name, git_ref, path, config_paths.as_deref()).await;
+        find_transform(scope, token, owner, name, git_ref, path, config_paths.as_deref()).await;
     let result = transforms::render_cached(&raw, path, &transform).await;
 
     let blob = CachedBlob {
@@ -369,10 +369,24 @@ pub async fn read_rendered_blob(
 }
 
 /// Finds the transform for `path` from the nearest `.capisce/hub/config.toml` (or `.capisce/config.toml`),
-/// walking from the file's directory up to the repository root. `config_paths`, when known, skips configs
-/// that don't exist at this commit. The flag is true when a config or script read failed transiently, so the
-/// caller can avoid caching the fallback for long.
-async fn load_transform(
+/// walking from the file's directory up to the repository root.
+pub async fn load_transform(
+    scope: CacheScope,
+    token: Option<&str>,
+    owner: &str,
+    name: &str,
+    git_ref: &str,
+    path: &str,
+) -> Transform {
+    let config_paths = config_paths_at(scope, token, owner, name, git_ref).await;
+    find_transform(scope, token, owner, name, git_ref, path, config_paths.as_deref())
+        .await
+        .0
+}
+
+/// `config_paths`, when known, skips configs that don't exist at this commit. The flag is true when a
+/// config or script read failed transiently, so the caller can avoid caching the fallback for long.
+async fn find_transform(
     scope: CacheScope,
     token: Option<&str>,
     owner: &str,

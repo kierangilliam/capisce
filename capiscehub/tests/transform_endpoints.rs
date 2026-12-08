@@ -21,6 +21,7 @@ async fn seed_repository() {
         allow_merge_commit: None,
         allow_squash_merge: None,
         allow_rebase_merge: None,
+        delete_branch_on_merge: None,
     };
     cache::put(
         &key_for_repo(CacheScope::Public, "acme", "demo"),

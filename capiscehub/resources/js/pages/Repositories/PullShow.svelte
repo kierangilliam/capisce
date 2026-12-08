@@ -301,6 +301,16 @@
         manual_expanded = { ...manual_expanded, [path]: !is_file_expanded(path) };
     }
 
+    /** Whether the file runs past its last hunk; true when we can't tell (head not loaded, pseudocode). */
+    function has_lines_below(file: GitHubPullFile, built: BuiltFileDiff): boolean {
+        if (file.status === 'removed') return false;
+        if (built.pseudocode) return true;
+        const head_raw = blob_cache[`${pull.head_sha}:${file.filename}`];
+        if (head_raw === undefined) return true;
+        const last = Math.max(0, ...built.hunks.flatMap((hunk) => hunk.lines.map((line) => line.new_number ?? 0)));
+        return last < head_raw.replace(/\n$/, '').split('\n').length;
+    }
+
     function built_diff_for(file: GitHubPullFile): BuiltFileDiff {
         const lang = file_language(file.filename);
         const is_rs = file.filename.endsWith('.rs');
@@ -787,7 +797,8 @@
         let index: number | null;
         if (anchor) {
             index = rows.findIndex((r) => anchor.compareDocumentPosition(r) & Node.DOCUMENT_POSITION_FOLLOWING);
-            if (index < 0) index = null;
+            // The expand-down row sits below every line: hold the last line in place instead.
+            if (index < 0) index = rows.length > 0 ? rows.length - 1 : null;
         } else {
             const bounds = container.getBoundingClientRect();
             const in_view = (r: HTMLElement) => r.getBoundingClientRect().bottom > bounds.top + STICKY_HEADER_HEIGHT;
@@ -2270,6 +2281,7 @@
                                             on_toggle_reviewed_item={(key) => toggle_reviewed_item(file.filename, key)}
                                             on_hide_reviewed_item={(key) => hide_reviewed_item(file.filename, key)}
                                             on_expand_reviewed_item={(key) => expand_reviewed_item(file.filename, key)}
+                                            more_below={has_lines_below(file, built)}
                                             on_expand={full
                                                 ? undefined
                                                 : (anchor) => toggle_full_file(file.filename, anchor)}

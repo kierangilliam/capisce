@@ -94,6 +94,7 @@
         on_hide_reviewed_item,
         on_expand_reviewed_item,
         on_expand,
+        more_below = true,
         on_symbol_hover,
         on_symbol_leave,
         on_symbol_jump,
@@ -123,6 +124,8 @@
         on_expand_reviewed_item: (key: string) => void;
         /** Gets the clicked hunk's header row, so the page can keep that spot in view. */
         on_expand?: (anchor: HTMLElement | null) => void;
+        /** Whether the file goes on past the last hunk (unknown counts as yes), so it can be expanded down. */
+        more_below?: boolean;
         on_symbol_hover?: (symbol: SymbolInfo, rect: DOMRect, pinned: boolean) => void;
         on_symbol_leave?: () => void;
         on_symbol_jump?: (def: SymbolDefinition) => void;
@@ -911,6 +914,23 @@
                 </tr>
             {/if}
         {/each}
+        {#if on_expand && more_below && hunks.length > 0}
+            {@const gutter_span = effective_layout === 'unified' ? 2 : 1}
+            <tr class="hunk-row expand-down-row">
+                <td class="hunk-gutter" colspan={gutter_span}>
+                    <button
+                        type="button"
+                        class="hunk-expand"
+                        title="Show the rest of the file"
+                        aria-label="Show the rest of the file"
+                        onclick={(e) => on_expand?.(e.currentTarget.closest('tr'))}
+                    >
+                        ⇣
+                    </button>
+                </td>
+                <td class="hunk-text" colspan={total_columns - gutter_span}></td>
+            </tr>
+        {/if}
     </tbody>
 </table>
 

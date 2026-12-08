@@ -5,6 +5,8 @@ import {
     apply_viewed_change,
     change_block_starts,
     first_visible_index,
+    index_after_viewed,
+    most_visible_index,
     nearest_line,
     next_block_index,
     review_key_action,
@@ -159,5 +161,53 @@ describe('adjacent_stack_pull', () => {
         expect(adjacent_stack_pull(stack, 11, -1)).toBeNull();
         expect(adjacent_stack_pull(stack, 13, 1)).toBeNull();
         expect(adjacent_stack_pull(stack, 99, 1)).toBeNull();
+    });
+});
+
+describe('most_visible_index', () => {
+    it('picks the rect covering the most of the viewport', () => {
+        const rects = [
+            { top: -500, bottom: 100 },
+            { top: 100, bottom: 700 },
+            { top: 700, bottom: 1200 },
+        ];
+        expect(most_visible_index(rects, 0, 800)).toBe(1);
+    });
+
+    it('prefers the earlier rect on a tie and returns null when nothing overlaps', () => {
+        expect(
+            most_visible_index(
+                [
+                    { top: 0, bottom: 400 },
+                    { top: 400, bottom: 800 },
+                ],
+                0,
+                800,
+            ),
+        ).toBe(0);
+        expect(most_visible_index([{ top: 900, bottom: 1000 }], 0, 800)).toBeNull();
+        expect(most_visible_index([], 0, 800)).toBeNull();
+    });
+});
+
+describe('index_after_viewed', () => {
+    it('continues in the direction the reviewer was moving', () => {
+        expect(index_after_viewed(2, 5, 1)).toBe(3);
+        expect(index_after_viewed(2, 5, -1)).toBe(1);
+    });
+
+    it('stops at either end when moving', () => {
+        expect(index_after_viewed(4, 5, 1)).toBeNull();
+        expect(index_after_viewed(0, 5, -1)).toBeNull();
+    });
+
+    it('without a direction, steps inward from the ends and down from the middle', () => {
+        expect(index_after_viewed(0, 5, null)).toBe(1);
+        expect(index_after_viewed(4, 5, null)).toBe(3);
+        expect(index_after_viewed(2, 5, null)).toBe(3);
+    });
+
+    it('has nowhere to go with a single file', () => {
+        expect(index_after_viewed(0, 1, null)).toBeNull();
     });
 });

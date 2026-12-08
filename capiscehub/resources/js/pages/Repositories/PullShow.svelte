@@ -31,6 +31,8 @@
         adjacent_stack_pull,
         apply_viewed_change,
         first_visible_index,
+        index_after_viewed,
+        most_visible_index,
         nearest_line,
         next_block_index,
         review_key_action,
@@ -175,6 +177,10 @@
     let pending_ide_reveal = $state.raw<{ path: string; line: number; offset: number } | null>(null);
     // Shift+J/K past the end of an IDE file: land on the next file's first (or previous file's last) change.
     let pending_ide_block = $state.raw<{ path: string; direction: 1 | -1 } | null>(null);
+    // All files: the way the reviewer is moving (j/k, Shift+J/K, scrolling), which `v` continues in.
+    let nav_direction: 1 | -1 | null = null;
+    let last_all_files_scroll_top = 0;
+    let auto_focus_frame: number | null = null;
     let private_comments = $state<Comment[]>([]);
     // Private agent comments need a tracked repository; the first one tracks it (see ensure_repository_id).
     let tracked_repository_id = $state<number | null>(null);
@@ -575,6 +581,20 @@
         }
         if (current_path) {
             active_scroll_file = current_path;
+        }
+        // Scrolling by hand hands focus to the file filling the viewport and sets the way `v` moves on.
+        // A jump's pinned scrolling is left alone, so j/k, v and sidebar clicks keep the file they chose.
+        const scroll_top = all_files_el.scrollTop;
+        const pinned = is_scroll_pinned(all_files_el);
+        if (!pinned && scroll_top !== last_all_files_scroll_top) {
+            nav_direction = scroll_top > last_all_files_scroll_top ? 1 : -1;
+        }
+        last_all_files_scroll_top = scroll_top;
+        if (!pinned && auto_focus_frame === null) {
+            auto_focus_frame = requestAnimationFrame(() => {
+                auto_focus_frame = null;
+                if (all_files_el && !is_scroll_pinned(all_files_el)) focus_most_visible_file();
+            });
         }
         if (save_pos_timer) clearTimeout(save_pos_timer);
         save_pos_timer = setTimeout(() => {
@@ -1111,6 +1131,7 @@
     function jump_change_block(direction: 1 | -1) {
         const container = nav_container();
         if (!container) return;
+        nav_direction = direction;
         const blocks = change_blocks(container);
         const container_rect = container.getBoundingClientRect();
         const tops = blocks.map((el) => el.getBoundingClientRect().top - container_rect.top);
@@ -1179,22 +1200,60 @@
             return true;
         }
         if (!focus || !all_files_el) return false;
+        // Captured before the change: under the Unviewed filter the file leaves the list.
+        const order = filtered_files.map((file) => file.filename);
         if (focus.kind === 'block') {
             const path = focus.el.closest<HTMLElement>('.file-card')?.dataset.path;
             if (!path || !in_view(focus.el)) return false;
             set_viewed([path], true);
-            set_review_focus({ kind: 'file', path });
-            active_scroll_file = path;
-            void tick().then(() => {
-                if (all_files_el) pin_file_offset(all_files_el, path, 0, all_files_inner_el);
-            });
+            focus_after_viewed(path, order);
             return true;
         }
         const card = document.getElementById(`diff-${focus.path}`);
         if (!card || !in_view(card)) return false;
-        toggle_viewed(focus.path);
+        const path = focus.path;
+        toggle_viewed(path);
+        if (viewed[path]) focus_after_viewed(path, order);
         return true;
     }
+
+    // After `v`, focus moves on to the next file in the direction the reviewer was moving.
+    function focus_after_viewed(path: string, order: string[]) {
+        const index = order.indexOf(path);
+        const next_index = index_after_viewed(index, order.length, nav_direction);
+        const next = next_index === null ? path : order[next_index]!;
+        if (next_index !== null) nav_direction = next_index > index ? 1 : -1;
+        set_review_focus({ kind: 'file', path: next });
+        active_scroll_file = next;
+        sync_url_file(next);
+        void tick().then(() => {
+            if (all_files_el) pin_file_offset(all_files_el, next, 0, all_files_inner_el);
+        });
+    }
+
+    // All files: focus the file filling most of the viewport, so j/k and v work without clicking first.
+    function focus_most_visible_file() {
+        if (ide_mode || !all_files_el) return;
+        const focus = review_focus;
+        if (focus?.kind === 'block' && in_view(focus.el)) return;
+        const view = all_files_el.getBoundingClientRect();
+        const rects = filtered_files.map(
+            (file) => document.getElementById(`diff-${file.filename}`)?.getBoundingClientRect() ?? { top: 0, bottom: 0 },
+        );
+        const index = most_visible_index(rects, view.top, view.bottom);
+        const path = index === null ? undefined : filtered_files[index]?.filename;
+        if (!path || (focus?.kind === 'file' && focus.path === path)) return;
+        set_review_focus({ kind: 'file', path });
+    }
+
+    // Nothing focused in All files (first load, a click, leaving the IDE): focus the most visible file.
+    $effect(() => {
+        if (ide_mode || !all_files_el || review_focus) return;
+        void filtered_files;
+        void tick().then(() => {
+            if (!review_focus) focus_most_visible_file();
+        });
+    });
 
     function open_ide_file(path: string) {
         tab_state = open_tab(tab_state, path);
@@ -1213,9 +1272,15 @@
             return;
         }
         if (filtered_files.length === 0) return;
-        const idx = active_scroll_file
-            ? filtered_files.findIndex((f) => f.filename === active_scroll_file)
-            : -1;
+        nav_direction = direction;
+        const focus = review_focus;
+        const current =
+            focus?.kind === 'file'
+                ? focus.path
+                : focus?.kind === 'block'
+                  ? focus.el.closest<HTMLElement>('.file-card')?.dataset.path
+                  : active_scroll_file;
+        const idx = current ? filtered_files.findIndex((f) => f.filename === current) : -1;
         const next_idx =
             idx < 0
                 ? 0

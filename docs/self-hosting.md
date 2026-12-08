@@ -1,6 +1,6 @@
 # Self-hosting Capisce Hub
 
-Capisce Hub is a single Rust binary + static frontend bundle. It supports **PostgreSQL** and **SQLite**, uses the database for sessions and caching (no Redis required), exposes `/up` for health checks, and publishes a prebuilt container image at:
+Capisce Hub is a single Rust binary + static frontend bundle. It supports **PostgreSQL** and **SQLite**, uses the database for sessions, caching and its job queue (no Redis required), exposes `/up` for health checks, and publishes a prebuilt container image at:
 
 ```
 ghcr.io/kierangilliam/capiscehub:latest
@@ -48,13 +48,18 @@ echo "base64:$(openssl rand -base64 32)"
    - `GITHUB_CLIENT_ID=...`
    - `GITHUB_CLIENT_SECRET=...`
    - Optional for private team instances: `SELF_HOSTED=true` (or `DEFAULT_REPOSITORY=org/repo`)
-6. Click **Deploy**.
+6. Under the app instance's **Background processes**, add a **custom** process with the command:
+   ```sh
+   capiscehub queue:work
+   ```
+   Queued jobs, such as **Merge stack**, only run while a worker is up.
+7. Click **Deploy**.
 
 ---
 
 ## Option 2: Dokploy (Docker + SQLite)
 
-The container defaults to SQLite at `/data/capiscehub.sqlite`, so a single container and one persistent volume are all you need.
+The container defaults to SQLite at `/data/capiscehub.sqlite`, and it runs the web server and a queue worker together, so a single container and one persistent volume are all you need.
 
 ### Using Dokploy Compose
 
@@ -109,10 +114,13 @@ The container automatically honors Cloud Run's `PORT` environment variable and r
 gcloud run deploy capiscehub \
   --image ghcr.io/kierangilliam/capiscehub:latest \
   --region us-central1 \
+  --no-cpu-throttling \
   --add-cloudsql-instances PROJECT:REGION:INSTANCE \
   --set-env-vars "APP_URL=https://hub.example.com,DB_CONNECTION=postgres,SELF_HOSTED=true" \
   --set-secrets "APP_KEY=capiscehub-app-key:latest,DATABASE_URL=capiscehub-database-url:latest,GITHUB_CLIENT_ID=capiscehub-gh-id:latest,GITHUB_CLIENT_SECRET=capiscehub-gh-secret:latest"
 ```
+
+The container runs a queue worker next to the web server, which needs CPU between requests. `--no-cpu-throttling` keeps CPU allocated so queued jobs such as **Merge stack** keep running, or set `RUN_QUEUE_WORKER=false` and run `capiscehub queue:work` as a separate always-on service.
 
 Notes for multi-instance deployments:
 - Point Cloud Run's startup/liveness probe at `/up`.
@@ -134,4 +142,5 @@ Notes for multi-instance deployments:
 | `DEFAULT_REPOSITORY` | No | — | Optional `owner/repo`. When set, `/` redirects directly to `/{owner}/{repo}`. |
 | `GITHUB_PUBLIC_TOKEN` | No | — | Optional GitHub PAT used as a fallback for unauthenticated public repo reads. |
 | `RUN_MIGRATIONS` | No | `true` | Runs `capiscehub migrate --force` on container startup. Set `false` for multi-replica deploys. |
+| `RUN_QUEUE_WORKER` | No | `true` | Runs `capiscehub queue:work` alongside the server in the container. Set `false` when you run the worker as its own service. |
 | `SERVER_PORT` / `PORT` | No | `8080` | HTTP listen port inside the container. |

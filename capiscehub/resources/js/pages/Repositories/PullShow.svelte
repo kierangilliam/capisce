@@ -18,7 +18,7 @@
         type SymbolDefinition,
         type SymbolInfo,
     } from '@/lib/diff';
-    import { build_file_tree, collect_dir_files, type TreeFileItem } from '@/lib/file_tree';
+    import { build_file_tree, collect_dir_files, tree_file_order, type TreeFileItem } from '@/lib/file_tree';
     import { xsrf_headers } from '@/lib/http';
     import { create_load_queue } from '@/lib/load_queue';
     import type { RenderedFile } from '@/lib/rendered';
@@ -473,7 +473,7 @@
             target_file ??
             (saved_tabs.active && cleaned_tabs.includes(saved_tabs.active) ? saved_tabs.active : cleaned_tabs[0]);
         tab_state = { tabs: cleaned_tabs, active: active_tab };
-        active_scroll_file = target_file ?? files[0]?.filename;
+        active_scroll_file = target_file ?? ordered_files[0]?.filename;
 
         // Fetch GitHub PR review comments
         void fetch(
@@ -594,9 +594,15 @@
         write_ls(flag_storage_key, next);
     }
 
+    // All files lists the diffs in sidebar order (folders first), so the two read top to bottom alike.
+    let ordered_files = $derived.by(() => {
+        const rank = new Map(tree_file_order(files.map((file) => file.filename)).map((path, index) => [path, index]));
+        return [...files].sort((a, b) => (rank.get(a.filename) ?? 0) - (rank.get(b.filename) ?? 0));
+    });
+
     let filtered_files = $derived.by(() => {
         const words = search.trim().toLowerCase().split(/\s+/).filter(Boolean);
-        return files.filter((file) => {
+        return ordered_files.filter((file) => {
             const is_viewed = Boolean(viewed[file.filename]);
             const is_flagged = Boolean(flagged[file.filename]);
             if (status_filter === 'unviewed' && is_viewed) return false;
@@ -744,7 +750,7 @@
             tab_state = open_tab(tab_state, location.path);
             pending_ide_reveal = location;
         } else if (ide_mode && (!tab_state.active || tab_state.active === OVERVIEW_TAB)) {
-            const seed = active_scroll_file ?? filtered_files[0]?.filename ?? files[0]?.filename;
+            const seed = active_scroll_file ?? filtered_files[0]?.filename ?? ordered_files[0]?.filename;
             if (seed) tab_state = open_tab(tab_state, seed);
         } else if (!ide_mode && active_file) {
             const path = active_file.filename;

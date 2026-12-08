@@ -48,6 +48,7 @@ async fn public_blob_endpoint_serves_cached_transformed_blob_without_session_err
         allow_merge_commit: None,
         allow_squash_merge: None,
         allow_rebase_merge: None,
+        delete_branch_on_merge: None,
     };
     cache::put(
         &key_for_repo(CacheScope::Public, "acme", "demo"),

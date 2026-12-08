@@ -1,11 +1,13 @@
 import { describe, expect, it } from 'vite-plus/test';
 import {
     adjacent_path,
+    adjacent_stack_pull,
     apply_viewed_change,
     change_block_starts,
     first_visible_index,
     nearest_line,
     next_block_index,
+    review_key_action,
     revert_viewed_change,
 } from './review_nav';
 
@@ -113,5 +115,49 @@ describe('change_block_starts', () => {
         expect(change_block_starts([false, true, true, false, true, false])).toEqual([1, 4]);
         expect(change_block_starts([true, false, false])).toEqual([0]);
         expect(change_block_starts([false, false])).toEqual([]);
+    });
+});
+
+describe('review_key_action', () => {
+    const press = (key: string, mods: Partial<Record<'shiftKey' | 'metaKey' | 'ctrlKey' | 'altKey', boolean>> = {}) =>
+        review_key_action({ key, shiftKey: false, metaKey: false, ctrlKey: false, altKey: false, ...mods });
+
+    it('steps files with j/k and change blocks with Shift+J/K', () => {
+        expect(press('j')).toBe('next_file');
+        expect(press('k')).toBe('prev_file');
+        expect(press('J', { shiftKey: true })).toBe('next_block');
+        expect(press('K', { shiftKey: true })).toBe('prev_block');
+    });
+
+    it('marks viewed when Shift is still held from Shift+J/K', () => {
+        expect(press('v')).toBe('mark_viewed');
+        expect(press('V', { shiftKey: true })).toBe('mark_viewed');
+    });
+
+    it('moves through the stack with [ and ]', () => {
+        expect(press('[')).toBe('stack_parent');
+        expect(press(']')).toBe('stack_child');
+    });
+
+    it('leaves modifier chords to other shortcuts', () => {
+        expect(press('v', { metaKey: true })).toBeNull();
+        expect(press('j', { ctrlKey: true })).toBeNull();
+        expect(press('[', { altKey: true })).toBeNull();
+        expect(press('x')).toBeNull();
+    });
+});
+
+describe('adjacent_stack_pull', () => {
+    const stack = [11, 12, 13];
+
+    it('steps toward the base and away from it', () => {
+        expect(adjacent_stack_pull(stack, 12, -1)).toBe(11);
+        expect(adjacent_stack_pull(stack, 12, 1)).toBe(13);
+    });
+
+    it('stops at either end and outside the stack', () => {
+        expect(adjacent_stack_pull(stack, 11, -1)).toBeNull();
+        expect(adjacent_stack_pull(stack, 13, 1)).toBeNull();
+        expect(adjacent_stack_pull(stack, 99, 1)).toBeNull();
     });
 });

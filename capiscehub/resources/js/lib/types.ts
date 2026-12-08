@@ -88,6 +88,7 @@ export type PullStackEntry = {
     number: number;
     title: string;
     head_ref: string;
+    head_sha: string;
     draft: boolean;
 };
 
@@ -95,6 +96,45 @@ export type PullStack = {
     position: number;
     base_branch: string;
     pulls: PullStackEntry[];
+};
+
+/** Fresh mergeability from GitHub (GET .../merge), used to notice a rebase or retarget since load. */
+export type PullMergeState = {
+    state: string;
+    merged: boolean;
+    draft: boolean;
+    mergeable: boolean | null;
+    mergeable_state: string | null;
+    head_sha: string;
+    base_ref: string;
+    stack: PullStack | null;
+};
+
+export type StackMergeStatus = 'queued' | 'running' | 'merged' | 'enqueued' | 'failed';
+export type StackMergeStepStatus = 'pending' | 'merging' | 'merged' | 'enqueued' | 'failed';
+
+export type StackMergeStep = {
+    number: number;
+    title: string;
+    head_ref: string;
+    head_sha: string;
+    status: StackMergeStepStatus;
+    message: string | null;
+};
+
+/** A "Merge stack up to here" run, merged bottom-first into base_branch by a background job. */
+export type StackMerge = {
+    id: number;
+    pull_number: number;
+    base_branch: string;
+    merge_method: MergeMethod;
+    delete_branches: boolean;
+    mode: '' | 'native' | 'sequential';
+    status: StackMergeStatus;
+    message: string | null;
+    steps: StackMergeStep[];
+    created_at: string;
+    updated_at: string;
 };
 
 export type FileComprehension = {

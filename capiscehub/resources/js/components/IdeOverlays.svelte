@@ -16,6 +16,7 @@
         files = [],
         filters = [],
         can_toggle_ide = false,
+        stack_navigation = false,
         on_select_file,
         on_select_tab_index,
         on_select_filter,
@@ -28,6 +29,7 @@
         files?: string[];
         filters?: { id: string; label: string }[];
         can_toggle_ide?: boolean;
+        stack_navigation?: boolean;
         on_select_file?: (path: string) => void;
         on_select_tab_index?: (index: number) => void;
         on_select_filter?: (id: string) => void;
@@ -419,9 +421,12 @@
                         <dt><kbd>⌘I</kbd></dt><dd>Toggle IDE / All files mode</dd>
                         <dt><kbd>j</kbd> / <kbd>k</kbd></dt><dd>Next / previous changed file</dd>
                         <dt><kbd>⇧J</kbd> / <kbd>⇧K</kbd></dt><dd>Next / previous change block (continues into the next file in IDE mode)</dd>
-                        <dt><kbd>v</kbd></dt><dd>Toggle the focused file viewed, or mark the focused change block's file viewed</dd>
+                        <dt><kbd>v</kbd></dt><dd>Toggle the focused file viewed, or mark the focused change block's file viewed (also with <kbd>⇧</kbd> still held)</dd>
                         <dt><kbd>⌘Z</kbd></dt><dd>Undo viewed changes</dd>
                         <dt><kbd>⌘W</kbd></dt><dd>Close active file tab in IDE mode (<kbd>⇧⌘W</kbd> closes browser tab)</dd>
+                    {/if}
+                    {#if stack_navigation}
+                        <dt><kbd>[</kbd> / <kbd>]</kbd></dt><dd>Parent / child pull request in the stack (keeps IDE or All files view)</dd>
                     {/if}
                 </dl>
             {/if}

@@ -3,6 +3,7 @@ pub mod comments;
 pub mod github_auth;
 pub mod mcp;
 pub mod pull_merges;
+pub mod pull_stack_merges;
 pub mod repositories;
 pub mod repository_blobs;
 pub mod resolved_comments;

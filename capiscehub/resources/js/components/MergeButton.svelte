@@ -2,34 +2,37 @@
     import { router } from '@inertiajs/svelte';
     import { onDestroy } from 'svelte';
     import { xsrf_headers } from '@/lib/http';
-    import type { GitHubPullDetail, MergeMethod, Repository } from '@/lib/types';
+    import { describe_staleness, fetch_merge_state, pull_api_base } from '@/lib/merge_state';
+    import { METHOD_LABELS, remember_merge_method, remembered_merge_method } from '@/lib/merge_method';
+    import type { GitHubPullDetail, MergeMethod, PullMergeState, Repository } from '@/lib/types';
 
     let {
         repository,
         pull,
         merge_methods,
         unavailable_reason = null,
+        on_fresh_state,
     }: {
         repository: Repository;
         pull: GitHubPullDetail;
         merge_methods: MergeMethod[];
         unavailable_reason?: string | null;
+        on_fresh_state?: (state: PullMergeState) => void;
     } = $props();
 
     const CONFIRM_WINDOW_MS = 3500;
-    const METHOD_STORAGE_KEY = 'capisce:merge_method';
-    const METHOD_LABELS: Record<MergeMethod, string> = {
-        merge: 'Merge commit',
-        squash: 'Squash and merge',
-        rebase: 'Rebase and merge',
-    };
+    const PENDING_RELOAD_MS = 4000;
 
-    let method = $state<MergeMethod>(initial_method());
+    // svelte-ignore state_referenced_locally
+    let method = $state<MergeMethod>(remembered_merge_method(merge_methods));
     let confirming = $state(false);
     let pending = $state(false);
     let error = $state<string | null>(null);
+    let needs_reload = $state(false);
     let merged_locally = $state(false);
+    let github_status = $state<'enqueued' | 'pending' | null>(null);
     let confirm_timer: ReturnType<typeof setTimeout> | null = null;
+    let reload_timer: ReturnType<typeof setTimeout> | null = null;
 
     let merged = $derived(pull.merged || merged_locally);
     let disabled_reason = $derived.by(() => {
@@ -49,25 +52,10 @@
         return `${METHOD_LABELS[method]} into ${pull.base_ref}`;
     });
 
-    function initial_method(): MergeMethod {
-        let stored: string | null = null;
-        try {
-            stored = typeof localStorage === 'undefined' ? null : localStorage.getItem(METHOD_STORAGE_KEY);
-        } catch {
-            stored = null;
-        }
-        const remembered = merge_methods.find((m) => m === stored);
-        return remembered ?? merge_methods[0] ?? 'merge';
-    }
-
     function choose_method(next: MergeMethod): void {
         method = next;
         reset_confirm();
-        try {
-            localStorage.setItem(METHOD_STORAGE_KEY, next);
-        } catch {
-            // Storage can be unavailable (private mode); the choice still applies to this page.
-        }
+        remember_merge_method(next);
     }
 
     function reset_confirm(): void {
@@ -80,33 +68,56 @@
         if (disabled_reason || pending) return;
         if (!confirming) {
             error = null;
+            needs_reload = false;
             confirming = true;
             confirm_timer = setTimeout(reset_confirm, CONFIRM_WINDOW_MS);
+            void check_fresh();
             return;
         }
         reset_confirm();
         void merge();
     }
 
+    // The page's pull data can be a minute old, and GitHub rebases/retargets stacked pull requests
+    // when the ones below merge: re-check while the user decides whether to confirm.
+    async function check_fresh(): Promise<void> {
+        const fresh = await fetch_merge_state(repository, pull.number);
+        if (!fresh) return;
+        on_fresh_state?.(fresh);
+        const stale = describe_staleness(pull, fresh);
+        if (stale && confirming) {
+            reset_confirm();
+            error = `${stale} Reload to review before merging.`;
+            needs_reload = true;
+        }
+    }
+
     async function merge(): Promise<void> {
         pending = true;
         error = null;
         try {
-            const response = await fetch(
-                `/api/github/${encodeURIComponent(repository.owner)}/${encodeURIComponent(repository.name)}/pull/${pull.number}/merge`,
-                {
-                    method: 'POST',
-                    headers: xsrf_headers({ 'content-type': 'application/json' }),
-                    body: JSON.stringify({ merge_method: method, sha: pull.head_sha }),
-                },
-            );
+            const response = await fetch(`${pull_api_base(repository, pull.number)}/merge`, {
+                method: 'POST',
+                headers: xsrf_headers({ 'content-type': 'application/json' }),
+                body: JSON.stringify({ merge_method: method, sha: pull.head_sha, base_ref: pull.base_ref }),
+            });
+            const body = (await response.json().catch(() => null)) as {
+                message?: string;
+                merged?: boolean;
+                status?: 'merged' | 'enqueued' | 'pending';
+            } | null;
             if (!response.ok) {
-                const body = (await response.json().catch(() => null)) as { message?: string } | null;
                 error = body?.message ?? `Merge failed (${response.status})`;
+                needs_reload = response.status === 409;
+                return;
+            }
+            if (body?.status === 'enqueued' || body?.status === 'pending') {
+                github_status = body.status;
+                reload_timer = setTimeout(() => router.reload(), PENDING_RELOAD_MS);
                 return;
             }
             merged_locally = true;
-            router.reload({ only: ['pull', 'stack'] });
+            router.reload({ only: ['pull', 'stack', 'stack_merge'] });
         } catch {
             error = 'Merge failed: network error';
         } finally {
@@ -114,15 +125,25 @@
         }
     }
 
-    onDestroy(reset_confirm);
+    onDestroy(() => {
+        reset_confirm();
+        if (reload_timer) clearTimeout(reload_timer);
+    });
 </script>
 
 {#if merged}
     <span class="merged-badge" title="Merged into {pull.base_ref}">Merged</span>
+{:else if github_status}
+    <span class="merged-badge waiting" title="GitHub accepted the merge and is finishing it">
+        {github_status === 'enqueued' ? 'In merge queue' : 'Merging on GitHub…'}
+    </span>
 {:else}
     <div class="merge-control">
         {#if error}
             <span class="merge-error" role="alert" title={error}>{error}</span>
+            {#if needs_reload}
+                <button type="button" class="reload-btn" onclick={() => router.reload()}>Reload</button>
+            {/if}
         {/if}
         <div class="merge-split" class:confirming>
             <button
@@ -164,7 +185,7 @@
         display: inline-flex;
         align-items: center;
         gap: 8px;
-        min-width: 0;
+        flex-shrink: 0;
     }
     .merge-split {
         display: inline-flex;
@@ -237,6 +258,20 @@
         white-space: nowrap;
         color: var(--danger);
         font-size: 12px;
+    }
+    .reload-btn {
+        height: 24px;
+        padding: 0 8px;
+        border: 1px solid var(--border);
+        border-radius: var(--radius);
+        background: var(--surface);
+        color: var(--text);
+        font: inherit;
+        font-size: 12px;
+        cursor: pointer;
+    }
+    .merged-badge.waiting {
+        background: var(--attention);
     }
     .merged-badge {
         display: inline-flex;

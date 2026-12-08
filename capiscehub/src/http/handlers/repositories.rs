@@ -6,7 +6,7 @@ use laravel::model::{create, update};
 use laravel::prelude::*;
 use serde::Serialize;
 
-use crate::models::{BranchRead, PrFileReview, Repository, RepositoryViewedGlob, User};
+use crate::models::{BranchRead, PrFileReview, Repository, RepositoryViewedGlob, StackMerge, User};
 use crate::services::comprehension::{ReadMark, summarize_comprehension};
 use crate::services::github_auth::GitHubSession;
 use crate::services::github_cache::{self, CacheScope};
@@ -58,6 +58,7 @@ pub struct PullStackEntry {
     pub number: u64,
     pub title: String,
     pub head_ref: String,
+    pub head_sha: String,
     pub draft: bool,
 }
 
@@ -68,7 +69,7 @@ pub struct PullStack {
     pub pulls: Vec<PullStackEntry>,
 }
 
-fn detect_pull_stack(
+pub fn detect_pull_stack(
     current: &github_client::GitHubPullDetail,
     open_pulls: &[github_client::GitHubPullRequest],
 ) -> Option<PullStack> {
@@ -95,6 +96,7 @@ fn detect_pull_stack(
             number: parent.number,
             title: parent.title.clone(),
             head_ref: parent.head_ref.clone(),
+            head_sha: parent.head_sha.clone(),
             draft: parent.draft,
         });
         base_ref = parent.base_ref.as_str();
@@ -116,6 +118,7 @@ fn detect_pull_stack(
             number: child.number,
             title: child.title.clone(),
             head_ref: child.head_ref.clone(),
+            head_sha: child.head_sha.clone(),
             draft: child.draft,
         });
         head_ref = child.head_ref.as_str();
@@ -131,6 +134,7 @@ fn detect_pull_stack(
         number: current.number,
         title: current.title.clone(),
         head_ref: current.head_ref.clone(),
+        head_sha: current.head_sha.clone(),
         draft: current.draft,
     });
     pulls.extend(above);
@@ -761,7 +765,7 @@ pub async fn pull_show(
     let stack = detect_pull_stack(&pull, &open_pulls);
 
     let user_id = session.user_id();
-    let merge_methods = session
+    let gh_repo = session
         .call(|token| {
             let owner = owner.clone();
             let name = name.clone();
@@ -769,9 +773,16 @@ pub async fn pull_show(
         })
         .await
         .ok()
-        .flatten()
+        .flatten();
+    let merge_methods = gh_repo
+        .as_ref()
         .map(|gh_repo| gh_repo.merge_methods())
         .unwrap_or_else(|| vec!["merge", "squash", "rebase"]);
+    let delete_branch_on_merge = gh_repo.and_then(|gh_repo| gh_repo.delete_branch_on_merge).unwrap_or(false);
+    let stack_merge = match user_id {
+        Some(uid) => latest_stack_merge(uid, &owner, &name, number).await?,
+        None => None,
+    };
 
     let github_connected = session.github_connected();
 
@@ -788,9 +799,24 @@ pub async fn pull_show(
             pull_node_id,
             stack,
             merge_methods,
+            delete_branch_on_merge,
+            stack_merge,
             github_connected,
         },
     ))
+}
+
+/// The user's most recent stack merge that includes this pull request, so a reload keeps showing its progress.
+async fn latest_stack_merge(user_id: u64, owner: &str, name: &str, number: u64) -> laravel::Result<Option<StackMerge>> {
+    let recent = StackMerge::query()
+        .filter(StackMerge::user_id.eq(user_id) & StackMerge::owner.eq(owner) & StackMerge::name.eq(name))
+        .order_by(StackMerge::id.desc())
+        .limit(10)
+        .get()
+        .await?;
+    Ok(recent
+        .into_iter()
+        .find(|run| run.steps.iter().any(|step| step.number == number)))
 }
 
 pub async fn pull_mark_viewed(

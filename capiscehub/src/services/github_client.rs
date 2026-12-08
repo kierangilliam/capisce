@@ -31,6 +31,8 @@ pub struct GitHubRepository {
     pub allow_squash_merge: Option<bool>,
     #[serde(default)]
     pub allow_rebase_merge: Option<bool>,
+    #[serde(default)]
+    pub delete_branch_on_merge: Option<bool>,
 }
 
 impl GitHubRepository {
@@ -69,6 +71,8 @@ pub struct GitHubPullRequest {
     pub html_url: String,
     pub user_login: String,
     pub head_ref: String,
+    #[serde(default)]
+    pub head_sha: String,
     pub base_ref: String,
     pub updated_at: String,
 }
@@ -407,6 +411,7 @@ pub async fn list_pulls(
                 .map(|user| user.login)
                 .unwrap_or_else(|| "ghost".to_string()),
             head_ref: item.head.git_ref,
+            head_sha: item.head.sha,
             base_ref: item.base.git_ref,
             updated_at: item.updated_at,
         })
@@ -594,6 +599,62 @@ struct GitHubErrorBody {
     message: Option<String>,
 }
 
+const REST_API_VERSION: &str = "2022-11-28";
+/// The API version that carries GitHub's native stacked pull requests (stacks API, async merges).
+const STACKS_API_VERSION: &str = "2026-03-10";
+
+/// A write GitHub answered, with the `message` of its error body (empty on success).
+struct WriteResponse {
+    status: u16,
+    message: String,
+    response: client::Response,
+}
+
+impl WriteResponse {
+    fn successful(&self) -> bool {
+        (200..300).contains(&self.status)
+    }
+}
+
+async fn send_write(
+    request: client::PendingRequest,
+    token: &str,
+    api_version: &str,
+    body: Option<serde_json::Value>,
+) -> Result<WriteResponse, GitHubApiError> {
+    let request = request
+        .token(token)
+        .header("user-agent", "capiscehub")
+        .header("accept", "application/vnd.github+json")
+        .header("x-github-api-version", api_version);
+    let request = match body {
+        Some(body) => request.json(body),
+        None => request,
+    };
+    let response = request
+        .await
+        .map_err(|error| GitHubApiError::Request(error.to_string()))?;
+
+    let status = response.status().as_u16();
+    if status == 401 {
+        return Err(GitHubApiError::Status(status));
+    }
+    let message = if response.successful() {
+        String::new()
+    } else {
+        response
+            .json::<GitHubErrorBody>()
+            .ok()
+            .and_then(|body| body.message)
+            .unwrap_or_default()
+    };
+    Ok(WriteResponse {
+        status,
+        message,
+        response,
+    })
+}
+
 pub async fn merge_pull(
     token: &str,
     owner: &str,
@@ -603,33 +664,290 @@ pub async fn merge_pull(
     expected_head_sha: &str,
 ) -> Result<PullMergeOutcome, GitHubApiError> {
     let url = format!("{GITHUB_API}/repos/{owner}/{name}/pulls/{number}/merge");
-    let response = client::put(&url)
-        .token(token)
-        .header("user-agent", "capiscehub")
-        .header("accept", "application/vnd.github+json")
-        .header("x-github-api-version", "2022-11-28")
-        .json(serde_json::json!({ "merge_method": merge_method, "sha": expected_head_sha }))
-        .await
-        .map_err(|error| GitHubApiError::Request(error.to_string()))?;
+    let sent = send_write(
+        client::put(&url),
+        token,
+        REST_API_VERSION,
+        Some(serde_json::json!({ "merge_method": merge_method, "sha": expected_head_sha })),
+    )
+    .await?;
 
-    let status = response.status().as_u16();
-    if status == 401 {
-        return Err(GitHubApiError::Status(status));
-    }
-    if !response.successful() {
-        let message = response
-            .json::<GitHubErrorBody>()
-            .ok()
-            .and_then(|body| body.message)
-            .unwrap_or_default();
-        return Ok(PullMergeOutcome::Rejected { status, message });
+    if !sent.successful() {
+        return Ok(PullMergeOutcome::Rejected {
+            status: sent.status,
+            message: sent.message,
+        });
     }
 
-    let merged: PullMergeApiResponse = response
+    let merged: PullMergeApiResponse = sent
+        .response
         .json()
         .map_err(|error| GitHubApiError::Request(error.to_string()))?;
 
     Ok(PullMergeOutcome::Merged { sha: merged.sha })
+}
+
+/// GitHub refuses its synchronous merge endpoint for pull requests in a native stack
+/// ("Merging stacked PRs via this endpoint is not supported. Use the asynchronous merge endpoint instead.").
+pub fn requires_async_merge(message: &str) -> bool {
+    let message = message.to_ascii_lowercase();
+    message.contains("stacked") || message.contains("asynchronous merge")
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AsyncMergeStatus {
+    Pending,
+    Merged,
+    Enqueued,
+    Failed,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AsyncMerge {
+    pub status: AsyncMergeStatus,
+    pub uuid: Option<String>,
+    pub sha: Option<String>,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AsyncMergeOutcome {
+    Accepted(AsyncMerge),
+    Rejected { status: u16, message: String },
+}
+
+#[derive(Deserialize)]
+struct AsyncMergeApiResponse {
+    status: String,
+    #[serde(default)]
+    details: AsyncMergeApiDetails,
+}
+
+#[derive(Deserialize, Default)]
+struct AsyncMergeApiDetails {
+    #[serde(default)]
+    message: Option<String>,
+    #[serde(default)]
+    uuid: Option<String>,
+    #[serde(default)]
+    sha: Option<String>,
+}
+
+fn parse_async_merge(response: &client::Response) -> Result<AsyncMerge, GitHubApiError> {
+    let body: AsyncMergeApiResponse = response
+        .json()
+        .map_err(|error| GitHubApiError::Request(error.to_string()))?;
+    let status = match body.status.as_str() {
+        "merged" => AsyncMergeStatus::Merged,
+        "enqueued" => AsyncMergeStatus::Enqueued,
+        "failed" => AsyncMergeStatus::Failed,
+        _ => AsyncMergeStatus::Pending,
+    };
+    Ok(AsyncMerge {
+        status,
+        uuid: body.details.uuid,
+        sha: body.details.sha,
+        message: body.details.message.unwrap_or_default(),
+    })
+}
+
+/// Requests a merge through GitHub's asynchronous endpoint, the only one that can merge a native
+/// stack. Merging a stacked pull request lands every unmerged pull request beneath it as well.
+pub async fn merge_pull_async(
+    token: &str,
+    owner: &str,
+    name: &str,
+    number: u64,
+    merge_method: &str,
+    expected_head_sha: &str,
+) -> Result<AsyncMergeOutcome, GitHubApiError> {
+    let url = format!("{GITHUB_API}/repos/{owner}/{name}/pulls/{number}/merge-async");
+    let sent = send_write(
+        client::put(&url),
+        token,
+        STACKS_API_VERSION,
+        Some(serde_json::json!({ "merge_method": merge_method, "sha": expected_head_sha })),
+    )
+    .await?;
+
+    if !sent.successful() {
+        return Ok(AsyncMergeOutcome::Rejected {
+            status: sent.status,
+            message: sent.message,
+        });
+    }
+    Ok(AsyncMergeOutcome::Accepted(parse_async_merge(&sent.response)?))
+}
+
+pub async fn get_async_merge(
+    token: &str,
+    owner: &str,
+    name: &str,
+    number: u64,
+    uuid: &str,
+) -> Result<AsyncMerge, GitHubApiError> {
+    let url = format!("{GITHUB_API}/repos/{owner}/{name}/pulls/{number}/merge-async/{uuid}");
+    let sent = send_write(client::get(&url), token, STACKS_API_VERSION, None).await?;
+    if !sent.successful() {
+        return Err(GitHubApiError::Status(sent.status));
+    }
+    parse_async_merge(&sent.response)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NativeStackPull {
+    pub number: u64,
+    pub merged: bool,
+    pub open: bool,
+}
+
+/// A stack GitHub tracks natively, as opposed to one inferred from base/head branches.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NativeStack {
+    pub number: u64,
+    pub base_ref: String,
+    /// Bottom to top.
+    pub pulls: Vec<NativeStackPull>,
+}
+
+impl NativeStack {
+    /// Open, unmerged pull requests beneath `number`, bottom first.
+    pub fn unmerged_below(&self, number: u64) -> Vec<u64> {
+        self.pulls
+            .iter()
+            .take_while(|pull| pull.number != number)
+            .filter(|pull| pull.open && !pull.merged)
+            .map(|pull| pull.number)
+            .collect()
+    }
+}
+
+#[derive(Deserialize)]
+struct NativeStackApiItem {
+    number: u64,
+    #[serde(default)]
+    base: Option<NativeStackApiBase>,
+    #[serde(default)]
+    pull_requests: Vec<NativeStackApiPull>,
+}
+
+#[derive(Deserialize)]
+struct NativeStackApiBase {
+    #[serde(rename = "ref")]
+    git_ref: String,
+}
+
+#[derive(Deserialize)]
+struct NativeStackApiPull {
+    number: u64,
+    #[serde(default)]
+    state: String,
+    #[serde(default)]
+    merged_at: Option<String>,
+}
+
+/// The native GitHub stack containing `number`, if any. Hosts or repositories without stacked
+/// pull requests answer 404, which means "not stacked".
+pub async fn get_pull_stack(
+    token: &str,
+    owner: &str,
+    name: &str,
+    number: u64,
+) -> Result<Option<NativeStack>, GitHubApiError> {
+    let url = format!("{GITHUB_API}/repos/{owner}/{name}/stacks?pull_request={number}");
+    let sent = send_write(client::get(&url), token, STACKS_API_VERSION, None).await?;
+    if matches!(sent.status, 404 | 410 | 422) {
+        return Ok(None);
+    }
+    if !sent.successful() {
+        return Err(GitHubApiError::Status(sent.status));
+    }
+
+    let body: serde_json::Value = sent
+        .response
+        .json()
+        .map_err(|error| GitHubApiError::Request(error.to_string()))?;
+    let items = match body {
+        serde_json::Value::Array(items) => items,
+        serde_json::Value::Object(mut object) => match object.remove("stacks") {
+            Some(serde_json::Value::Array(items)) => items,
+            _ => Vec::new(),
+        },
+        _ => Vec::new(),
+    };
+
+    Ok(items
+        .into_iter()
+        .filter_map(|item| serde_json::from_value::<NativeStackApiItem>(item).ok())
+        .find(|stack| stack.pull_requests.iter().any(|pull| pull.number == number))
+        .map(|stack| NativeStack {
+            number: stack.number,
+            base_ref: stack.base.map(|base| base.git_ref).unwrap_or_default(),
+            pulls: stack
+                .pull_requests
+                .into_iter()
+                .map(|pull| NativeStackPull {
+                    number: pull.number,
+                    merged: pull.merged_at.is_some(),
+                    open: pull.state == "open",
+                })
+                .collect(),
+        }))
+}
+
+/// Outcome of a write GitHub may refuse for a reason worth showing the user.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WriteOutcome {
+    Done,
+    Rejected { status: u16, message: String },
+}
+
+impl From<WriteResponse> for WriteOutcome {
+    fn from(sent: WriteResponse) -> Self {
+        if sent.successful() {
+            Self::Done
+        } else {
+            Self::Rejected {
+                status: sent.status,
+                message: sent.message,
+            }
+        }
+    }
+}
+
+pub async fn update_pull_base(
+    token: &str,
+    owner: &str,
+    name: &str,
+    number: u64,
+    base: &str,
+) -> Result<WriteOutcome, GitHubApiError> {
+    let url = format!("{GITHUB_API}/repos/{owner}/{name}/pulls/{number}");
+    let body = serde_json::json!({ "base": base });
+    Ok(send_write(client::patch(&url), token, REST_API_VERSION, Some(body)).await?.into())
+}
+
+/// Merges the base branch into the pull request's head branch (GitHub's "Update branch").
+pub async fn update_pull_branch(
+    token: &str,
+    owner: &str,
+    name: &str,
+    number: u64,
+    expected_head_sha: &str,
+) -> Result<WriteOutcome, GitHubApiError> {
+    let url = format!("{GITHUB_API}/repos/{owner}/{name}/pulls/{number}/update-branch");
+    let body = serde_json::json!({ "expected_head_sha": expected_head_sha });
+    Ok(send_write(client::put(&url), token, REST_API_VERSION, Some(body)).await?.into())
+}
+
+pub async fn delete_branch(
+    token: &str,
+    owner: &str,
+    name: &str,
+    branch: &str,
+) -> Result<WriteOutcome, GitHubApiError> {
+    let url = format!("{GITHUB_API}/repos/{owner}/{name}/git/refs/heads/{branch}");
+    Ok(send_write(client::delete(&url), token, REST_API_VERSION, None).await?.into())
 }
 
 async fn send_graphql(

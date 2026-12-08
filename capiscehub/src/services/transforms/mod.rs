@@ -51,13 +51,17 @@ impl Transform {
     }
 
     pub fn preset(name: &str, options: Map<String, Value>) -> Self {
-        if name == "none" {
-            Self::None
-        } else {
-            Self::Preset {
+        match name {
+            "none" => Self::None,
+            // The Rust preset's name before server-side transforms; repositories still configure it.
+            "rust-pseudocode" => Self::Preset {
+                name: "rust".to_string(),
+                options,
+            },
+            _ => Self::Preset {
                 name: name.to_string(),
                 options,
-            }
+            },
         }
     }
 

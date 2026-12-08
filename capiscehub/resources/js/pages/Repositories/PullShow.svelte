@@ -190,6 +190,8 @@
     let blob_cache = $state<Record<string, string>>({});
     // Rendered pseudocode cache: `${sha}:${path}` -> RenderedFile
     let rendered_cache = $state<Record<string, RenderedFile>>({});
+    // Why the server could not render pseudocode: `${sha}:${path}` -> first line of the error
+    let transform_errors = $state<Record<string, string>>({});
     let loading_files = $state<Record<string, boolean>>({});
     const in_flight_loads = new Set<string>();
 
@@ -222,7 +224,19 @@
         const data = (await response.json()) as BlobResponse;
         blob_cache = { ...blob_cache, [key]: data.raw };
         if (data.rendered) rendered_cache = { ...rendered_cache, [key]: data.rendered };
+        if (data.transform_error) {
+            transform_errors = { ...transform_errors, [key]: data.transform_error.split('\n')[0]!.trim() };
+        }
         return data.raw;
+    }
+
+    // A Rust file shown as pseudocode falls back to Rust when either side failed to render; say why.
+    function pseudocode_error(file: GitHubPullFile, base_sha = pull.base_sha): string | null {
+        if (!file.filename.endsWith('.rs') || file_language(file.filename) !== 'python') return null;
+        const base_path = base_sha === pull.base_sha ? (file.previous_filename ?? file.filename) : file.filename;
+        const head_error = file.status === 'removed' ? undefined : transform_errors[`${pull.head_sha}:${file.filename}`];
+        const base_error = file.status === 'added' ? undefined : transform_errors[`${base_sha}:${base_path}`];
+        return head_error ?? base_error ?? null;
     }
 
     function file_load_key(file: GitHubPullFile, base_override?: string): string {
@@ -1663,6 +1677,12 @@
                     {:else if loading_files[active_file.filename] && !head_raw}
                         <p class="empty">Loading file…</p>
                     {:else}
+                        {@const transform_error = pseudocode_error(active_file)}
+                        {#if transform_error}
+                            <p class="since-banner transform-error" title={transform_error}>
+                                Couldn't render pseudocode: {transform_error}. Showing Rust.
+                            </p>
+                        {/if}
                         <IdeFileView
                             filename={active_file.filename}
                             {base_raw}
@@ -2022,7 +2042,13 @@
                                         </button>
                                     </div>
                                 {:else if built && built.hunks.length > 0}
+                                    {@const transform_error = pseudocode_error(file, since_active ? since_sha : undefined)}
                                     <div class="diff-body" data-pseudocode={built.pseudocode ? 'true' : undefined}>
+                                        {#if transform_error}
+                                            <p class="since-banner transform-error" title={transform_error}>
+                                                Couldn't render pseudocode: {transform_error}. Showing the Rust diff.
+                                            </p>
+                                        {/if}
                                         {#if built.pseudocode_unchanged}
                                             <p class="since-banner">
                                                 The pseudocode is unchanged; these changes only affect lines it leaves out. Showing the Rust diff.
@@ -2610,6 +2636,11 @@
         border-bottom: 1px solid #fde68a;
         font-size: 12px;
         color: #92400e;
+    }
+    .since-banner.transform-error {
+        background: #fff1f0;
+        border-bottom-color: #ffccc7;
+        color: #a8071a;
     }
     .header-flag { color: #d97706; font-size: 13px; }
     .diffstat {

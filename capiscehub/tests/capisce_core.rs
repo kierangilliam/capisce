@@ -14,7 +14,7 @@ default_branch = "main"
 globs = ["*.lock", "database/migrations/**"]
 
 [transforms]
-"*.rs" = { preset = "rust-pseudocode" }
+"*.rs" = { preset = "rust" }
 "*.ts" = { script = "transforms/ts.js" }
 "#,
     )
@@ -25,7 +25,7 @@ globs = ["*.lock", "database/migrations/**"]
     assert!(!config.is_viewed_by_default("src/main.rs"));
     assert!(matches!(
         config.transform_for("src/main.rs"),
-        Some(TransformRule::Preset { preset, .. }) if preset == "rust-pseudocode"
+        Some(TransformRule::Preset { preset, .. }) if preset == "rust"
     ));
     assert!(matches!(
         config.transform_for("web/app.ts"),

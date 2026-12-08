@@ -1,3 +1,4 @@
+use app::services::transforms::Transform;
 use app::services::transforms::sandbox::{TransformError, TransformSpec, run_js_transform, run_transform};
 use serde_json::{Map, Value, json};
 
@@ -249,4 +250,16 @@ fn non_ascii_sources_keep_offsets_aligned() {
     let text = text_of(&preset(json!({})), source);
     assert!(text.contains("name = \"héllo 🌍\""), "{text}");
     assert!(text.contains("print(f\"{name} → done\")"), "{text}");
+}
+
+#[test]
+fn the_old_rust_preset_name_still_selects_the_rust_preset() {
+    assert_eq!(
+        Transform::preset("rust-pseudocode", Map::new()),
+        Transform::Preset {
+            name: "rust".to_string(),
+            options: Map::new(),
+        }
+    );
+    assert_eq!(Transform::preset("none", Map::new()), Transform::None);
 }

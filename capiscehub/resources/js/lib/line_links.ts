@@ -1,5 +1,4 @@
-import type { PrintedLine } from './mapper/pretty_printer';
-import type { RenderedFile } from './mapper/rust_to_python';
+import type { PrintedLine, RenderedFile } from './rendered';
 
 export type LineRange = {
     start: number;

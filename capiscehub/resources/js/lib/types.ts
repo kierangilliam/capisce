@@ -1,3 +1,5 @@
+import type { RenderedFile } from './rendered';
+
 export type User = {
     id: number;
     name: string;
@@ -182,6 +184,9 @@ export type BlobResponse = {
     path: string;
     git_ref: string;
     raw: string;
+    /** Output of a text-only `.capisce` transform script. */
     transformed: string | null;
+    /** Server-rendered pseudocode with line mapping and symbols. */
+    rendered: RenderedFile | null;
     transform_error: string | null;
 };

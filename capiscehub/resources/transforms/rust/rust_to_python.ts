@@ -1,4 +1,5 @@
-import type { Node } from 'web-tree-sitter';
+import type { Node } from '../tree';
+import type { RenderedFile, RenderedItem } from '../types';
 import {
     bracketed,
     concat,
@@ -15,33 +16,56 @@ import {
     line,
     mark,
     print_doc,
-    type PrintedLine,
     softline,
     suffix,
     type_ref,
-} from './pretty_printer';
-import { parse_rust } from './rust_parser';
-import { collect_uses, is_type_name, path_doc, type_doc, type Uses } from './rust_types';
+} from '../pretty_printer';
+import { collect_uses, is_type_name, path_doc, type_doc } from './rust_types';
 
-export { load_rust_parser } from './rust_parser';
-
-export type RustItem = {
-    id: number;
-    kind: string;
-    name: string;
-    start_line: number;
-    end_line: number;
-    parent: number | null;
+export type RustOptions = {
+    /** Target line width before groups break across lines. */
+    width: number;
+    /** Extra zero-argument methods to drop as noise (in addition to `clone`, `unwrap`, `into`, ...). */
+    drop_methods: string[];
+    /** Show `name: type` for function parameters; `false` shows only the names. */
+    parameter_types: boolean;
 };
 
-export type RenderedFile = { lines: PrintedLine[]; uses: Uses; items: RustItem[] };
+export const DEFAULT_RUST_OPTIONS: RustOptions = { width: 80, drop_methods: [], parameter_types: true };
+
+/**
+ * The helpers a handler override receives. `fallback()` renders the node with the built-in rule,
+ * so an override can post-process or only handle some cases.
+ */
+export type RustApi = {
+    expression(node: Node): Doc;
+    statements(node: Node): Doc[];
+    type(node: Node | null): Doc;
+    pattern(node: Node | null): Doc;
+    options: RustOptions;
+};
+
+/** Returns a Doc to replace the built-in rendering, or `undefined` to keep it. */
+export type RustHandler = (node: Node, api: RustApi, fallback: () => Doc) => Doc | Doc[] | undefined | null;
+
+/** Overrides keyed by tree-sitter node type. `statements` covers items and statements; `expressions` covers expressions. */
+export type RustHandlers = {
+    statements?: Record<string, RustHandler>;
+    expressions?: Record<string, RustHandler>;
+};
+
+export type RustSettings = {
+    options: RustOptions;
+    handlers: RustHandlers;
+    /** Parses a Rust fragment; macro arguments are re-parsed to render them as code. */
+    parse: (source: string) => Node;
+};
 
 type Mode = { kind: 'plain' } | { kind: 'return' } | { kind: 'assign'; target: Doc };
 type Statement = { doc: Doc; code: boolean };
 type Chain = { head: Doc; links: Doc[]; head_called: boolean };
 type Expr = { doc: Doc; precedence: number; chain?: Chain };
 
-const WIDTH = 80;
 const TERNARY_BRANCH_WIDTH = 40;
 const LITERAL_TYPES: Record<string, (type: string) => boolean> = {
     string_literal: (type) => /^&('\w+)?str$/.test(type),
@@ -141,10 +165,22 @@ const FORMAT_STRING_POSITION: Record<string, number> = {
 const RAISING_MACROS = new Set(['panic', 'bail', 'todo', 'unreachable', 'unimplemented']);
 const PRINTING_MACROS = new Set(['print', 'println', 'eprint', 'eprintln']);
 
-let items: RustItem[] = [];
+let items: RenderedItem[] = [];
+let settings: RustSettings;
+let dropped_methods = DROPPED_METHODS;
+const api: RustApi = {
+    expression: (node) => expression(node).doc,
+    statements: (node) => item_statements(node).map((statement) => statement.doc),
+    type: (node) => type_doc(node),
+    pattern: (node) => pattern_doc(node),
+    get options() {
+        return settings.options;
+    },
+};
 
-export function render_rust(source: string): RenderedFile {
-    const root = parse_rust(source);
+export function render_rust(root: Node, with_settings: RustSettings): RenderedFile {
+    settings = with_settings;
+    dropped_methods = new Set([...DROPPED_METHODS, ...settings.options.drop_methods]);
     items = [];
     const statements = block_statements(root.namedChildren, PLAIN);
     while (statements.at(-1)?.doc === '') statements.pop();
@@ -153,7 +189,7 @@ export function render_rust(source: string): RenderedFile {
             hardline,
             statements.map((statement) => statement.doc),
         ),
-        WIDTH,
+        settings.options.width,
     );
     return { lines, uses: collect_uses(root), items: with_parents(items) };
 }
@@ -208,7 +244,7 @@ function register_item(first: Node, item: Node): number {
     return id;
 }
 
-function with_parents(all: RustItem[]): RustItem[] {
+function with_parents(all: RenderedItem[]): RenderedItem[] {
     return all.map((item) => {
         const containing = all.filter(
             (other) => other.id !== item.id && other.start_line <= item.start_line && other.end_line >= item.end_line,
@@ -216,14 +252,6 @@ function with_parents(all: RustItem[]): RustItem[] {
         const parent = containing.sort((a, b) => a.end_line - a.start_line - (b.end_line - b.start_line))[0];
         return { ...item, parent: parent?.id ?? null };
     });
-}
-
-export function rust_to_python(source: string): string {
-    return (
-        render_rust(source)
-            .lines.map((printed) => printed.text)
-            .join('\n') + '\n'
-    );
 }
 
 function atom(doc: Doc): Expr {
@@ -340,6 +368,24 @@ function find_tail_index(nodes: Node[]): number {
 }
 
 function item_statements(node: Node): Statement[] {
+    return with_statement_handler(node, () => builtin_item_statements(node));
+}
+
+function with_statement_handler(node: Node, builtin: () => Statement[]): Statement[] {
+    const handler = settings.handlers.statements?.[node.type];
+    if (!handler) return builtin();
+    let built: Statement[] | undefined;
+    const fallback = () =>
+        join(
+            hardline,
+            (built ??= builtin()).map((statement) => statement.doc),
+        );
+    const result = handler(node, api, fallback);
+    if (result === undefined || result === null) return built ?? builtin();
+    return (Array.isArray(result) ? result : [result]).map((doc) => code(node, doc));
+}
+
+function builtin_item_statements(node: Node): Statement[] {
     switch (node.type) {
         case 'line_comment':
         case 'block_comment':
@@ -436,7 +482,7 @@ function item_statements(node: Node): Statement[] {
         }
         default:
             if (node.type.endsWith('_item') || node.type === 'ERROR') return [code(node, raw(node))];
-            return expression_statements(node, PLAIN);
+            return builtin_expression_statements(node, PLAIN);
     }
 }
 
@@ -496,7 +542,7 @@ function parameter_doc(parameter: Node): Doc {
     if (parameter.type !== 'parameter') return pattern_doc(parameter);
     const type = parameter.childForFieldName('type');
     const pattern = pattern_doc(parameter.childForFieldName('pattern'));
-    return type ? concat(pattern, ': ', type_doc(type)) : pattern;
+    return type && settings.options.parameter_types ? concat(pattern, ': ', type_doc(type)) : pattern;
 }
 
 function field_statements(body: Node | null): Statement[] {
@@ -609,6 +655,10 @@ function let_else_statements(node: Node, pattern: Node | null, value: Node, othe
 }
 
 function expression_statements(node: Node, mode: Mode): Statement[] {
+    return with_statement_handler(node, () => builtin_expression_statements(node, mode));
+}
+
+function builtin_expression_statements(node: Node, mode: Mode): Statement[] {
     if (mode.kind !== 'plain') {
         const inline = inline_value(node);
         if (inline) return [code(node, with_mode(mode, inline))];
@@ -840,6 +890,16 @@ function expression_or_raw(node: Node | null): Expr {
 }
 
 function expression(node: Node): Expr {
+    const handler = settings.handlers.expressions?.[node.type];
+    if (!handler) return builtin_expression(node);
+    let built: Expr | undefined;
+    const result = handler(node, api, () => (built ??= builtin_expression(node)).doc);
+    if (result === undefined || result === null) return built ?? builtin_expression(node);
+    const doc = Array.isArray(result) ? join(hardline, result) : result;
+    return { doc, precedence: built?.precedence ?? ATOM };
+}
+
+function builtin_expression(node: Node): Expr {
     switch (node.type) {
         case 'identifier':
             return atom(is_type_name(node.text) ? type_ref(node.text, node.text) : node.text);
@@ -1062,7 +1122,7 @@ function call_expression(node: Node): Expr {
 
 function method_call(node: Node, receiver: Node, method: string, args: Node[], generics: Doc): Expr {
     const [first, second] = args;
-    if (args.length === 0 && DROPPED_METHODS.has(method)) return expression(receiver);
+    if (args.length === 0 && dropped_methods.has(method)) return expression(receiver);
     if (method === 'expect') return expression(receiver);
     if (method === 'to_string' && receiver.type === 'string_literal') return atom(receiver.text);
     if (ITERATOR_METHODS.has(method) && args.length === 0 && is_iterated(node)) return expression(receiver);
@@ -1467,7 +1527,7 @@ function props_expression(token_tree: Node): Expr | undefined {
         }
         const key = tokens_text(part.slice(0, arrow)).trim();
         const value_text = tokens_text(part.slice(arrow + 1)).trim();
-        const parsed = parse_rust(`fn __m() { (${value_text}); }`);
+        const parsed = settings.parse(`fn __m() { (${value_text}); }`);
         const paren = parsed.descendantsOfType('parenthesized_expression')[0];
         const value = paren?.namedChildren.find((child) => !is_comment(child));
         if (parsed.hasError || !value) return undefined;
@@ -1480,7 +1540,7 @@ function props_expression(token_tree: Node): Expr | undefined {
 function matches_expression(token_tree: Node): Expr | undefined {
     const [value, pattern] = split_tokens(token_tree.children.slice(1, -1), ',', 2);
     if (!value || !pattern) return undefined;
-    const parsed = parse_rust(`fn __m() { match ${tokens_text(value)} { ${tokens_text(pattern)} => () } }`);
+    const parsed = settings.parse(`fn __m() { match ${tokens_text(value)} { ${tokens_text(pattern)} => () } }`);
     const match = parsed.descendantsOfType('match_expression')[0];
     const arm = parsed.descendantsOfType('match_arm')[0];
     if (parsed.hasError || !match || !arm) return undefined;
@@ -1502,7 +1562,7 @@ type ParsedArguments = { kind: 'arguments'; nodes: Node[]; repeat: boolean } | {
 function parse_macro_arguments(token_tree: Node): ParsedArguments | undefined {
     const inner = macro_inner_text(token_tree);
     if (inner.trim() === '') return { kind: 'arguments', nodes: [], repeat: false };
-    const as_call = parse_rust(`fn __m() { __m(${inner}); }`);
+    const as_call = settings.parse(`fn __m() { __m(${inner}); }`);
     const call_arguments = as_call.descendantsOfType('arguments')[0];
     if (!as_call.hasError && call_arguments) {
         return {
@@ -1511,7 +1571,7 @@ function parse_macro_arguments(token_tree: Node): ParsedArguments | undefined {
             repeat: false,
         };
     }
-    const as_array = parse_rust(`fn __m() { [${inner}]; }`);
+    const as_array = settings.parse(`fn __m() { [${inner}]; }`);
     const array = as_array.descendantsOfType('array_expression')[0];
     if (!as_array.hasError && array) {
         return {
@@ -1520,7 +1580,7 @@ function parse_macro_arguments(token_tree: Node): ParsedArguments | undefined {
             repeat: array.children.some((child) => child.type === ';'),
         };
     }
-    const as_struct = parse_rust(`fn __m() { __S { ${inner} }; }`);
+    const as_struct = settings.parse(`fn __m() { __S { ${inner} }; }`);
     const struct = as_struct.descendantsOfType('struct_expression')[0];
     if (as_struct.hasError || !struct) return undefined;
     const docs = (struct.childForFieldName('body')?.namedChildren ?? []).flatMap((field) => {
@@ -1598,7 +1658,7 @@ function json_value(tokens: Node[]): Doc {
     }
     if (tokens.length === 1 && first.type === 'identifier' && first.text === 'null') return 'None';
     const text = tokens_text(tokens);
-    const parsed = parse_rust(`fn __m() { __m(${text}); }`);
+    const parsed = settings.parse(`fn __m() { __m(${text}); }`);
     const arg = parsed.descendantsOfType('arguments')[0]?.namedChildren[0];
     if (parsed.hasError || !arg) return text;
     return expression(arg).doc;

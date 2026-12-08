@@ -8,7 +8,6 @@
         source_line_for_display_line,
         type LineRange,
     } from '@/lib/line_links';
-    import { load_rust_parser, render_rust, type RenderedFile } from '@/lib/mapper/rust_to_python';
     import { is_markdown_path, render_markdown, type MarkdownAssetContext } from '@/lib/markdown';
     import { highlight_code, peek_highlight } from '@/lib/syntax/highlighter';
     import { detect_language } from '@/lib/syntax/language';
@@ -19,8 +18,6 @@
     import { autofocus, comment_chip, type CommentChipTarget } from '@/lib/comment_chip';
     import AgentCommentHelp from '@/components/AgentCommentHelp.svelte';
     import CommentChip from '@/components/CommentChip.svelte';
-
-    const pseudocode_cache = new Map<string, RenderedFile>();
 
     let {
         blob,
@@ -51,9 +48,6 @@
     let chip = $state<CommentChipTarget | null>(null);
     let draft = $state('');
     let saving = $state(false);
-    let client_rendered = $state<RenderedFile | null>(null);
-    let pseudocode_pending = $state(false);
-    let parser_error = $state<string | null>(null);
     let anchor_source_line = $state<number | null>(null);
     let code_scroll_el = $state<HTMLDivElement | null>(null);
     let last_scrolled_key = '';
@@ -63,7 +57,7 @@
         const path = blob?.path;
         if (path) {
             const initial_lines = untrack(() => selected_lines);
-            const has_transform = untrack(() => Boolean(blob?.transformed));
+            const has_transform = untrack(() => Boolean(blob?.transformed || blob?.rendered));
             show_raw = Boolean(initial_lines && is_markdown_path(path) && !has_transform);
             composing_line = null;
             chip = null;
@@ -73,54 +67,15 @@
     });
 
     $effect(() => {
-        if (selected_lines && blob && is_markdown_path(blob.path) && !blob.transformed) {
+        if (selected_lines && blob && is_markdown_path(blob.path) && !blob.transformed && !blob.rendered) {
             show_raw = true;
         }
     });
 
-    $effect(() => {
-        if (!blob || blob.transformed || !blob.path.endsWith('.rs')) {
-            client_rendered = null;
-            pseudocode_pending = false;
-            parser_error = null;
-            return;
-        }
-        const key = `${blob.git_ref}:${blob.path}`;
-        const cached = pseudocode_cache.get(key);
-        if (cached !== undefined) {
-            client_rendered = cached;
-            pseudocode_pending = false;
-            parser_error = null;
-            return;
-        }
-        let cancelled = false;
-        client_rendered = null;
-        pseudocode_pending = true;
-        parser_error = null;
-        const source = blob.raw;
-        void load_rust_parser()
-            .then(() => {
-                if (cancelled) return;
-                const rendered = render_rust(source);
-                pseudocode_cache.set(key, rendered);
-                client_rendered = rendered;
-                pseudocode_pending = false;
-            })
-            .catch((caught) => {
-                if (!cancelled) {
-                    client_rendered = null;
-                    pseudocode_pending = false;
-                    parser_error = caught instanceof Error ? caught.message : String(caught);
-                }
-            });
-        return () => {
-            cancelled = true;
-        };
-    });
-
-    let using_rust_pseudocode = $derived(Boolean(blob && !show_raw && !blob.transformed && client_rendered));
+    let server_rendered = $derived(blob?.rendered ?? null);
+    let using_rust_pseudocode = $derived(Boolean(blob && !show_raw && server_rendered));
     let effective_transformed = $derived(
-        blob?.transformed ?? (client_rendered ? client_rendered.lines.map((line) => line.text).join('\n') : null),
+        blob?.transformed ?? (server_rendered ? server_rendered.lines.map((line) => line.text).join('\n') : null),
     );
     let is_markdown = $derived(blob ? is_markdown_path(blob.path) && !effective_transformed : false);
     let rendered_markdown = $derived(
@@ -128,8 +83,8 @@
     );
     let displayed = $derived(blob ? (show_raw || !effective_transformed ? blob.raw : effective_transformed) : '');
     let lines = $derived(
-        using_rust_pseudocode && client_rendered
-            ? client_rendered.lines.map((line) => line.text)
+        using_rust_pseudocode && server_rendered
+            ? server_rendered.lines.map((line) => line.text)
             : displayed
               ? displayed.split('\n')
               : [],
@@ -163,8 +118,8 @@
 
     let highlighted_range = $derived.by((): LineRange | null => {
         if (!selected_lines || !blob || lines.length === 0) return null;
-        if (using_rust_pseudocode && client_rendered) {
-            return map_source_range_to_display(selected_lines, client_rendered);
+        if (using_rust_pseudocode && server_rendered) {
+            return map_source_range_to_display(selected_lines, server_rendered);
         }
         return clamp_line_range(selected_lines, lines.length);
     });
@@ -174,10 +129,9 @@
         const range = highlighted_range;
         const raw_mode = show_raw;
         const rust_mode = using_rust_pseudocode;
-        const pending = pseudocode_pending;
         const markdown_preview = is_markdown && !raw_mode;
 
-        if (!path || !range || pending || markdown_preview) return;
+        if (!path || !range || markdown_preview) return;
         const scroll_key = `${path}:${raw_mode ? 'raw' : rust_mode ? 'pseudo' : 'text'}:${range.start}-${range.end}`;
         if (scroll_key === last_scrolled_key) return;
         last_scrolled_key = scroll_key;
@@ -198,7 +152,7 @@
     }
 
     function line_source_number(display_line: number): number {
-        return using_rust_pseudocode ? source_line_for_display_line(display_line, client_rendered) : display_line;
+        return using_rust_pseudocode ? source_line_for_display_line(display_line, server_rendered) : display_line;
     }
 
     function handle_line_click(event: MouseEvent, display_line: number) {
@@ -289,8 +243,6 @@
     {/if}
     {#if blob.transform_error}
         <p class="note error">Transform error: {blob.transform_error}</p>
-    {:else if parser_error}
-        <p class="note error">Pseudocode parser error: {parser_error}</p>
     {/if}
     {#if is_markdown && !show_raw}
         <div class="markdown-scroll">

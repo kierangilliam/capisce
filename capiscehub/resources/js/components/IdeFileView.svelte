@@ -7,7 +7,7 @@
         type SymbolInfo,
     } from '@/lib/diff';
     import { highlight_line } from '@/lib/highlight';
-    import type { RenderedFile } from '@/lib/mapper/rust_to_python';
+    import type { RenderedFile } from '@/lib/rendered';
     import { relative_time } from '@/lib/scroll';
     import { highlight_code, peek_highlight } from '@/lib/syntax/highlighter';
     import { detect_language } from '@/lib/syntax/language';

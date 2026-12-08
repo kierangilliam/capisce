@@ -8,7 +8,7 @@ use crate::services::github_client::{
     self, GitHubApiError, GitHubPullDetail, GitHubPullFile, GitHubPullRequest, GitHubRepository,
     GitHubUserRepository, TreeEntry,
 };
-use crate::services::transform_sandbox::run_js_transform;
+use crate::services::transforms::{self, Transform, rendered::RenderedFile};
 
 const METADATA_TTL: Duration = Duration::from_secs(60);
 const IMMUTABLE_TTL: Duration = Duration::from_secs(60 * 60 * 24);
@@ -46,7 +46,11 @@ pub struct CachedBlob {
     pub path: String,
     pub git_ref: String,
     pub raw: String,
+    /// Output of a text-only transform script.
     pub transformed: Option<String>,
+    /// Structured pseudocode (lines mapped to source lines, symbols, items).
+    #[serde(default)]
+    pub rendered: Option<RenderedFile>,
     pub transform_error: Option<String>,
 }
 
@@ -98,7 +102,7 @@ pub fn key_for_rendered_blob(
 ) -> String {
     let path_hash = &github_client::sha256_hex(path)[..24];
     format!(
-        "v4:gh:{}:blob:{}:{git_ref}:{path_hash}",
+        "v5:gh:{}:blob:{}:{git_ref}:{path_hash}",
         scope.key_segment(),
         repo_hash(owner, name)
     )
@@ -341,86 +345,17 @@ pub async fn read_rendered_blob(
         return Ok(None);
     };
 
-    let mut transformed = None;
-    let mut transform_error = None;
-    let mut lookup_failed = false;
-
-    // Walk from nearest ancestor directory to repo root, preferring `.capisce/hub/config.toml`
-    // (with `.capisce/config.toml` as fallback).
-    let mut candidate_dirs: Vec<String> = Vec::new();
-    let mut current_dir = path.rsplit_once('/').map(|(dir, _)| dir);
-    while let Some(dir) = current_dir {
-        candidate_dirs.push(dir.to_string());
-        current_dir = dir.rsplit_once('/').map(|(parent, _)| parent);
-    }
-    candidate_dirs.push(String::new());
-
-    'search: for base_dir in candidate_dirs {
-        for config_subdir in [".capisce/hub", ".capisce"] {
-            let config_path = if base_dir.is_empty() {
-                format!("{config_subdir}/config.toml")
-            } else {
-                format!("{base_dir}/{config_subdir}/config.toml")
-            };
-
-            if config_paths
-                .as_ref()
-                .is_some_and(|paths| !paths.contains(&config_path))
-            {
-                continue;
-            }
-
-            let toml_text = match read_file(scope, token, owner, name, git_ref, &config_path).await {
-                Ok(Some(text)) => text,
-                Ok(None) => continue,
-                Err(error) => {
-                    tracing::warn!(owner, name, git_ref, config_path, error = %error, "Failed to read capisce config");
-                    lookup_failed = true;
-                    break 'search;
-                }
-            };
-
-            let Ok(config) = CompiledCapisceConfig::parse(&toml_text) else {
-                break 'search;
-            };
-
-            let relative_path = if base_dir.is_empty() {
-                path
-            } else {
-                path.strip_prefix(&format!("{base_dir}/")).unwrap_or(path)
-            };
-
-            if let Some(TransformRule::Script { script }) =
-                config.transform_for(relative_path).or_else(|| config.transform_for(path))
-            {
-                let clean_script = script.trim_start_matches('/');
-                let script_path = if base_dir.is_empty() {
-                    format!("{config_subdir}/{clean_script}")
-                } else {
-                    format!("{base_dir}/{config_subdir}/{clean_script}")
-                };
-                match read_file(scope, token, owner, name, git_ref, &script_path).await {
-                    Ok(Some(js_source)) => match run_js_transform(&js_source, &raw, path) {
-                        Ok(output) => transformed = Some(output.text),
-                        Err(error) => transform_error = Some(error.to_string()),
-                    },
-                    Ok(None) => {}
-                    Err(error) => {
-                        tracing::warn!(owner, name, git_ref, script_path, error = %error, "Failed to read capisce transform script");
-                        lookup_failed = true;
-                    }
-                }
-            }
-            break 'search;
-        }
-    }
+    let (transform, lookup_failed) =
+        find_transform(scope, token, owner, name, git_ref, path, config_paths.as_deref()).await;
+    let result = transforms::render_cached(&raw, path, &transform).await;
 
     let blob = CachedBlob {
         path: path.to_string(),
         git_ref: git_ref.to_string(),
         raw,
-        transformed,
-        transform_error,
+        transformed: result.text,
+        rendered: result.rendered,
+        transform_error: result.error,
     };
 
     let ttl = if blob.transform_error.is_some() || lookup_failed {
@@ -431,6 +366,105 @@ pub async fn read_rendered_blob(
     let _ = cache::put(&key, &blob, ttl).await;
 
     Ok(Some(blob))
+}
+
+/// Finds the transform for `path` from the nearest `.capisce/hub/config.toml` (or `.capisce/config.toml`),
+/// walking from the file's directory up to the repository root.
+pub async fn load_transform(
+    scope: CacheScope,
+    token: Option<&str>,
+    owner: &str,
+    name: &str,
+    git_ref: &str,
+    path: &str,
+) -> Transform {
+    let config_paths = config_paths_at(scope, token, owner, name, git_ref).await;
+    find_transform(scope, token, owner, name, git_ref, path, config_paths.as_deref())
+        .await
+        .0
+}
+
+/// `config_paths`, when known, skips configs that don't exist at this commit. The flag is true when a
+/// config or script read failed transiently, so the caller can avoid caching the fallback for long.
+async fn find_transform(
+    scope: CacheScope,
+    token: Option<&str>,
+    owner: &str,
+    name: &str,
+    git_ref: &str,
+    path: &str,
+    config_paths: Option<&[String]>,
+) -> (Transform, bool) {
+    let mut candidate_dirs: Vec<String> = Vec::new();
+    let mut current_dir = path.rsplit_once('/').map(|(dir, _)| dir);
+    while let Some(dir) = current_dir {
+        candidate_dirs.push(dir.to_string());
+        current_dir = dir.rsplit_once('/').map(|(parent, _)| parent);
+    }
+    candidate_dirs.push(String::new());
+
+    for base_dir in candidate_dirs {
+        for config_subdir in [".capisce/hub", ".capisce"] {
+            let config_path = if base_dir.is_empty() {
+                format!("{config_subdir}/config.toml")
+            } else {
+                format!("{base_dir}/{config_subdir}/config.toml")
+            };
+
+            if config_paths.is_some_and(|paths| !paths.contains(&config_path)) {
+                continue;
+            }
+
+            let toml_text = match read_file(scope, token, owner, name, git_ref, &config_path).await {
+                Ok(Some(text)) => text,
+                Ok(None) => continue,
+                Err(error) => {
+                    tracing::warn!(owner, name, git_ref, config_path, error = %error, "Failed to read capisce config");
+                    return (Transform::default_for_path(path), true);
+                }
+            };
+
+            let Ok(config) = CompiledCapisceConfig::parse(&toml_text) else {
+                return (Transform::default_for_path(path), false);
+            };
+
+            let relative_path = if base_dir.is_empty() {
+                path
+            } else {
+                path.strip_prefix(&format!("{base_dir}/")).unwrap_or(path)
+            };
+
+            return match config.transform_for(relative_path).or_else(|| config.transform_for(path)) {
+                Some(TransformRule::Preset { preset, options }) => (Transform::preset(preset, options.clone()), false),
+                Some(TransformRule::Script { script, options }) => {
+                    let clean_script = script.trim_start_matches('/');
+                    let script_path = if base_dir.is_empty() {
+                        format!("{config_subdir}/{clean_script}")
+                    } else {
+                        format!("{base_dir}/{config_subdir}/{clean_script}")
+                    };
+                    match read_file(scope, token, owner, name, git_ref, &script_path).await {
+                        Ok(Some(source)) => (
+                            Transform::Script {
+                                path: script_path,
+                                source,
+                                options: options.clone(),
+                            },
+                            false,
+                        ),
+                        Ok(None) => (Transform::default_for_path(path), false),
+                        Err(error) => {
+                            tracing::warn!(owner, name, git_ref, script_path, error = %error, "Failed to read capisce transform script");
+                            (Transform::default_for_path(path), true)
+                        }
+                    }
+                }
+                None => (Transform::default_for_path(path), false),
+            };
+        }
+    }
+
+    (Transform::default_for_path(path), false)
 }
 
 /// The capisce config files present at a commit, so a blob only fetches configs that exist instead of

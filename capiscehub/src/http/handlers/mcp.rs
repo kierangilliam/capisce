@@ -3,8 +3,13 @@ use laravel::prelude::*;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::models::{AgentToken, Comment, Repository};
-use crate::services::github_client::sha256_hex;
+use crate::http::handlers::repository_blobs;
+use crate::models::{AgentToken, Comment, Repository, User};
+use crate::services::github_auth::GitHubSession;
+use crate::services::github_cache::{self, CacheScope};
+use crate::services::github_client::{GitHubApiError, sha256_hex};
+use crate::services::transforms::syntax::SyntaxLanguage;
+use crate::services::transforms::{self, Transform, TransformResult};
 
 #[derive(Debug, Deserialize)]
 struct JsonRpcRequest {
@@ -107,6 +112,34 @@ fn tool_definitions() -> Value {
                 },
                 "required": ["comment_id"]
             }
+        },
+        {
+            "name": "transform_snippet",
+            "description": "Render a piece of source code as readable pseudocode (Rust becomes Python-like pseudocode with lifetimes, borrows, clones, and unwraps stripped). Use it when showing or explaining code to the user and a readable version would help more than the raw source: a single function, a few statements, an impl block, or a whole file all work. Pass `repository` (and optionally `ref`) to apply that repository's `.capisce/config.toml` transform rules and options; otherwise the built-in preset for the language is used. The result's `line_map` gives, for each pseudocode line, the 1-based line of `code` it came from (0 = none), so you can cite original lines.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "code": { "type": "string", "description": "Source code to render; fragments are fine." },
+                    "language": { "type": "string", "description": "Language of the code, e.g. \"rust\". Optional when `path` is given." },
+                    "path": { "type": "string", "description": "File path the code comes from; picks the language and the repository's transform rule." },
+                    "repository": { "type": "string", "description": "owner/name whose `.capisce` transform configuration should apply." },
+                    "ref": { "type": "string", "description": "Branch, tag, or commit for the repository configuration (defaults to the default branch)." }
+                },
+                "required": ["code"]
+            }
+        },
+        {
+            "name": "transform_file",
+            "description": "Fetch a repository file rendered as pseudocode with the repository's transform configuration (the same rendering Capisce Hub shows). Use it to read or show a file in readable form; results for a commit are cached. Returns the pseudocode, a `line_map` from pseudocode lines to source lines, and the declared items (functions, types, impls) with their source line ranges.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "repository": { "type": "string", "description": "owner/name" },
+                    "ref": { "type": "string", "description": "Branch, tag, or commit (defaults to the default branch)." },
+                    "path": { "type": "string", "description": "File path within the repository." }
+                },
+                "required": ["repository", "path"]
+            }
         }
     ])
 }
@@ -122,6 +155,8 @@ async fn call_tool(user_id: u64, params: &Value) -> Result<Value, String> {
         "list_comments" => tool_list_comments(user_id, &args).await?,
         "reply_to_comment" => tool_reply_to_comment(user_id, &args).await?,
         "resolve_comment" => tool_resolve_comment(user_id, &args).await?,
+        "transform_snippet" => tool_transform_snippet(user_id, &args).await?,
+        "transform_file" => tool_transform_file(user_id, &args).await?,
         other => return Err(format!("unknown tool: {other}")),
     };
 
@@ -256,4 +291,132 @@ async fn tool_resolve_comment(user_id: u64, args: &Value) -> Result<Value, Strin
     .map_err(|error| error.to_string())?;
 
     Ok(json!({ "resolved": comment }))
+}
+
+struct VisibleRepository {
+    session: GitHubSession,
+    scope: CacheScope,
+    owner: String,
+    name: String,
+    git_ref: String,
+}
+
+/// Opens `owner/name` with the token owner's GitHub access, the same check the blob endpoint makes.
+async fn visible_repository(user_id: u64, slug: &str, git_ref: Option<&str>) -> Result<VisibleRepository, String> {
+    let (owner, name) = slug
+        .split_once('/')
+        .filter(|(owner, name)| !owner.is_empty() && !name.is_empty())
+        .ok_or("repository must look like owner/name")?;
+    let user = User::find(user_id).await.map_err(|error| error.to_string())?;
+    let mut session = GitHubSession::from_user(user).await;
+    let not_visible = || format!("repository {slug} not found or not accessible");
+    let scope = repository_blobs::resolve_scope(&mut session, owner, name)
+        .await
+        .map_err(|_| not_visible())?;
+    let git_ref = match git_ref.filter(|value| !value.is_empty()) {
+        Some(git_ref) => git_ref.to_string(),
+        None => github_cache::get_repository(session.token(), session.user_id(), owner, name)
+            .await
+            .ok()
+            .flatten()
+            .map_or_else(|| "main".to_string(), |repo| repo.default_branch),
+    };
+    Ok(VisibleRepository {
+        session,
+        scope,
+        owner: owner.to_string(),
+        name: name.to_string(),
+        git_ref,
+    })
+}
+
+fn rendered_payload(result: &TransformResult) -> Value {
+    match (&result.rendered, &result.text) {
+        (Some(rendered), _) => json!({
+            "pseudocode": rendered.text(),
+            "line_map": rendered.lines.iter().map(|line| line.source_line).collect::<Vec<_>>(),
+            "items": rendered.items.iter().map(|item| json!({
+                "kind": item.kind,
+                "name": item.name,
+                "start_line": item.start_line,
+                "end_line": item.end_line,
+            })).collect::<Vec<_>>(),
+        }),
+        (None, Some(text)) => json!({ "pseudocode": text, "line_map": null }),
+        (None, None) => json!({ "pseudocode": null, "line_map": null }),
+    }
+}
+
+async fn tool_transform_snippet(user_id: u64, args: &Value) -> Result<Value, String> {
+    let code = args.get("code").and_then(Value::as_str).ok_or("missing code")?;
+    let path = match (
+        args.get("path").and_then(Value::as_str),
+        args.get("language").and_then(Value::as_str),
+    ) {
+        (Some(path), _) if !path.is_empty() => path.to_string(),
+        (_, Some(language)) => {
+            let language = SyntaxLanguage::from_name(language).ok_or_else(|| {
+                let supported: Vec<&str> = SyntaxLanguage::ALL.iter().map(|language| language.name()).collect();
+                format!("unsupported language {language:?}; supported: {}", supported.join(", "))
+            })?;
+            format!("snippet.{}", language.extension())
+        }
+        _ => return Err("pass `language` or `path`".to_string()),
+    };
+
+    let transform = match args.get("repository").and_then(Value::as_str) {
+        Some(slug) => {
+            let mut repo = visible_repository(user_id, slug, args.get("ref").and_then(Value::as_str)).await?;
+            let mut scope = repo.scope;
+            let (owner, name, git_ref, path) = (&repo.owner, &repo.name, &repo.git_ref, &path);
+            repo.session
+                .call_scoped(&mut scope, |scope, token| async move {
+                    Ok::<_, GitHubApiError>(
+                        github_cache::load_transform(scope, token.as_deref(), owner, name, git_ref, path).await,
+                    )
+                })
+                .await
+                .map_err(|error| error.to_string())?
+        }
+        None => Transform::default_for_path(&path),
+    };
+    if transform == Transform::None {
+        return Err(format!("no transform applies to {path}"));
+    }
+
+    let result = transforms::render_snippet(code, &path, &transform).await;
+    if let Some(error) = result.error {
+        return Err(format!("transform failed: {error}"));
+    }
+    let mut payload = rendered_payload(&result);
+    payload["path"] = json!(path);
+    Ok(payload)
+}
+
+async fn tool_transform_file(user_id: u64, args: &Value) -> Result<Value, String> {
+    let slug = args
+        .get("repository")
+        .and_then(Value::as_str)
+        .ok_or("missing repository")?;
+    let path = args
+        .get("path")
+        .and_then(Value::as_str)
+        .filter(|path| !path.is_empty())
+        .ok_or("missing path")?;
+    let mut repo = visible_repository(user_id, slug, args.get("ref").and_then(Value::as_str)).await?;
+    let blob = repository_blobs::read_visible_blob(&mut repo.session, &repo.owner, &repo.name, &repo.git_ref, path)
+        .await
+        .map_err(|_| format!("{path} not found at {} in {slug}", repo.git_ref))?;
+
+    let result = TransformResult {
+        rendered: blob.rendered,
+        text: blob.transformed,
+        error: blob.transform_error.clone(),
+    };
+    let mut payload = rendered_payload(&result);
+    payload["repository"] = json!(slug);
+    payload["ref"] = json!(repo.git_ref);
+    payload["path"] = json!(path);
+    payload["transform_error"] = json!(blob.transform_error);
+    Ok(payload)
 }

@@ -1,0 +1,177 @@
+use std::sync::OnceLock;
+use std::time::{Duration, Instant};
+
+use rquickjs::{Context, Ctx, Exception, Function, Object, Runtime, TypedArray};
+use serde::Serialize;
+use thiserror::Error;
+
+use crate::services::transforms::rendered::RenderedFile;
+use crate::services::transforms::syntax::{SyntaxLanguage, parse_flat};
+
+/// Built-in presets plus the plugin runtime, bundled from `resources/transforms/`.
+pub const RUNTIME_BUNDLE: &str = include_str!("runtime.bundle.js");
+
+const MAX_MEMORY_BYTES: usize = 64 * 1024 * 1024;
+const MAX_STACK_BYTES: usize = 4 * 1024 * 1024;
+const MAX_EXECUTION_TIME: Duration = Duration::from_secs(2);
+/// Larger sources are shown raw; QuickJS renders roughly 20 lines per millisecond.
+pub const MAX_SOURCE_BYTES: usize = 1024 * 1024;
+
+#[derive(Debug, Error)]
+pub enum TransformError {
+    #[error("could not start the transform sandbox: {0}")]
+    Runtime(String),
+    #[error("transform script failed: {0}")]
+    Execution(String),
+    #[error("file is too large to transform ({0} bytes)")]
+    TooLarge(usize),
+}
+
+/// What to run: a built-in preset, a repository script, or both (a script extending a preset).
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct TransformSpec<'a> {
+    pub preset: Option<&'a str>,
+    pub options: serde_json::Map<String, serde_json::Value>,
+    #[serde(skip)]
+    pub script: Option<&'a str>,
+    pub snippet: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct TransformOutput {
+    /// Structured rendering with line mapping and symbols, when the transform produced one.
+    pub rendered: Option<RenderedFile>,
+    /// Plain text output from text-only transforms.
+    pub text: Option<String>,
+}
+
+#[derive(Serialize)]
+struct Request<'a> {
+    source: &'a str,
+    path: &'a str,
+    language: Option<&'static str>,
+    preset: Option<&'a str>,
+    options: &'a serde_json::Map<String, serde_json::Value>,
+    has_script: bool,
+    snippet: bool,
+}
+
+#[derive(serde::Deserialize)]
+struct Response {
+    rendered: Option<RenderedFile>,
+    text: Option<String>,
+}
+
+/// Runs a legacy text-only script (`transform(source, path) -> string`) or any plugin script.
+pub fn run_js_transform(script: &str, source: &str, path: &str) -> Result<TransformOutput, TransformError> {
+    run_transform(
+        source,
+        path,
+        &TransformSpec {
+            script: Some(script),
+            ..TransformSpec::default()
+        },
+    )
+}
+
+pub fn run_transform(source: &str, path: &str, spec: &TransformSpec) -> Result<TransformOutput, TransformError> {
+    if source.len() > MAX_SOURCE_BYTES {
+        return Err(TransformError::TooLarge(source.len()));
+    }
+    let runtime = Runtime::new().map_err(|error| TransformError::Runtime(error.to_string()))?;
+    runtime.set_memory_limit(MAX_MEMORY_BYTES);
+    runtime.set_max_stack_size(MAX_STACK_BYTES);
+    let started = Instant::now();
+    runtime.set_interrupt_handler(Some(Box::new(move || started.elapsed() > MAX_EXECUTION_TIME)));
+
+    let context = Context::full(&runtime).map_err(|error| TransformError::Runtime(error.to_string()))?;
+    context.with(|ctx| {
+        install_host(&ctx).map_err(|error| TransformError::Runtime(error.to_string()))?;
+        ctx.eval::<(), _>(RUNTIME_BUNDLE)
+            .map_err(|error| TransformError::Runtime(describe(&ctx, error)))?;
+        if let Some(script) = spec.script {
+            ctx.eval::<(), _>(script)
+                .map_err(|error| TransformError::Execution(describe(&ctx, error)))?;
+        }
+
+        let request = serde_json::to_string(&Request {
+            source,
+            path,
+            language: SyntaxLanguage::for_path(path).map(SyntaxLanguage::name),
+            preset: spec.preset,
+            options: &spec.options,
+            has_script: spec.script.is_some(),
+            snippet: spec.snippet,
+        })
+        .map_err(|error| TransformError::Runtime(error.to_string()))?;
+
+        let run: Function = ctx
+            .globals()
+            .get::<_, Object>("capisce")
+            .and_then(|capisce| capisce.get("run"))
+            .map_err(|error| TransformError::Runtime(describe(&ctx, error)))?;
+        let response: String = run
+            .call((request,))
+            .map_err(|error| TransformError::Execution(describe(&ctx, error)))?;
+        let response: Response = serde_json::from_str(&response)
+            .map_err(|error| TransformError::Execution(format!("transform returned an invalid result: {error}")))?;
+        Ok(TransformOutput {
+            rendered: response.rendered,
+            text: response.text,
+        })
+    })
+}
+
+fn install_host<'js>(ctx: &Ctx<'js>) -> rquickjs::Result<()> {
+    let host = Object::new(ctx.clone())?;
+    let languages = Object::new(ctx.clone())?;
+    for language in SyntaxLanguage::ALL {
+        let (kinds, fields) = grammar_names(language);
+        let entry = Object::new(ctx.clone())?;
+        entry.set("kinds", kinds.clone())?;
+        entry.set("fields", fields.clone())?;
+        languages.set(language.name(), entry)?;
+    }
+    host.set("languages", languages)?;
+    host.set("parse", Function::new(ctx.clone(), host_parse)?)?;
+    ctx.globals().set("__host", host)
+}
+
+fn host_parse<'js>(ctx: Ctx<'js>, language: String, source: String) -> rquickjs::Result<TypedArray<'js, i32>> {
+    let Some(language) = SyntaxLanguage::from_name(&language) else {
+        return Err(Exception::throw_message(
+            &ctx,
+            &format!("no grammar for language \"{language}\""),
+        ));
+    };
+    if source.len() > MAX_SOURCE_BYTES {
+        return Err(Exception::throw_message(&ctx, "source is too large to parse"));
+    }
+    TypedArray::new(ctx, parse_flat(language, &source))
+}
+
+fn grammar_names(language: SyntaxLanguage) -> &'static (Vec<String>, Vec<String>) {
+    static RUST: OnceLock<(Vec<String>, Vec<String>)> = OnceLock::new();
+    match language {
+        SyntaxLanguage::Rust => RUST.get_or_init(|| (language.kind_names(), language.field_names())),
+    }
+}
+
+/// Turns a pending JS exception into a readable message (QuickJS errors otherwise read "Exception generated by QuickJS").
+fn describe(ctx: &Ctx, error: rquickjs::Error) -> String {
+    if !matches!(error, rquickjs::Error::Exception) {
+        return error.to_string();
+    }
+    let caught = ctx.catch();
+    if let Some(exception) = caught.as_exception() {
+        let message = exception.message().unwrap_or_default();
+        return match exception.stack() {
+            Some(stack) if !stack.trim().is_empty() => format!("{message}\n{}", stack.trim_end()),
+            _ => message,
+        };
+    }
+    caught
+        .as_string()
+        .and_then(|text| text.to_string().ok())
+        .unwrap_or_else(|| "uncaught exception".to_string())
+}

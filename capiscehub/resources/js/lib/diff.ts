@@ -1,6 +1,5 @@
 import { createTwoFilesPatch, diffLines } from 'diff';
-import type { PrintedLine, RefKind } from './mapper/pretty_printer';
-import type { RenderedFile, RustItem } from './mapper/rust_to_python';
+import type { PrintedLine, RefKind, RenderedFile, RustItem } from './rendered';
 
 export type DiffLine = {
     kind: 'hunk' | 'add' | 'del' | 'context';

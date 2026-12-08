@@ -63,6 +63,7 @@ async fn public_blob_endpoint_serves_cached_transformed_blob_without_session_err
         git_ref: sha.to_string(),
         raw: "pub fn answer() -> u32 { 42 }".to_string(),
         transformed: Some("fn answer(): return 42".to_string()),
+        rendered: None,
         transform_error: None,
     };
     cache::put(

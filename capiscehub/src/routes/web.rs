@@ -21,6 +21,7 @@ pub fn routes(route: &mut Router) {
         route.get("/github/{owner}/{name}/blob", repository_blobs::show_by_slug);
         route.get("/github/{owner}/{name}/raw", repository_blobs::raw_by_slug);
         route.post("/github/{owner}/{name}/pull/{number}/viewed", repositories::pull_mark_viewed);
+        route.get("/github/{owner}/{name}/pull/{number}/merge", pull_merges::show);
         route.post("/github/{owner}/{name}/pull/{number}/merge", pull_merges::store);
         route.get("/github/{owner}/{name}/pull/{number}/comments", repositories::pull_comments_index);
         route.post("/github/{owner}/{name}/pull/{number}/comments", repositories::pull_comments_store);

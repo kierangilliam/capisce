@@ -1,10 +1,17 @@
+use std::time::Duration;
+
 use laravel::prelude::*;
 use serde::Serialize;
 
+use crate::http::handlers::repositories::{PullStack, detect_pull_stack};
 use crate::models::User;
 use crate::services::github_auth::GitHubSession;
 use crate::services::github_cache;
-use crate::services::github_client::{self, GitHubApiError, PullMergeOutcome};
+use crate::services::github_client::{self, GitHubApiError, GitHubPullDetail};
+use crate::services::pull_merging::{self, MergeResult, PullMergeRequest};
+
+/// How long a merge request waits for GitHub's asynchronous merge before answering "pending".
+const ASYNC_MERGE_WAIT: Duration = Duration::from_secs(8);
 
 #[laravel::input]
 #[validate(authenticated)]
@@ -13,12 +20,54 @@ pub struct MergePull {
     pub merge_method: String,
     #[validate(required)]
     pub sha: String,
+    /// The base branch the user saw; GitHub retargets stacked pull requests when their base merges.
+    pub base_ref: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
 pub struct PullMerge {
     pub merged: bool,
     pub sha: String,
+    /// `merged`, `enqueued` (in GitHub's merge queue), or `pending` (GitHub is still merging).
+    pub status: &'static str,
+}
+
+/// The pull request's mergeability straight from GitHub, so the page can notice that GitHub
+/// rebased or retargeted it (for example after the stack below it merged) since it loaded.
+#[derive(Debug, Serialize)]
+pub struct PullMergeState {
+    pub state: String,
+    pub merged: bool,
+    pub draft: bool,
+    pub mergeable: Option<bool>,
+    pub mergeable_state: Option<String>,
+    pub head_sha: String,
+    pub base_ref: String,
+    pub stack: Option<PullStack>,
+}
+
+pub async fn show(
+    Params((owner, name, number)): Params<(String, String, u64)>,
+    Authenticated(user): Authenticated<User>,
+) -> laravel::Result<Json<PullMergeState>> {
+    let session = GitHubSession::from_user(Some(user)).await;
+    let token = session.token().map(str::to_string);
+    let pull = fetch_pull(token.as_deref(), &owner, &name, number).await?;
+    let open_pulls = github_client::list_pulls(token.as_deref(), &owner, &name, "open")
+        .await
+        .unwrap_or_default();
+    github_cache::forget_pull(session.user_id(), &owner, &name, number).await;
+
+    Ok(Json(PullMergeState {
+        stack: detect_pull_stack(&pull, &open_pulls),
+        state: pull.state,
+        merged: pull.merged,
+        draft: pull.draft,
+        mergeable: pull.mergeable,
+        mergeable_state: pull.mergeable_state,
+        head_sha: pull.head_sha,
+        base_ref: pull.base_ref,
+    }))
 }
 
 pub async fn store(
@@ -26,35 +75,104 @@ pub async fn store(
     Authenticated(user): Authenticated<User>,
     Valid(input): Valid<MergePull>,
 ) -> laravel::Result<Json<PullMerge>> {
-    let mut session = GitHubSession::from_user(Some(user)).await;
-    if !session.using_user_token() {
+    let session = GitHubSession::from_user(Some(user)).await;
+    let Some(token) = session
+        .token()
+        .filter(|_| session.using_user_token())
+        .map(str::to_string)
+    else {
         return Err(laravel::abort_with(403, "Connect GitHub to merge pull requests."));
+    };
+    let forget = || github_cache::forget_pull(session.user_id(), &owner, &name, number);
+
+    // The page's copy can be up to a minute old; never merge on it.
+    let pull = fetch_pull(Some(&token), &owner, &name, number).await?;
+    if pull.merged {
+        forget().await;
+        return Ok(Json(PullMerge {
+            merged: true,
+            sha: String::new(),
+            status: "merged",
+        }));
+    }
+    if pull.state != "open" {
+        forget().await;
+        return Err(laravel::abort_with(422, "This pull request is closed."));
+    }
+    if pull.head_sha != input.sha {
+        forget().await;
+        return Err(laravel::abort_with(
+            409,
+            "GitHub has a newer head for this pull request than the one you reviewed (new commits, or GitHub rebased it after its base merged). Reload and review before merging.",
+        ));
+    }
+    if let Some(base_ref) = input.base_ref.as_deref()
+        && base_ref != pull.base_ref
+    {
+        forget().await;
+        return Err(laravel::abort_with(
+            409,
+            format!(
+                "This pull request now targets {} instead of {base_ref} (GitHub retargets stacked pull requests when their base merges). Reload and review before merging.",
+                pull.base_ref
+            ),
+        ));
     }
 
-    let outcome = session
-        .call_authenticated(|token| {
-            let owner = owner.clone();
-            let name = name.clone();
-            let merge_method = input.merge_method.clone();
-            let sha = input.sha.clone();
-            async move { github_client::merge_pull(&token, &owner, &name, number, &merge_method, &sha).await }
-        })
-        .await;
+    let native_stack = match github_client::get_pull_stack(&token, &owner, &name, number).await {
+        Ok(stack) => stack,
+        Err(GitHubApiError::Status(401)) => return Err(session_expired()),
+        Err(err) => {
+            tracing::info!(owner = %owner, name = %name, number, error = %err, "Could not read native stack; merging as a single pull request");
+            None
+        }
+    };
+    if let Some(stack) = &native_stack {
+        let below = stack.unmerged_below(number);
+        if !below.is_empty() {
+            let list = below.iter().map(|n| format!("#{n}")).collect::<Vec<_>>().join(", ");
+            return Err(laravel::abort_with(
+                422,
+                format!(
+                    "This pull request is stacked on {list}, which aren't merged yet. Use “Merge stack up to here” to merge them together."
+                ),
+            ));
+        }
+    }
 
-    match outcome {
-        Ok(PullMergeOutcome::Merged { sha }) => {
-            github_cache::forget_pull(session.user_id(), &owner, &name, number).await;
-            Ok(Json(PullMerge { merged: true, sha }))
-        }
-        Ok(PullMergeOutcome::Rejected { status, message }) => {
+    let request = PullMergeRequest {
+        token: &token,
+        owner: &owner,
+        name: &name,
+        number,
+        merge_method: &input.merge_method,
+        head_sha: &input.sha,
+    };
+    let result = pull_merging::merge(&request, native_stack.is_some(), ASYNC_MERGE_WAIT).await;
+    forget().await;
+
+    match result {
+        Ok(MergeResult::Merged { sha }) => Ok(Json(PullMerge {
+            merged: true,
+            sha,
+            status: "merged",
+        })),
+        Ok(MergeResult::Enqueued) => Ok(Json(PullMerge {
+            merged: false,
+            sha: String::new(),
+            status: "enqueued",
+        })),
+        Ok(MergeResult::Pending) => Ok(Json(PullMerge {
+            merged: false,
+            sha: String::new(),
+            status: "pending",
+        })),
+        Ok(MergeResult::Rejected { status, message }) => {
             tracing::info!(owner = %owner, name = %name, number, status, message = %message, "GitHub rejected pull request merge");
-            github_cache::forget_pull(session.user_id(), &owner, &name, number).await;
-            Err(rejection(status, &message))
+            let text = pull_merging::describe_rejection(status, &message, pull.mergeable.is_none());
+            Err(laravel::abort_with(rejection_status(status), text))
         }
-        Err(GitHubApiError::Status(401)) => Err(laravel::abort_with(
-            401,
-            "Your GitHub session expired. Reconnect GitHub and try again.",
-        )),
+        Err(GitHubApiError::Status(401)) => Err(session_expired()),
         Err(err) => {
             tracing::warn!(owner = %owner, name = %name, number, error = %err, "Failed to merge pull request");
             Err(laravel::abort_with(502, "GitHub could not be reached. Try again."))
@@ -62,26 +180,28 @@ pub async fn store(
     }
 }
 
-fn rejection(status: u16, github_message: &str) -> laravel::Error {
-    match status {
-        405 => laravel::abort_with(422, with_detail("This pull request can't be merged", github_message)),
-        409 => laravel::abort_with(
-            409,
-            "The head branch changed since this page loaded. Reload and review the new commits before merging.",
-        ),
-        403 | 404 => laravel::abort_with(
-            403,
-            "You don't have permission to merge pull requests in this repository.",
-        ),
-        422 => laravel::abort_with(422, with_detail("GitHub refused the merge", github_message)),
-        _ => laravel::abort_with(502, with_detail("GitHub returned an unexpected error", github_message)),
+async fn fetch_pull(token: Option<&str>, owner: &str, name: &str, number: u64) -> laravel::Result<GitHubPullDetail> {
+    match github_client::get_pull(token, owner, name, number).await {
+        Ok(Some(pull)) => Ok(pull),
+        Ok(None) => Err(laravel::abort(404)),
+        Err(GitHubApiError::Status(401)) => Err(session_expired()),
+        Err(GitHubApiError::Status(403 | 404)) => Err(laravel::abort(404)),
+        Err(err) => {
+            tracing::warn!(owner = %owner, name = %name, number, error = %err, "Failed to load pull request from GitHub");
+            Err(laravel::abort_with(502, "GitHub could not be reached. Try again."))
+        }
     }
 }
 
-fn with_detail(summary: &str, github_message: &str) -> String {
-    if github_message.is_empty() {
-        format!("{summary}.")
-    } else {
-        format!("{summary}: {github_message}")
+fn rejection_status(github_status: u16) -> u16 {
+    match github_status {
+        405 | 400 | 422 => 422,
+        409 => 409,
+        403 | 404 => 403,
+        _ => 502,
     }
+}
+
+fn session_expired() -> laravel::Error {
+    laravel::abort_with(401, "Your GitHub session expired. Reconnect GitHub and try again.")
 }

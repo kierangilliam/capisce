@@ -58,6 +58,7 @@ pub struct PullStackEntry {
     pub number: u64,
     pub title: String,
     pub head_ref: String,
+    pub head_sha: String,
     pub draft: bool,
 }
 
@@ -68,7 +69,7 @@ pub struct PullStack {
     pub pulls: Vec<PullStackEntry>,
 }
 
-fn detect_pull_stack(
+pub fn detect_pull_stack(
     current: &github_client::GitHubPullDetail,
     open_pulls: &[github_client::GitHubPullRequest],
 ) -> Option<PullStack> {
@@ -95,6 +96,7 @@ fn detect_pull_stack(
             number: parent.number,
             title: parent.title.clone(),
             head_ref: parent.head_ref.clone(),
+            head_sha: parent.head_sha.clone(),
             draft: parent.draft,
         });
         base_ref = parent.base_ref.as_str();
@@ -116,6 +118,7 @@ fn detect_pull_stack(
             number: child.number,
             title: child.title.clone(),
             head_ref: child.head_ref.clone(),
+            head_sha: child.head_sha.clone(),
             draft: child.draft,
         });
         head_ref = child.head_ref.as_str();
@@ -131,6 +134,7 @@ fn detect_pull_stack(
         number: current.number,
         title: current.title.clone(),
         head_ref: current.head_ref.clone(),
+        head_sha: current.head_sha.clone(),
         draft: current.draft,
     });
     pulls.extend(above);

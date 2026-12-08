@@ -2,7 +2,7 @@
     import { router } from '@inertiajs/svelte';
     import { onDestroy } from 'svelte';
     import { xsrf_headers } from '@/lib/http';
-    import { describe_staleness, fetch_merge_state, pull_api_base } from '@/lib/merge_state';
+    import { describe_staleness, fetch_merge_state, has_conflicts, pull_api_base } from '@/lib/merge_state';
     import { METHOD_LABELS, remember_merge_method, remembered_merge_method } from '@/lib/merge_method';
     import type { GitHubPullDetail, MergeMethod, PullMergeState, Repository } from '@/lib/types';
 
@@ -35,13 +35,12 @@
     let reload_timer: ReturnType<typeof setTimeout> | null = null;
 
     let merged = $derived(pull.merged || merged_locally);
+    let conflicts = $derived(pull.state === 'open' && has_conflicts(pull));
     let disabled_reason = $derived.by(() => {
         if (unavailable_reason) return unavailable_reason;
         if (pull.state !== 'open') return 'This pull request is closed';
         if (pull.draft) return 'Draft pull requests can’t be merged';
-        if (pull.mergeable === false || pull.mergeable_state === 'dirty') {
-            return 'This branch has conflicts that must be resolved';
-        }
+        if (conflicts) return `This branch has conflicts with ${pull.base_ref} that must be resolved`;
         if (merge_methods.length === 0) return 'No merge methods are enabled for this repository';
         return null;
     });
@@ -145,7 +144,7 @@
                 <button type="button" class="reload-btn" onclick={() => router.reload()}>Reload</button>
             {/if}
         {/if}
-        <div class="merge-split" class:confirming>
+        <div class="merge-split" class:confirming class:conflicts>
             <button
                 type="button"
                 class="merge-btn"
@@ -156,6 +155,8 @@
             >
                 {#if pending}
                     Merging…
+                {:else if conflicts}
+                    Conflicts
                 {:else if confirming}
                     Confirm {method === 'merge' ? 'merge' : method}
                 {:else}
@@ -245,6 +246,19 @@
         border-color: var(--border);
         color: var(--muted);
         cursor: not-allowed;
+    }
+    .merge-split.conflicts .merge-btn,
+    .merge-split.conflicts .merge-method {
+        border-color: var(--danger);
+        background-color: var(--surface);
+    }
+    .merge-split.conflicts .merge-btn {
+        color: var(--danger);
+    }
+    .merge-split.conflicts .merge-method {
+        background-image: linear-gradient(45deg, transparent 50%, var(--danger) 50%),
+            linear-gradient(135deg, var(--danger) 50%, transparent 50%);
+        color: transparent;
     }
     .merge-method:disabled {
         background-image: linear-gradient(45deg, transparent 50%, var(--muted) 50%),

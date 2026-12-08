@@ -23,7 +23,7 @@
     import { create_load_queue } from '@/lib/load_queue';
     import type { RenderedFile } from '@/lib/rendered';
     import { render_github_html, render_markdown } from '@/lib/markdown';
-    import { describe_staleness, fetch_merge_state, same_stack } from '@/lib/merge_state';
+    import { describe_staleness, fetch_merge_state, has_conflicts, same_stack, type Mergeability } from '@/lib/merge_state';
     import { line_snippet } from '@/lib/pr_comments';
     import { empty_filter_message, load_pr_filter, save_pr_filter, type PrFilter } from '@/lib/pr_filter';
     import {
@@ -153,6 +153,13 @@
     let fresh_stack = $state<{ stack: PullStack | null } | null>(null);
     let stale_notice = $state<string | null>(null);
     let shown_stack = $derived(fresh_stack ? fresh_stack.stack : stack);
+    let fresh_mergeability = $state<(Mergeability & { number: number }) | null>(null);
+    let merge_pull = $derived(
+        fresh_mergeability?.number === pull.number
+            ? { ...pull, mergeable: fresh_mergeability.mergeable, mergeable_state: fresh_mergeability.mergeable_state }
+            : pull,
+    );
+    let conflicts = $derived(pull.state === 'open' && !pull.merged && has_conflicts(merge_pull));
     let open_file_menu = $state<string | null>(null);
     let description_open = $state(false);
 
@@ -1358,6 +1365,7 @@
     }
 
     function apply_fresh_state(fresh: PullMergeState) {
+        fresh_mergeability = { number: pull.number, mergeable: fresh.mergeable, mergeable_state: fresh.mergeable_state };
         stale_notice = describe_staleness(pull, fresh);
         fresh_stack = same_stack(stack, fresh.stack) ? null : { stack: fresh.stack };
     }
@@ -1378,6 +1386,30 @@
             if (fresh) apply_fresh_state(fresh);
         });
     }
+
+    // GitHub computes mergeability in the background and reports null until it has, which is common
+    // right after a push or a base merge. Ask again briefly so conflicts show without a reload.
+    const MERGEABILITY_RETRY_MS = 2500;
+    const MERGEABILITY_ATTEMPTS = 4;
+    $effect(() => {
+        const number = pull.number;
+        if (!user || pull.state !== 'open' || pull.merged || pull.mergeable !== null) return;
+        let cancelled = false;
+        let timer: ReturnType<typeof setTimeout> | null = null;
+        const check = async (attempt: number) => {
+            const fresh = await fetch_merge_state(repository, number);
+            if (cancelled || number !== pull.number) return;
+            if (fresh) apply_fresh_state(fresh);
+            if (fresh?.mergeable === null && attempt + 1 < MERGEABILITY_ATTEMPTS) {
+                timer = setTimeout(() => void check(attempt + 1), MERGEABILITY_RETRY_MS);
+            }
+        };
+        timer = setTimeout(() => void check(0), MERGEABILITY_RETRY_MS);
+        return () => {
+            cancelled = true;
+            if (timer) clearTimeout(timer);
+        };
+    });
 
     let merge_unavailable_reason = $derived(
         !user ? 'Sign in to merge' : !github_connected ? 'Reconnect GitHub to merge' : null,
@@ -1517,7 +1549,7 @@
     {/if}
     <MergeButton
         {repository}
-        {pull}
+        pull={merge_pull}
         {merge_methods}
         unavailable_reason={merge_unavailable_reason}
         on_fresh_state={apply_fresh_state}
@@ -1534,6 +1566,21 @@
         <a href="/auth/github/redirect" class="topbar-btn primary">Sign in</a>
     {/if}
 </header>
+
+{#if conflicts}
+    <div class="conflict-notice" role="status">
+        <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
+            <path
+                fill="currentColor"
+                d="M6.457 1.047c.659-1.234 2.427-1.234 3.086 0l6.082 11.378A1.75 1.75 0 0 1 14.082 15H1.918a1.75 1.75 0 0 1-1.543-2.575Zm1.763.707a.25.25 0 0 0-.44 0L1.698 13.132a.25.25 0 0 0 .22.368h12.164a.25.25 0 0 0 .22-.368Zm.53 3.996v2.5a.75.75 0 0 1-1.5 0v-2.5a.75.75 0 0 1 1.5 0ZM9 11a1 1 0 1 1-2 0 1 1 0 0 1 2 0Z"
+            />
+        </svg>
+        <span>
+            This branch has conflicts with <code>{pull.base_ref}</code> that must be resolved before it can be merged.
+        </span>
+        <a href="{pull.html_url}/conflicts" target="_blank" rel="noreferrer" class="topbar-btn">Resolve on GitHub</a>
+    </div>
+{/if}
 
 {#if stale_notice}
     <div class="stale-notice" role="status">
@@ -2392,6 +2439,23 @@
     }
     .stack-step:disabled { color: var(--border); cursor: default; }
     .stack-step:hover:not(:disabled) { color: #581c87; }
+    .conflict-notice {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        padding: 6px 14px;
+        border-bottom: 1px solid #ffcecb;
+        background: #ffebe9;
+        font-size: 12.5px;
+        color: var(--text);
+    }
+    .conflict-notice svg { flex-shrink: 0; color: var(--danger); }
+    .conflict-notice code {
+        padding: 1px 5px;
+        border-radius: 4px;
+        background: #ffffff99;
+        font-size: 0.92em;
+    }
     .stale-notice {
         display: flex;
         align-items: center;

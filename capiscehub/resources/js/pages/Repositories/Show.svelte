@@ -498,7 +498,7 @@
                 on_resolve_comment={resolve_comment}
             />
         {:else}
-            <p class="empty">Select a file from the sidebar or press <code>⌘P</code> to open one.</p>
+            <p class="empty">Select a file from the sidebar or press <code>{shortcut_label('mod+p')}</code> to open one.</p>
         {/if}
     </section>
 </div>

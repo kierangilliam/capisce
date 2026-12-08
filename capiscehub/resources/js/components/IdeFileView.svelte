@@ -9,6 +9,7 @@
     import { highlight_line } from '@/lib/highlight';
     import type { RenderedFile } from '@/lib/rendered';
     import { relative_time } from '@/lib/scroll';
+    import { shortcut_label } from '@/lib/shortcut_hints.svelte';
     import { highlight_code, peek_highlight } from '@/lib/syntax/highlighter';
     import { detect_language } from '@/lib/syntax/language';
     import { slice_html, type TokenLine } from '@/lib/syntax/tokens';
@@ -425,7 +426,7 @@
                                                             <textarea
                                                                 use:autofocus
                                                                 rows="2"
-                                                                placeholder="Write a reply… (⌘Enter to post)"
+                                                                placeholder="Write a reply… ({shortcut_label('mod+enter')} to post)"
                                                                 bind:value={reply_text}
                                                                 onkeydown={(e) => {
                                                                     if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {

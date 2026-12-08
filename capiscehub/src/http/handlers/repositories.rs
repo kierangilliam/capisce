@@ -866,9 +866,10 @@ async fn latest_stack_merge(user_id: u64, owner: &str, name: &str, number: u64) 
         .limit(10)
         .get()
         .await?;
-    Ok(recent
-        .into_iter()
-        .find(|run| run.steps.iter().any(|step| step.number == number)))
+    match recent.into_iter().find(|run| run.steps.iter().any(|step| step.number == number)) {
+        Some(run) => Ok(Some(run.expire_if_abandoned().await?)),
+        None => Ok(None),
+    }
 }
 
 pub async fn pull_mark_viewed(

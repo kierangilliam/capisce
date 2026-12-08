@@ -1,8 +1,8 @@
 use laravel::auth::{Access, policy};
 use laravel::db::Json;
-use laravel::model::{BelongsTo, model};
+use laravel::model::{BelongsTo, model, update};
 use laravel::prelude::*;
-use laravel::time::Timestamp;
+use laravel::time::{SignedDuration, Timestamp};
 use serde::{Deserialize, Serialize};
 
 use crate::models::User;
@@ -69,6 +69,39 @@ pub struct StackMerge {
 
     #[belongs_to]
     pub user: BelongsTo<User>,
+}
+
+/// A queued run no worker picked up within this long is never going to start (no queue worker is running).
+const QUEUED_ABANDONED_AFTER: SignedDuration = SignedDuration::from_mins(5);
+/// The merge job times out after 30 minutes, so a run still "running" past that lost its worker.
+const RUNNING_ABANDONED_AFTER: SignedDuration = SignedDuration::from_mins(31);
+
+impl StackMerge {
+    /// Why an unfinished run will never finish on its own, if it won't.
+    pub fn abandoned_reason(&self, now: Timestamp) -> Option<&'static str> {
+        match self.status {
+            StackMergeStatus::Queued if now.duration_since(self.created_at) > QUEUED_ABANDONED_AFTER => Some(
+                "This stack merge never started: no queue worker picked it up. Nothing was merged; start it again.",
+            ),
+            StackMergeStatus::Running if now.duration_since(self.updated_at) > RUNNING_ABANDONED_AFTER => {
+                Some("This stack merge stopped responding. Check the pull requests on GitHub, then start it again.")
+            }
+            _ => None,
+        }
+    }
+
+    /// Marks an abandoned run failed, so it neither blocks new stack merges nor keeps the page polling.
+    pub async fn expire_if_abandoned(mut self) -> laravel::Result<Self> {
+        if let Some(reason) = self.abandoned_reason(laravel::now().timestamp()) {
+            let run = &mut self;
+            update!(run {
+                status: StackMergeStatus::Failed,
+                message: Some(reason.to_string())
+            })
+            .await?;
+        }
+        Ok(self)
+    }
 }
 
 pub struct StackMergePolicy;

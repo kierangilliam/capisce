@@ -135,9 +135,16 @@
                     pulls: chain.map((entry) => ({ number: entry.number, head_sha: entry.head_sha })),
                 }),
             });
-            const body = (await response.json().catch(() => null)) as (StackMerge & { message?: string }) | null;
+            const body = (await response.json().catch(() => null)) as
+                | (StackMerge & { message?: string; stack_merge?: StackMerge })
+                | null;
             if (!response.ok || !body) {
                 error = body?.message ?? `Stack merge failed (${response.status})`;
+                // Another stack merge is still running: follow its progress rather than offering a reload.
+                if (body?.stack_merge) {
+                    track(body.stack_merge);
+                    return;
+                }
                 needs_reload = response.status === 409;
                 return;
             }
@@ -155,7 +162,11 @@
         poll_timer = null;
         if (next.status === 'queued' || next.status === 'running') {
             poll_timer = setTimeout(() => void poll(next.id), POLL_MS);
-        } else if (next.status !== 'failed') {
+            return;
+        }
+        // A finished run replaces any "still running" notice from following someone else's run.
+        error = null;
+        if (next.status !== 'failed') {
             router.reload();
         }
     }

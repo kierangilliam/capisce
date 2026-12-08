@@ -3,6 +3,7 @@
     import IdeOverlays from '@/components/IdeOverlays.svelte';
     import RepositorySettingsModal from '@/components/RepositorySettingsModal.svelte';
     import ShortcutHint from '@/components/ShortcutHint.svelte';
+    import { group_pull_stacks, type PullListRow } from '@/lib/pr_stacks';
     import { track_topbar_height } from '@/lib/topbar';
     import { shortcut_label } from '@/lib/shortcut_hints.svelte';
     import { is_typing_target } from '@/lib/shortcuts';
@@ -92,17 +93,39 @@
     }
 
     let query = $state('');
+    let needle = $derived(query.trim().toLowerCase());
+
+    function matches(pull: GitHubPullRequest): boolean {
+        return (
+            !needle ||
+            pull.title.toLowerCase().includes(needle) ||
+            pull.user_login.toLowerCase().includes(needle) ||
+            String(pull.number).includes(needle)
+        );
+    }
+
+    let rows = $derived(group_pull_stacks(pulls));
     let filtered = $derived(
-        pulls.filter((pull) => {
-            const needle = query.trim().toLowerCase();
-            if (!needle) return true;
-            return (
-                pull.title.toLowerCase().includes(needle) ||
-                pull.user_login.toLowerCase().includes(needle) ||
-                String(pull.number).includes(needle)
-            );
-        }),
+        rows.filter((row) => (row.kind === 'pull' ? matches(row.pull) : row.pulls.some(matches))),
     );
+
+    let expanded_stacks = $state<Record<string, boolean>>({});
+
+    function stack_open(row: Extract<PullListRow, { kind: 'stack' }>): boolean {
+        return Boolean(expanded_stacks[row.key]) || Boolean(needle);
+    }
+
+    function toggle_stack(key: string) {
+        expanded_stacks = { ...expanded_stacks, [key]: !expanded_stacks[key] };
+    }
+
+    function stack_authors(stack: GitHubPullRequest[]): string {
+        return [...new Set(stack.map((pull) => pull.user_login))].join(', ');
+    }
+
+    function latest_update(stack: GitHubPullRequest[]): string {
+        return stack.map((pull) => pull.updated_at).reduce((a, b) => (a > b ? a : b));
+    }
 
     function format_date(iso: string): string {
         const date = new Date(iso);
@@ -199,40 +222,78 @@
         </p>
     {:else}
         <ul class="pr-list">
-            {#each filtered as pull (pull.number)}
-                {@const badge = state_label(pull)}
-                <li class="pr-row">
-                    <div class="pr-main">
-                        <span class="state-badge {badge.toLowerCase()}">{badge}</span>
-                        <a
-                            use:inertia={{ prefetch: 'hover' }}
-                            href="/{repository.owner}/{repository.name}/pull/{pull.number}"
-                            class="pr-title"
+            {#each filtered as row (row.kind === 'pull' ? row.pull.number : row.key)}
+                {#if row.kind === 'pull'}
+                    <li class="pr-row">{@render pull_row(row.pull)}</li>
+                {:else}
+                    {@const open = stack_open(row)}
+                    <li class="pr-row stack-row" class:open>
+                        <button
+                            type="button"
+                            class="stack-summary"
+                            aria-expanded={open}
+                            onclick={() => toggle_stack(row.key)}
                         >
-                            {pull.title}
-                        </a>
-                        <span class="pr-spacer"></span>
-                        <a
-                            href={pull.html_url}
-                            target="_blank"
-                            rel="noreferrer"
-                            class="gh-link"
-                            title="Open on GitHub"
-                        >
-                            GitHub ↗
-                        </a>
-                    </div>
-                    <div class="pr-meta">
-                        <span>#{pull.number}</span>
-                        <span>opened by {pull.user_login}</span>
-                        <span><code>{pull.head_ref}</code> → <code>{pull.base_ref}</code></span>
-                        <span>updated {format_date(pull.updated_at)}</span>
-                    </div>
-                </li>
+                            <span class="stack-caret" aria-hidden="true">{open ? '⌄' : '›'}</span>
+                            <span class="state-badge stack">Stack · {row.pulls.length}</span>
+                            <span class="pr-title">{row.pulls[0].title}</span>
+                        </button>
+                        <div class="pr-meta stack-meta">
+                            <span class="stack-chain">
+                                {#each row.pulls as member, index (member.number)}
+                                    {#if index > 0}<span class="chain-arrow">→</span>{/if}
+                                    <a
+                                        use:inertia={{ prefetch: 'hover' }}
+                                        href="/{repository.owner}/{repository.name}/pull/{member.number}"
+                                        title={member.title}
+                                    >
+                                        #{member.number}
+                                    </a>
+                                {/each}
+                            </span>
+                            <span>onto <code>{row.base_ref}</code></span>
+                            <span>by {stack_authors(row.pulls)}</span>
+                            <span>updated {format_date(latest_update(row.pulls))}</span>
+                        </div>
+                        {#if open}
+                            <ul class="stack-members">
+                                {#each row.pulls as member (member.number)}
+                                    <li class="pr-row member" class:dimmed={!matches(member)}>
+                                        {@render pull_row(member)}
+                                    </li>
+                                {/each}
+                            </ul>
+                        {/if}
+                    </li>
+                {/if}
             {/each}
         </ul>
     {/if}
 </main>
+
+{#snippet pull_row(pull: GitHubPullRequest)}
+    {@const badge = state_label(pull)}
+    <div class="pr-main">
+        <span class="state-badge {badge.toLowerCase()}">{badge}</span>
+        <a
+            use:inertia={{ prefetch: 'hover' }}
+            href="/{repository.owner}/{repository.name}/pull/{pull.number}"
+            class="pr-title"
+        >
+            {pull.title}
+        </a>
+        <span class="pr-spacer"></span>
+        <a href={pull.html_url} target="_blank" rel="noreferrer" class="gh-link" title="Open on GitHub">
+            GitHub ↗
+        </a>
+    </div>
+    <div class="pr-meta">
+        <span>#{pull.number}</span>
+        <span>opened by {pull.user_login}</span>
+        <span><code>{pull.head_ref}</code> → <code>{pull.base_ref}</code></span>
+        <span>updated {format_date(pull.updated_at)}</span>
+    </div>
+{/snippet}
 
 <IdeOverlays owner={repository.owner} name={repository.name} />
 
@@ -402,6 +463,42 @@
         color: var(--muted);
         white-space: nowrap;
     }
+    .state-badge.stack { background: #ddf4ff; color: var(--accent); }
+    .stack-summary {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        width: 100%;
+        margin: 0 0 4px;
+        padding: 0;
+        border: none;
+        background: none;
+        font: inherit;
+        text-align: left;
+        cursor: pointer;
+    }
+    .stack-summary:hover .pr-title { text-decoration: underline; }
+    .stack-caret {
+        width: 12px;
+        color: var(--muted);
+        font-size: 14px;
+        line-height: 1;
+    }
+    .stack-meta { padding-left: 20px; }
+    .stack-chain { display: inline-flex; align-items: center; gap: 4px; }
+    .chain-arrow { color: var(--muted); }
+    .stack-members {
+        list-style: none;
+        margin: 10px 0 0 5px;
+        padding: 0 0 0 14px;
+        border-left: 2px solid var(--border);
+    }
+    .pr-row.member {
+        padding: 8px 0 8px 4px;
+        background: transparent;
+    }
+    .pr-row.member:hover { background: transparent; }
+    .pr-row.member.dimmed { opacity: 0.5; }
     .pr-meta {
         display: flex;
         flex-wrap: wrap;

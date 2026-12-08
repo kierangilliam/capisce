@@ -702,7 +702,7 @@ fn prefetch_pull_reads(
     async move {
         let viewed_files = async {
             if let Some((uid, user_token)) = &viewed {
-                let _ = github_cache::get_pull_viewed_files(*uid, user_token, &owner, &name, number).await;
+                let _ = github_cache::get_pull_viewed_files(*uid, user_token, &owner, &name, number, None).await;
             }
         };
         let open_pulls = github_cache::list_pulls(scope, token.as_deref(), &owner, &name, "open");
@@ -786,18 +786,21 @@ pub async fn pull_show(
     let mut pull_node_id: Option<String> = None;
 
     if let Some(uid) = session.user_id() {
-        if let Ok((node_id, gh_viewed)) = session
+        let mut gh_viewed: Option<Vec<String>> = None;
+        if let Ok(gh) = session
             .call_authenticated(|token| {
                 let owner = owner.clone();
                 let name = name.clone();
+                let head = pull.head_sha.clone();
                 async move {
-                    github_cache::get_pull_viewed_files(uid, &token, &owner, &name, number).await
+                    github_cache::get_pull_viewed_files(uid, &token, &owner, &name, number, Some(&head))
+                        .await
                 }
             })
             .await
         {
-            pull_node_id = node_id;
-            viewed_paths.extend(gh_viewed);
+            pull_node_id = gh.node_id;
+            gh_viewed = Some(gh.viewed);
         }
 
         if let Some(repo_id) = repository.id {
@@ -809,16 +812,21 @@ pub async fn pull_show(
                 )
                 .get()
                 .await?;
+            // Viewed at an older head: GitHub keeps a file viewed when the push left it untouched, so
+            // only a file GitHub no longer reports viewed (or with no GitHub state) changed since.
             for review in db_reviews {
-                if review.viewed_sha == pull.head_sha {
-                    if !viewed_paths.contains(&review.path) {
-                        viewed_paths.push(review.path);
-                    }
+                let still_viewed_on_github = gh_viewed.as_ref().is_some_and(|paths| paths.contains(&review.path));
+                if review.viewed_sha == pull.head_sha || still_viewed_on_github {
+                    viewed_paths.push(review.path);
                 } else {
                     changed_since_viewed_shas.insert(review.path, review.viewed_sha);
                 }
             }
         }
+
+        viewed_paths.extend(gh_viewed.unwrap_or_default());
+        viewed_paths.sort();
+        viewed_paths.dedup();
     }
 
     let open_pulls = session
@@ -945,13 +953,13 @@ pub async fn pull_mark_viewed(
                     let owner = owner.clone();
                     let name = name.clone();
                     async move {
-                        github_cache::get_pull_viewed_files(user_id, &token, &owner, &name, number)
+                        github_cache::get_pull_viewed_files(user_id, &token, &owner, &name, number, None)
                             .await
                     }
                 })
                 .await
                 .ok()
-                .and_then(|(id, _)| id),
+                .and_then(|gh| gh.node_id),
         };
         if let Some(pr_id) = node_id {
             synced_to_github = true;

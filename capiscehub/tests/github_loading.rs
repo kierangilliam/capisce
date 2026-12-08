@@ -1,4 +1,8 @@
-use app::models::{Repository, User};
+use std::sync::{Arc, Mutex};
+
+use app::models::{PrFileReview, Repository, User};
+use app::services::github_cache::{CacheScope, key_for_pull};
+use laravel::cache;
 use laravel::auth::social::Token;
 use laravel::http::client::{self, Request};
 use laravel::model::{create, update};
@@ -6,6 +10,7 @@ use laravel::testing::prelude::*;
 use serde_json::json;
 
 const HEAD: &str = "1111111111111111111111111111111111111111";
+const NEW_HEAD: &str = "2222222222222222222222222222222222222222";
 
 async fn signed_in_user() -> laravel::Result<User> {
     let mut user = User::factory().create().await?;
@@ -31,6 +36,10 @@ fn repo_json() -> serde_json::Value {
 }
 
 fn pull_json(number: u64, head_ref: &str, base_ref: &str) -> serde_json::Value {
+    pull_at(number, head_ref, base_ref, HEAD)
+}
+
+fn pull_at(number: u64, head_ref: &str, base_ref: &str, head_sha: &str) -> serde_json::Value {
     json!({
         "number": number,
         "title": format!("Pull {number}"),
@@ -40,17 +49,24 @@ fn pull_json(number: u64, head_ref: &str, base_ref: &str) -> serde_json::Value {
         "html_url": format!("https://github.com/acme/demo/pull/{number}"),
         "updated_at": "2026-12-07T12:00:00Z",
         "user": { "login": "alice" },
-        "head": { "ref": head_ref, "sha": HEAD },
+        "head": { "ref": head_ref, "sha": head_sha },
         "base": { "ref": base_ref, "sha": HEAD }
     })
 }
 
 fn viewed_json(paths: &[&str]) -> serde_json::Value {
-    let nodes: Vec<_> = paths
+    viewed_at(HEAD, paths, &[])
+}
+
+fn viewed_at(head_sha: &str, viewed: &[&str], dismissed: &[&str]) -> serde_json::Value {
+    let nodes: Vec<_> = viewed
         .iter()
         .map(|path| json!({ "path": path, "viewerViewedState": "VIEWED" }))
+        .chain(dismissed.iter().map(|path| json!({ "path": path, "viewerViewedState": "DISMISSED" })))
         .collect();
-    json!({ "data": { "repository": { "pullRequest": { "id": "PR_42", "files": { "nodes": nodes } } } } })
+    json!({ "data": { "repository": { "pullRequest": {
+        "id": "PR_42", "headRefOid": head_sha, "files": { "nodes": nodes }
+    } } } })
 }
 
 fn is_graphql_read(request: &Request) -> bool {
@@ -181,6 +197,100 @@ async fn pull_page_reuses_viewed_state_until_the_user_marks_files(app: Applicati
         .assert_ok();
     app.get("/acme/demo/pull/42").acting_as(&user).await.assert_ok();
     assert_eq!(http.sent().iter().filter(|request| is_graphql_read(request)).count(), 2);
+
+    Ok(())
+}
+
+fn two_files_json() -> serde_json::Value {
+    json!([
+        { "filename": "src/lib.rs", "status": "modified", "additions": 1, "deletions": 0, "changes": 1, "patch": "@@ -1 +1 @@\n-a\n+b" },
+        { "filename": "src/main.rs", "status": "modified", "additions": 1, "deletions": 0, "changes": 1, "patch": "@@ -1 +1 @@\n-a\n+b" }
+    ])
+}
+
+/// Both files were viewed at HEAD; then a push (NEW_HEAD) changed only src/lib.rs, so GitHub
+/// dismissed its viewed state and kept src/main.rs viewed.
+async fn viewed_then_pushed(user: &User) -> laravel::Result<()> {
+    let repo = create!(Repository {
+        owner: "acme",
+        name: "demo",
+        default_branch: "main"
+    })
+    .await?;
+    for path in ["src/lib.rs", "src/main.rs"] {
+        create!(PrFileReview {
+            repository_id: repo.id,
+            user_id: user.id,
+            pull_number: 42,
+            path,
+            viewed_sha: HEAD,
+        })
+        .await?;
+    }
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_file_changed_since_viewed_is_unviewed_and_flagged(app: Application) -> laravel::Result<()> {
+    let user = signed_in_user().await?;
+    viewed_then_pushed(&user).await?;
+    let _http = client::fake()
+        .with("api.github.com/repos/acme/demo/pulls/42/files*", two_files_json())
+        .with("api.github.com/repos/acme/demo/pulls/42", pull_at(42, "feature", "main", NEW_HEAD))
+        .with("api.github.com/repos/acme/demo/pulls?*", json!([]))
+        .with("api.github.com/repos/acme/demo", repo_json())
+        .with("api.github.com/graphql", viewed_at(NEW_HEAD, &["src/main.rs"], &["src/lib.rs"]));
+
+    app.get("/acme/demo/pull/42")
+        .acting_as(&user)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .equals("viewed_paths", json!(["src/main.rs"]))
+        .equals("changed_since_viewed_shas", json!({ "src/lib.rs": HEAD }));
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn viewed_state_cached_at_an_older_head_is_refetched(app: Application) -> laravel::Result<()> {
+    let user = signed_in_user().await?;
+    viewed_then_pushed(&user).await?;
+    let head = Arc::new(Mutex::new(HEAD));
+    let (pull_head, graphql_head) = (head.clone(), head.clone());
+    let _http = client::fake()
+        .with("api.github.com/repos/acme/demo/pulls/42/files*", two_files_json())
+        .with("api.github.com/repos/acme/demo/pulls/42", move |_: &Request| {
+            client::response().json(pull_at(42, "feature", "main", *pull_head.lock().unwrap()))
+        })
+        .with("api.github.com/repos/acme/demo/pulls?*", json!([]))
+        .with("api.github.com/repos/acme/demo", repo_json())
+        .with("api.github.com/graphql", move |_: &Request| {
+            let head = *graphql_head.lock().unwrap();
+            let body = if head == HEAD {
+                viewed_at(HEAD, &["src/lib.rs", "src/main.rs"], &[])
+            } else {
+                viewed_at(NEW_HEAD, &["src/main.rs"], &["src/lib.rs"])
+            };
+            client::response().json(body)
+        });
+
+    app.get("/acme/demo/pull/42")
+        .acting_as(&user)
+        .await
+        .assert_inertia()
+        .equals("viewed_paths", json!(["src/lib.rs", "src/main.rs"]));
+
+    *head.lock().unwrap() = NEW_HEAD;
+    let _ = cache::forget(&key_for_pull(CacheScope::Public, "acme", "demo", 42)).await;
+
+    app.get("/acme/demo/pull/42")
+        .acting_as(&user)
+        .await
+        .assert_inertia()
+        .equals("pull.head_sha", NEW_HEAD)
+        .equals("viewed_paths", json!(["src/main.rs"]))
+        .equals("changed_since_viewed_shas", json!({ "src/lib.rs": HEAD }));
 
     Ok(())
 }

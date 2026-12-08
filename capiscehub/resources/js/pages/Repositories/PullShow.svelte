@@ -5,6 +5,7 @@
     import IdeFileView from '@/components/IdeFileView.svelte';
     import IdeOverlays from '@/components/IdeOverlays.svelte';
     import MergeButton from '@/components/MergeButton.svelte';
+    import StackMergeButton from '@/components/StackMergeButton.svelte';
     import PrDiffTable, { type DiffLayout } from '@/components/PrDiffTable.svelte';
     import RepositorySettingsModal from '@/components/RepositorySettingsModal.svelte';
     import ShortcutHint from '@/components/ShortcutHint.svelte';
@@ -21,14 +22,17 @@
     import { xsrf_headers } from '@/lib/http';
     import { load_rust_parser, render_rust, type RenderedFile } from '@/lib/mapper/rust_to_python';
     import { render_markdown } from '@/lib/markdown';
+    import { describe_staleness, fetch_merge_state, same_stack } from '@/lib/merge_state';
     import { line_snippet } from '@/lib/pr_comments';
     import { empty_filter_message, load_pr_filter, save_pr_filter, type PrFilter } from '@/lib/pr_filter';
     import {
         adjacent_path,
+        adjacent_stack_pull,
         apply_viewed_change,
         first_visible_index,
         nearest_line,
         next_block_index,
+        review_key_action,
         revert_viewed_change,
         type ViewedUndoEntry,
     } from '@/lib/review_nav';
@@ -44,8 +48,10 @@
         GitHubPullDetail,
         GitHubPullFile,
         MergeMethod,
+        PullMergeState,
         PullStack,
         Repository,
+        StackMerge,
         User,
     } from '@/lib/types';
     import { UNCONFIGURED_VIEWED_SETTINGS, reconcile_auto_viewed, type ViewedSettings } from '@/lib/viewed_globs';
@@ -61,6 +67,8 @@
         pull_node_id = null,
         stack = null,
         merge_methods = ['merge', 'squash', 'rebase'],
+        delete_branch_on_merge = false,
+        stack_merge = null,
         user,
         github_connected = true,
     }: {
@@ -74,6 +82,8 @@
         pull_node_id?: string | null;
         stack?: PullStack | null;
         merge_methods?: MergeMethod[];
+        delete_branch_on_merge?: boolean;
+        stack_merge?: StackMerge | null;
         user?: User | null;
         github_connected?: boolean;
     } = $props();
@@ -135,6 +145,10 @@
     let drawer_open = $state(false);
     let settings_open = $state(false);
     let stack_open = $state(false);
+    // GitHub's view of the PR when it no longer matches the page (fetched on merge clicks and refocus).
+    let fresh_stack = $state<{ stack: PullStack | null } | null>(null);
+    let stale_notice = $state<string | null>(null);
+    let shown_stack = $derived(fresh_stack ? fresh_stack.stack : stack);
     let open_file_menu = $state<string | null>(null);
     let description_open = $state(false);
 
@@ -1127,29 +1141,78 @@
             if (key === '.' && toggle_pseudocode()) event.preventDefault();
             return;
         }
-        if (mod || event.altKey) return;
-
-        // j/k: next/prev file; Shift+J/K: next/prev change block; v: mark viewed. Same in All files and IDE.
-        if (event.shiftKey && (event.key === 'J' || event.key === 'K')) {
-            event.preventDefault();
-            jump_change_block(event.key === 'J' ? 1 : -1);
-            return;
-        }
-        if (!event.shiftKey && (event.key === 'j' || event.key === 'k')) {
-            event.preventDefault();
-            jump_file(event.key === 'j' ? 1 : -1);
-            return;
-        }
-        if (!event.shiftKey && event.key === 'v' && mark_focused_viewed()) {
-            event.preventDefault();
+        // j/k: next/prev file; Shift+J/K: next/prev change block; v: mark viewed; [ / ]: stack parent / child.
+        switch (review_key_action(event)) {
+            case 'next_block':
+            case 'prev_block':
+                event.preventDefault();
+                jump_change_block(event.key.toLowerCase() === 'j' ? 1 : -1);
+                return;
+            case 'next_file':
+            case 'prev_file':
+                event.preventDefault();
+                jump_file(event.key.toLowerCase() === 'j' ? 1 : -1);
+                return;
+            case 'mark_viewed':
+                if (mark_focused_viewed()) event.preventDefault();
+                return;
+            case 'stack_parent':
+                if (go_to_stack_pull(-1)) event.preventDefault();
+                return;
+            case 'stack_child':
+                if (go_to_stack_pull(1)) event.preventDefault();
+                return;
+            default:
+                return;
         }
     }
+
+    let stack_numbers = $derived(shown_stack?.pulls.map((entry) => entry.number) ?? []);
+    let stack_parent = $derived(adjacent_stack_pull(stack_numbers, pull.number, -1));
+    let stack_child = $derived(adjacent_stack_pull(stack_numbers, pull.number, 1));
+
+    // The IDE / All files choice lives in localStorage, so the next PR opens in the same view.
+    function go_to_stack_pull(direction: 1 | -1): boolean {
+        const target = direction === -1 ? stack_parent : stack_child;
+        if (target === null) return false;
+        stack_open = false;
+        router.visit(`/${encodeURIComponent(repository.owner)}/${encodeURIComponent(repository.name)}/pull/${target}`);
+        return true;
+    }
+
+    function apply_fresh_state(fresh: PullMergeState) {
+        stale_notice = describe_staleness(pull, fresh);
+        fresh_stack = same_stack(stack, fresh.stack) ? null : { stack: fresh.stack };
+    }
+
+    // GitHub rebases and retargets stacked PRs when the ones below merge (e.g. via its "Merge stack"),
+    // so re-check after the tab has been in the background for a while.
+    const REVALIDATE_AFTER_MS = 30_000;
+    let hidden_at: number | null = null;
+    function handle_visibility() {
+        if (document.visibilityState === 'hidden') {
+            hidden_at = Date.now();
+            return;
+        }
+        const away = hidden_at === null ? 0 : Date.now() - hidden_at;
+        hidden_at = null;
+        if (away < REVALIDATE_AFTER_MS || !user || pull.state !== 'open') return;
+        void fetch_merge_state(repository, pull.number).then((fresh) => {
+            if (fresh) apply_fresh_state(fresh);
+        });
+    }
+
+    let merge_unavailable_reason = $derived(
+        !user ? 'Sign in to merge' : !github_connected ? 'Reconnect GitHub to merge' : null,
+    );
 
     let progress_circumference = 2 * Math.PI * 6;
     let progress_dash = $derived(
         files.length === 0 ? 0 : (viewed_count / files.length) * progress_circumference,
     );
 </script>
+
+<svelte:document onvisibilitychange={handle_visibility} />
 
 <svelte:window
     onkeydown={handle_window_keydown}
@@ -1191,32 +1254,59 @@
     <span class="pr-badge" class:draft={pull.draft} class:closed={!pull.draft && pull.state !== 'open'}>
         {pull.merged ? 'Merged' : pull.draft ? 'Draft' : pull.state === 'open' ? 'Open' : pull.state}
     </span>
-    {#if stack}
+    {#if shown_stack}
+        {@const pulls_href = `/${repository.owner}/${repository.name}/pull`}
         <div class="stack-menu">
+            <button
+                type="button"
+                class="stack-step"
+                disabled={stack_parent === null}
+                title={stack_parent === null ? 'Bottom of the stack' : `Parent PR #${stack_parent} ([)`}
+                aria-label="Parent pull request"
+                onclick={() => go_to_stack_pull(-1)}
+            >
+                ‹
+                {#if stack_parent !== null}<ShortcutHint combo="[" placement="bottom" />{/if}
+            </button>
             <button
                 type="button"
                 class="stack-chip"
                 title="Pull requests in this stack"
                 onclick={() => (stack_open = !stack_open)}
             >
-                Stack {stack.position}/{stack.pulls.length}
+                Stack {shown_stack.position}/{shown_stack.pulls.length}
+            </button>
+            <button
+                type="button"
+                class="stack-step"
+                disabled={stack_child === null}
+                title={stack_child === null ? 'Top of the stack' : `Child PR #${stack_child} (])`}
+                aria-label="Child pull request"
+                onclick={() => go_to_stack_pull(1)}
+            >
+                ›
+                {#if stack_child !== null}<ShortcutHint combo="]" placement="bottom" />{/if}
             </button>
             {#if stack_open}
                 <div class="popover-menu stack-popover">
-                    <div class="popover-head">Stack ({stack.pulls.length} PRs)</div>
-                    {#each [...stack.pulls].reverse() as entry (entry.number)}
+                    <div class="popover-head">Stack ({shown_stack.pulls.length} PRs)</div>
+                    {#each [...shown_stack.pulls].reverse() as entry (entry.number)}
                         <a
                             use:inertia
-                            href="/{repository.owner}/{repository.name}/pull/{entry.number}"
+                            href="{pulls_href}/{entry.number}"
                             class="stack-item"
                             class:current={entry.number === pull.number}
                             onclick={() => (stack_open = false)}
                         >
-                            <span class="stack-item-title">{entry.title}</span>
+                            <span class="stack-item-title">
+                                {entry.title}
+                                {#if entry.number === stack_parent}<ShortcutHint combo="[" placement="inline" />{/if}
+                                {#if entry.number === stack_child}<ShortcutHint combo="]" placement="inline" />{/if}
+                            </span>
                             <span class="stack-item-meta">#{entry.number} · {entry.head_ref}</span>
                         </a>
                     {/each}
-                    <div class="stack-base">Base: <code>{stack.base_branch}</code></div>
+                    <div class="stack-base">Base: <code>{shown_stack.base_branch}</code></div>
                 </div>
             {/if}
         </div>
@@ -1236,15 +1326,24 @@
     >
         Description
     </button>
+    {#if shown_stack && shown_stack.position > 1 && !pull.merged}
+        <StackMergeButton
+            {repository}
+            {pull}
+            stack={shown_stack}
+            {merge_methods}
+            {delete_branch_on_merge}
+            initial_run={stack_merge}
+            unavailable_reason={merge_unavailable_reason}
+            on_fresh_state={apply_fresh_state}
+        />
+    {/if}
     <MergeButton
         {repository}
         {pull}
         {merge_methods}
-        unavailable_reason={!user
-            ? 'Sign in to merge'
-            : !github_connected
-              ? 'Reconnect GitHub to merge'
-              : null}
+        unavailable_reason={merge_unavailable_reason}
+        on_fresh_state={apply_fresh_state}
     />
     {#if user}
         <button type="button" class="topbar-btn" title="Repository review settings" onclick={() => (repo_settings_open = true)}>
@@ -1258,6 +1357,14 @@
         <a href="/auth/github/redirect" class="topbar-btn primary">Sign in</a>
     {/if}
 </header>
+
+{#if stale_notice}
+    <div class="stale-notice" role="status">
+        <span>{stale_notice}</span>
+        <button type="button" class="topbar-btn" onclick={() => router.reload()}>Reload</button>
+        <button type="button" class="link-btn" onclick={() => (stale_notice = null)}>Dismiss</button>
+    </div>
+{/if}
 
 <div class="workbench" class:collapsed={!sidebar_open && !narrow}>
     {#if (sidebar_open && !narrow) || (narrow && drawer_open)}
@@ -1941,6 +2048,7 @@
     on_select_filter={(id) => choose_filter(id as PrFilter)}
     on_toggle_sidebar={toggle_sidebar}
     on_toggle_ide={toggle_ide_mode}
+    stack_navigation={Boolean(shown_stack)}
 >
     {#snippet overview()}
         <article class="overview">
@@ -2071,6 +2179,30 @@
     }
     .popover-menu.right { left: auto; right: 0; }
     .stack-popover { min-width: 280px; }
+    .stack-step {
+        position: relative;
+        width: 20px;
+        height: 24px;
+        padding: 0;
+        border: none;
+        background: none;
+        color: #7e22ce;
+        font-size: 15px;
+        line-height: 1;
+        cursor: pointer;
+    }
+    .stack-step:disabled { color: var(--border); cursor: default; }
+    .stack-step:hover:not(:disabled) { color: #581c87; }
+    .stale-notice {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        padding: 6px 14px;
+        border-bottom: 1px solid #f5d48a;
+        background: #fff8e1;
+        font-size: 12.5px;
+        color: var(--text);
+    }
     .popover-head {
         padding: 4px 12px;
         font-size: 11px;

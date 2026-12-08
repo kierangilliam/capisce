@@ -112,6 +112,47 @@ export function adjacent_path(order: string[], current: string | null | undefine
     return order[index + direction] ?? null;
 }
 
+export type ReviewKeyAction =
+    | 'next_file'
+    | 'prev_file'
+    | 'next_block'
+    | 'prev_block'
+    | 'mark_viewed'
+    | 'stack_parent'
+    | 'stack_child';
+
+type KeyLike = Pick<KeyboardEvent, 'key' | 'shiftKey' | 'metaKey' | 'ctrlKey' | 'altKey'>;
+
+/**
+ * The review shortcut a plain keypress maps to. Shift+J/K step through change blocks, and
+ * `v` marks viewed with or without Shift: right after Shift+J the Shift key is usually still
+ * held, which turns `v` into `V`.
+ */
+export function review_key_action(event: KeyLike): ReviewKeyAction | null {
+    if (event.metaKey || event.ctrlKey || event.altKey) return null;
+    switch (event.key.toLowerCase()) {
+        case 'j':
+            return event.shiftKey ? 'next_block' : 'next_file';
+        case 'k':
+            return event.shiftKey ? 'prev_block' : 'prev_file';
+        case 'v':
+            return 'mark_viewed';
+        case '[':
+            return 'stack_parent';
+        case ']':
+            return 'stack_child';
+        default:
+            return null;
+    }
+}
+
+/** The pull request one step toward the base (`-1`) or away from it (`1`) in a bottom-first stack. */
+export function adjacent_stack_pull(numbers: number[], current: number, direction: 1 | -1): number | null {
+    const index = numbers.indexOf(current);
+    if (index < 0) return null;
+    return numbers[index + direction] ?? null;
+}
+
 /** Indexes of rows that start a run of changed rows (the targets of Shift+J/K in the IDE view). */
 export function change_block_starts(changed: boolean[]): number[] {
     const starts: number[] = [];

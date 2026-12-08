@@ -749,6 +749,70 @@
         return { path, line, offset: row.getBoundingClientRect().top - container.top };
     }
 
+    /**
+     * Switches a file between changes-only and the whole file without moving the code being read:
+     * the line at `anchor` (else the first line in view) stays at the same height on screen while the
+     * extra lines load in above and below it.
+     */
+    function toggle_full_file(path: string, anchor: HTMLElement | null = null) {
+        // Changes-only drops unchanged lines, so anchor on a changed one that will still be there.
+        const collapsing = Boolean(full_file_mode[path]);
+        const place = all_files_el ? file_place(all_files_el, path, anchor, collapsing) : null;
+        full_file_mode = { ...full_file_mode, [path]: !full_file_mode[path] };
+        manual_expanded = { ...manual_expanded, [path]: true };
+        if (!place || !all_files_el) return;
+        const container = all_files_el;
+        pin_container_scroll(
+            container,
+            () => {
+                const rows = [...place.card.querySelectorAll<HTMLElement>('tr.line[data-line]')];
+                const row = rows.find((r) => Number(r.dataset.line) >= place.line) ?? rows.at(-1);
+                if (!row) return;
+                const top = container.getBoundingClientRect().top;
+                container.scrollTop += row.getBoundingClientRect().top - top - place.offset;
+            },
+            all_files_inner_el,
+        );
+    }
+
+    function file_place(
+        container: HTMLElement,
+        path: string,
+        anchor: HTMLElement | null,
+        changed_only = false,
+    ): { card: HTMLElement; line: number; offset: number } | null {
+        const card = [...container.querySelectorAll<HTMLElement>('.file-card')].find((c) => c.dataset.path === path);
+        if (!card) return null;
+        const rows = [...card.querySelectorAll<HTMLElement>('tr.line')];
+        let index: number | null;
+        if (anchor) {
+            index = rows.findIndex((r) => anchor.compareDocumentPosition(r) & Node.DOCUMENT_POSITION_FOLLOWING);
+            if (index < 0) index = null;
+        } else {
+            const bounds = container.getBoundingClientRect();
+            const in_view = (r: HTMLElement) => r.getBoundingClientRect().bottom > bounds.top + STICKY_HEADER_HEIGHT;
+            const changed = changed_only
+                ? rows.findIndex((r) => in_view(r) && r.querySelector('td.code.add, td.code.delete') && r.dataset.line)
+                : -1;
+            index =
+                changed >= 0 && rows[changed]!.getBoundingClientRect().top < bounds.bottom
+                    ? changed
+                    : first_visible_index(
+                          rows.map((r) => r.getBoundingClientRect()),
+                          bounds.top + STICKY_HEADER_HEIGHT,
+                          bounds.bottom,
+                      );
+        }
+        if (index === null) return null;
+        const line = nearest_line(
+            rows.map((r) => (r.dataset.line ? Number(r.dataset.line) : null)),
+            index,
+        );
+        const row = rows[index];
+        if (line === null || !row) return null;
+        return { card, line, offset: row.getBoundingClientRect().top - container.getBoundingClientRect().top };
+    }
+
     function reveal_ide_line(container: HTMLElement, line: number, offset: number) {
         const find_row = () => {
             const rows = [...container.querySelectorAll<HTMLElement>('tr[data-line]')];
@@ -2020,10 +2084,7 @@
                                     type="button"
                                     class="icon-btn"
                                     title={full ? 'Show changes only' : 'Show the whole file'}
-                                    onclick={() => {
-                                        full_file_mode = { ...full_file_mode, [file.filename]: !full };
-                                        manual_expanded = { ...manual_expanded, [file.filename]: true };
-                                    }}
+                                    onclick={() => toggle_full_file(file.filename)}
                                 >
                                     {full ? '⇳' : '⇕'}
                                 </button>
@@ -2124,8 +2185,7 @@
                                                 type="button"
                                                 class="popover-item"
                                                 onclick={() => {
-                                                    full_file_mode = { ...full_file_mode, [file.filename]: !full };
-                                                    manual_expanded = { ...manual_expanded, [file.filename]: true };
+                                                    toggle_full_file(file.filename);
                                                     open_file_menu = null;
                                                 }}
                                             >
@@ -2212,9 +2272,7 @@
                                             on_expand_reviewed_item={(key) => expand_reviewed_item(file.filename, key)}
                                             on_expand={full
                                                 ? undefined
-                                                : () => {
-                                                      full_file_mode = { ...full_file_mode, [file.filename]: true };
-                                                  }}
+                                                : (anchor) => toggle_full_file(file.filename, anchor)}
                                             on_symbol_hover={show_symbol_popover}
                                             on_symbol_leave={hide_symbol_soon}
                                             on_symbol_jump={jump_to_symbol}

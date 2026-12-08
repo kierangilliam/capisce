@@ -121,7 +121,8 @@
         on_toggle_reviewed_item: (key: string) => void;
         on_hide_reviewed_item: (key: string) => void;
         on_expand_reviewed_item: (key: string) => void;
-        on_expand?: () => void;
+        /** Gets the clicked hunk's header row, so the page can keep that spot in view. */
+        on_expand?: (anchor: HTMLElement | null) => void;
         on_symbol_hover?: (symbol: SymbolInfo, rect: DOMRect, pinned: boolean) => void;
         on_symbol_leave?: () => void;
         on_symbol_jump?: (def: SymbolDefinition) => void;
@@ -734,7 +735,7 @@
                                     class="hunk-expand"
                                     title="Show the whole file"
                                     aria-label="Show the whole file"
-                                    onclick={on_expand}
+                                    onclick={(e) => on_expand?.(e.currentTarget.closest('tr'))}
                                 >
                                     ⇕
                                 </button>

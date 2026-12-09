@@ -46,7 +46,14 @@
         if (id !== pr_state) router.visit(state_href(id));
     }
 
-    // Cmd/Ctrl+O jumps to Open; bare 1-4 pick a state tab (mirrors the file filters on a PR).
+    function pull_href(number: number): string {
+        return `/${repository.owner}/${repository.name}/pull/${number}`;
+    }
+
+    let filter_el = $state<HTMLInputElement | null>(null);
+
+    // Cmd/Ctrl+O jumps to Open; Cmd/Ctrl+1-9 open the first nine pull requests on screen; bare 1-4
+    // pick a state tab (mirrors the file filters on a PR); / focuses the filter.
     function handle_keydown(event: KeyboardEvent) {
         const mod = event.metaKey || event.ctrlKey;
         if (mod && !event.shiftKey && !event.altKey && event.key.toLowerCase() === 'o') {
@@ -54,7 +61,22 @@
             show_state('open');
             return;
         }
-        if (mod || event.altKey || event.shiftKey || is_typing_target(event.target)) return;
+        if (mod && !event.shiftKey && !event.altKey && /^Digit[1-9]$/.test(event.code)) {
+            const target = jump_targets[Number(event.code.slice(5)) - 1];
+            if (target) {
+                event.preventDefault();
+                router.visit(pull_href(target.number));
+            }
+            return;
+        }
+        if (mod || event.altKey || is_typing_target(event.target)) return;
+        if (event.key === '/') {
+            event.preventDefault();
+            filter_el?.focus();
+            filter_el?.select();
+            return;
+        }
+        if (event.shiftKey) return;
         if (event.key < '1' || event.key > '4' || event.key.length !== 1) return;
         const tab = STATES[Number(event.key) - 1];
         if (tab) {
@@ -118,6 +140,19 @@
     function toggle_stack(key: string) {
         expanded_stacks = { ...expanded_stacks, [key]: !expanded_stacks[key] };
     }
+
+    // What Cmd/Ctrl+1-9 open, in screen order: each pull request row, a collapsed stack (its bottom
+    // pull request, whose title it shows), or each member of an open stack.
+    let jump_targets = $derived(
+        filtered
+            .flatMap((row) => {
+                if (row.kind === 'pull') return [{ key: `pull-${row.pull.number}`, number: row.pull.number }];
+                if (!stack_open(row)) return [{ key: row.key, number: row.pulls[0].number }];
+                return row.pulls.map((member) => ({ key: `pull-${member.number}`, number: member.number }));
+            })
+            .slice(0, 9),
+    );
+    let jump_index = $derived(new Map(jump_targets.map((target, index) => [target.key, index + 1])));
 
     function stack_authors(stack: GitHubPullRequest[]): string {
         return [...new Set(stack.map((pull) => pull.user_login))].join(', ');
@@ -206,12 +241,20 @@
                 </a>
             {/each}
         </div>
-        <input
-            type="search"
-            class="filter"
-            placeholder="Filter by title, author, or #…"
-            bind:value={query}
-        />
+        <span class="filter-wrap">
+            <input
+                bind:this={filter_el}
+                type="search"
+                class="filter"
+                placeholder="Filter by title, author, or #…"
+                title="Filter (/)"
+                bind:value={query}
+                onkeydown={(event) => {
+                    if (event.key === 'Escape' && !query) filter_el?.blur();
+                }}
+            />
+            <ShortcutHint combo="/" />
+        </span>
     </div>
 
     {#if error}
@@ -227,6 +270,7 @@
                     <li class="pr-row">{@render pull_row(row.pull)}</li>
                 {:else}
                     {@const open = stack_open(row)}
+                    {@const slot = jump_index.get(row.key)}
                     <li class="pr-row stack-row" class:open>
                         <button
                             type="button"
@@ -235,7 +279,10 @@
                             onclick={() => toggle_stack(row.key)}
                         >
                             <span class="stack-caret" aria-hidden="true">{open ? '⌄' : '›'}</span>
-                            <span class="state-badge stack">Stack · {row.pulls.length}</span>
+                            <span class="badge-anchor">
+                                <span class="state-badge stack">Stack · {row.pulls.length}</span>
+                                {#if slot}<ShortcutHint combo="mod+{slot}" />{/if}
+                            </span>
                             <span class="pr-title">{row.pulls[0].title}</span>
                         </button>
                         <div class="pr-meta stack-meta">
@@ -273,12 +320,17 @@
 
 {#snippet pull_row(pull: GitHubPullRequest)}
     {@const badge = state_label(pull)}
+    {@const slot = jump_index.get(`pull-${pull.number}`)}
     <div class="pr-main">
-        <span class="state-badge {badge.toLowerCase()}">{badge}</span>
+        <span class="badge-anchor">
+            <span class="state-badge {badge.toLowerCase()}">{badge}</span>
+            {#if slot}<ShortcutHint combo="mod+{slot}" />{/if}
+        </span>
         <a
             use:inertia={{ prefetch: 'hover' }}
-            href="/{repository.owner}/{repository.name}/pull/{pull.number}"
+            href={pull_href(pull.number)}
             class="pr-title"
+            title={slot ? `Open (${shortcut_label(`mod+${slot}`)})` : undefined}
         >
             {pull.title}
         </a>
@@ -410,6 +462,8 @@
         color: var(--text);
         font-weight: 600;
     }
+    .filter-wrap { position: relative; display: inline-flex; }
+    .badge-anchor { position: relative; display: inline-flex; }
     .filter {
         width: 260px;
         height: 32px;
@@ -514,6 +568,7 @@
             padding-block: 8px;
         }
         .header-row { flex-wrap: wrap; }
-        .filter { flex: 1 1 100%; width: auto; min-width: 0; }
+        .filter-wrap { flex: 1 1 100%; min-width: 0; }
+        .filter { flex: 1; width: auto; min-width: 0; }
     }
 </style>

@@ -133,7 +133,7 @@ output is shown as plain text, like before.
 
 ## The MCP tools
 
-The MCP endpoint (`POST /api/mcp`, agent token auth) exposes the same pipeline to coding agents:
+The MCP endpoint (`POST /api/mcp`, OAuth sign-in) exposes the same pipeline to coding agents:
 
 - `transform_snippet`: `{ code, language? | path?, repository?, ref? }` renders a fragment (one
   function, a few statements, an impl block, or a whole file). Fragments that do not parse at the

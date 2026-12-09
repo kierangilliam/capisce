@@ -8,8 +8,12 @@ pub struct AgentToken {
     pub id: u64,
     pub user_id: u64,
     pub name: String,
+    pub client_id: Option<String>,
     #[serde(skip)]
     pub token_hash: String,
+    #[serde(skip)]
+    pub refresh_token_hash: Option<String>,
+    pub expires_at: Option<Timestamp>,
     pub last_used_at: Option<Timestamp>,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,

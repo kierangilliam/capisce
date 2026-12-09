@@ -827,6 +827,7 @@ dependencies = [
 name = "capiscehub"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
  "globset",
  "laravel-rust",
  "mimalloc",
@@ -840,6 +841,7 @@ dependencies = [
  "tracing",
  "tree-sitter",
  "tree-sitter-rust",
+ "url",
 ]
 
 [[package]]

@@ -2,7 +2,8 @@ use laravel::http::middleware::PreventRequestForgery;
 use laravel::prelude::*;
 
 use crate::http::handlers::{
-    branch_reads, comments, github_auth, pull_merges, pull_stack_merges, repositories, repository_blobs, resolved_comments, welcome,
+    branch_reads, comments, github_auth, oauth_authorizations, oauth_metadata, pull_merges, pull_stack_merges, repositories,
+    repository_blobs, resolved_comments, welcome,
 };
 
 pub fn routes(route: &mut Router) {
@@ -12,6 +13,13 @@ pub fn routes(route: &mut Router) {
     route.get("/auth/github/callback", github_auth::callback);
 
     route.post("/logout", github_auth::destroy);
+
+    // MCP clients look for the metadata at the root and, per RFC 9728, under the resource's own path.
+    route.get("/.well-known/oauth-protected-resource", oauth_metadata::protected_resource);
+    route.get("/.well-known/oauth-protected-resource/api/mcp", oauth_metadata::protected_resource);
+    route.get("/.well-known/oauth-authorization-server", oauth_metadata::authorization_server);
+    route.get("/oauth/authorize", oauth_authorizations::show);
+    route.post("/oauth/authorize", oauth_authorizations::store);
     route.get("/repositories", repositories::index);
 
     route.prefix("/api").group(|route| {

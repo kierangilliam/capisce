@@ -3,6 +3,7 @@ pub mod comprehension;
 pub mod github_auth;
 pub mod github_cache;
 pub mod github_client;
+pub mod oauth;
 pub mod pull_merging;
 pub mod transforms;
 pub mod viewed_settings;

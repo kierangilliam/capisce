@@ -144,3 +144,15 @@ Notes for multi-instance deployments:
 | `RUN_MIGRATIONS` | No | `true` | Runs `capiscehub migrate --force` on container startup. Set `false` for multi-replica deploys. |
 | `RUN_QUEUE_WORKER` | No | `true` | Runs `capiscehub queue:work` alongside the server in the container. Set `false` when you run the worker as its own service. |
 | `SERVER_PORT` / `PORT` | No | `8080` | HTTP listen port inside the container. |
+
+## Connecting coding agents (MCP)
+
+Capisce Hub serves an MCP endpoint at `/api/mcp`. Agents sign in through the browser with OAuth, so there's no token to copy. For Claude Code:
+
+```sh
+claude mcp add --transport http capisce https://<your-hub-host>/api/mcp
+```
+
+Then run `/mcp` in Claude Code and choose to authenticate. A browser opens. Sign in with GitHub if you aren't already, and approve the agent on the consent screen. Claude Code stores the token and refreshes it on its own (access tokens last an hour).
+
+Any MCP client that supports OAuth works the same way: the endpoint answers `401` with a `WWW-Authenticate` header pointing to `/.well-known/oauth-protected-resource`, and the client registers itself at `/api/oauth/register` before sending you to `/oauth/authorize`. Redirect URIs must be `https://`, or `http://` on `localhost`.

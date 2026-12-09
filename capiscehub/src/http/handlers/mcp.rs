@@ -4,10 +4,11 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::http::handlers::repository_blobs;
-use crate::models::{AgentToken, Comment, Repository, User};
+use crate::models::{Comment, Repository, User};
 use crate::services::github_auth::GitHubSession;
 use crate::services::github_cache::{self, CacheScope};
-use crate::services::github_client::{GitHubApiError, sha256_hex};
+use crate::services::github_client::GitHubApiError;
+use crate::services::oauth;
 use crate::services::transforms::syntax::SyntaxLanguage;
 use crate::services::transforms::{self, Transform, TransformResult};
 
@@ -19,18 +20,31 @@ struct JsonRpcRequest {
     params: Value,
 }
 
-pub async fn handle(request: Request) -> laravel::Result<Json<Value>> {
-    let user_id = authenticate_token(&request).await?;
+const PROTOCOL_VERSIONS: [&str; 3] = ["2025-11-25", "2025-06-18", "2025-03-26"];
+
+pub async fn handle(request: Request) -> laravel::Result<Response> {
+    let user_id = match request.bearer_token() {
+        Some(token) => oauth::token_user(token).await?,
+        None => None,
+    };
+    let Some(user_id) = user_id else {
+        return Ok(unauthorized(&request));
+    };
+
     let raw: Value = request.json()?;
     let rpc: JsonRpcRequest = serde_json::from_value(raw).map_err(|_| laravel::abort(400))?;
-    let id = rpc.id.clone().unwrap_or(Value::Null);
+    // Notifications (no id) and responses to server requests expect no reply.
+    let Some(id) = rpc.id.clone() else {
+        return Ok(StatusCode::ACCEPTED.into_response());
+    };
 
     let result = match rpc.method.as_str() {
         "initialize" => Ok(json!({
-            "protocolVersion": "2025-03-26",
+            "protocolVersion": negotiated_version(&rpc.params),
             "capabilities": { "tools": {} },
             "serverInfo": { "name": "capiscehub", "version": env!("CARGO_PKG_VERSION") }
         })),
+        "ping" => Ok(json!({})),
         "tools/list" => Ok(json!({ "tools": tool_definitions() })),
         "tools/call" => call_tool(user_id, &rpc.params).await,
         other => Err(format!("unknown method: {other}")),
@@ -45,31 +59,28 @@ pub async fn handle(request: Request) -> laravel::Result<Json<Value>> {
         }),
     };
 
-    Ok(Json(response))
+    Ok(Json(response).into_response())
 }
 
-async fn authenticate_token(request: &Request) -> laravel::Result<u64> {
-    let header = request
-        .header("authorization")
-        .and_then(|value| value.strip_prefix("Bearer "))
-        .ok_or_else(|| laravel::abort(401))?;
+/// The endpoint never pushes messages over a standing stream, so it has no GET side.
+pub async fn show() -> Response {
+    StatusCode::METHOD_NOT_ALLOWED.with_header("allow", "POST")
+}
 
-    let hash = sha256_hex(header.trim());
-    let Some(mut token) = AgentToken::query()
-        .filter(AgentToken::token_hash.eq(hash))
-        .first()
-        .await?
-    else {
-        return Err(laravel::abort(401));
-    };
+/// Points the client at the discovery document so it can sign the user in (RFC 9728).
+fn unauthorized(request: &Request) -> Response {
+    let metadata = format!("{}/.well-known/oauth-protected-resource/api/mcp", request.origin());
+    Json(json!({ "error": "unauthorized", "error_description": "Sign in to Capisce Hub to use its MCP tools." }))
+        .with_status(StatusCode::UNAUTHORIZED)
+        .with_header("www-authenticate", format!("Bearer resource_metadata=\"{metadata}\""))
+}
 
-    let user_id = token.user_id;
-    let _ = update!(token {
-        last_used_at: Some(laravel::now()),
-    })
-    .await;
-
-    Ok(user_id)
+fn negotiated_version(params: &Value) -> &'static str {
+    let requested = params.get("protocolVersion").and_then(Value::as_str);
+    PROTOCOL_VERSIONS
+        .into_iter()
+        .find(|version| Some(*version) == requested)
+        .unwrap_or(PROTOCOL_VERSIONS[0])
 }
 
 fn tool_definitions() -> Value {

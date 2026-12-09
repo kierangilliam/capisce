@@ -10,6 +10,7 @@ publish = false
 name = "app"
 
 [dependencies]
+base64 = "0.22"
 globset = "0.4"
 laravel-rust = { version = "0.2", features = ["database-postgres", "database-sqlite", "redis", "sqs"] }
 mimalloc = "0.1"
@@ -23,6 +24,7 @@ toml = "0.8"
 tracing = "0.1"
 tree-sitter = "0.25"
 tree-sitter-rust = "0.24"
+url = "2"
 
 # Line tables keep panic and backtrace locations while making builds faster and binaries smaller.
 [profile.dev]

@@ -12,8 +12,10 @@
     import SymbolPopover from '@/components/SymbolPopover.svelte';
     import {
         build_rich_diff,
+        add_symbol_definition,
         build_symbol_index,
         parse_patch_to_hunks,
+        symbol_definition,
         type BuiltFileDiff,
         type SymbolDefinition,
         type SymbolInfo,
@@ -22,6 +24,7 @@
     import { xsrf_headers } from '@/lib/http';
     import { create_load_queue } from '@/lib/load_queue';
     import type { RenderedFile } from '@/lib/rendered';
+    import { import_lookups, lookup_key, resolve_import } from '@/lib/symbol_imports';
     import { render_github_html, render_markdown } from '@/lib/markdown';
     import { describe_staleness, fetch_merge_state, has_conflicts, same_stack, type Mergeability } from '@/lib/merge_state';
     import { line_snippet } from '@/lib/pr_comments';
@@ -364,9 +367,16 @@
         return map;
     });
 
-    let symbols = $derived(
-        build_symbol_index(head_rendered_map, repository.owner, repository.name, pull.head_sha),
-    );
+    // Definitions of names the changed files import from files the pull request leaves alone.
+    let imported_definitions = $state<{ sha: string; name: string; def: SymbolDefinition }[]>([]);
+
+    let symbols = $derived.by(() => {
+        const index = build_symbol_index(head_rendered_map, repository.owner, repository.name, pull.head_sha);
+        for (const { sha, name, def } of imported_definitions) {
+            if (sha === pull.head_sha) add_symbol_definition(index, name, def);
+        }
+        return index;
+    });
 
     let comments_by_path = $derived.by(() => {
         const map = new Map<string, GitHubPullComment[]>();
@@ -436,6 +446,57 @@
                 load_queue.want(key, load_priority(file.filename, index), () =>
                     ensure_file_loaded(file, base_override).finally(() => queued_load_positions.delete(key)),
                 );
+            }
+        });
+    });
+
+    // Imported files are only read for their pseudocode, so they skip the blob cache; a missing file stays null.
+    const import_renders = new Map<string, Promise<RenderedFile | null>>();
+    const scanned_for_imports = new Set<string>();
+
+    function load_import_render(sha: string, path: string): Promise<RenderedFile | null> {
+        const key = `${sha}:${path}`;
+        const loaded = rendered_cache[key];
+        if (loaded) return Promise.resolve(loaded);
+        let pending = import_renders.get(key);
+        if (!pending) {
+            pending = fetch(
+                `/api/github/${encodeURIComponent(repository.owner)}/${encodeURIComponent(repository.name)}/blob?git_ref=${encodeURIComponent(sha)}&path=${encodeURIComponent(path)}`,
+            )
+                .then(async (response) => (response.ok ? ((await response.json()) as BlobResponse).rendered ?? null : null))
+                .catch(() => null);
+            import_renders.set(key, pending);
+        }
+        return pending;
+    }
+
+    // Once a changed Rust file renders, look up the in-crate names it imports in the background, so hovering
+    // them shows their definitions too.
+    $effect(() => {
+        const map = head_rendered_map;
+        const sha = pull.head_sha;
+        untrack(() => {
+            for (const [path, rendered] of Object.entries(map)) {
+                if (scanned_for_imports.has(`${sha}:${path}`)) continue;
+                scanned_for_imports.add(`${sha}:${path}`);
+                for (const lookup of import_lookups(path, rendered)) {
+                    const key = `import:${sha}:${lookup_key(lookup)}`;
+                    if (scanned_for_imports.has(key)) continue;
+                    scanned_for_imports.add(key);
+                    load_queue.want(key, LOAD_IDLE_TIER * LOAD_TIER_SPAN, async () => {
+                        const found = await resolve_import(lookup, (file) => load_import_render(sha, file));
+                        if (!found) return;
+                        const def = symbol_definition(
+                            found.path,
+                            found.rendered,
+                            found.item,
+                            repository.owner,
+                            repository.name,
+                            sha,
+                        );
+                        if (def) imported_definitions = [...imported_definitions, { sha, name: lookup.name, def }];
+                    });
+                }
             }
         });
     });

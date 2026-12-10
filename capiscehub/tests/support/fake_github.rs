@@ -63,6 +63,8 @@ pub struct State {
     pub native_stack: Option<Vec<u64>>,
     /// The stacks API isn't available (older API / GitHub Enterprise).
     pub stacks_api_missing: bool,
+    /// Listing pull requests fails (rate limit, outage).
+    pub list_pulls_fails: bool,
     /// Async merges report `pending` this many times before finishing.
     pub async_pending_polls: u32,
     pub trunk: String,
@@ -183,6 +185,7 @@ fn respond(state: &Mutex<State>, request: &Request) -> FakeResponse {
     let method = request.method().clone();
 
     match (method, segments.as_slice()) {
+        (Method::GET, ["pulls"]) if state.list_pulls_fails => error(502, "Bad Gateway"),
         (Method::GET, ["pulls"]) => {
             let open: Vec<_> = state
                 .pulls

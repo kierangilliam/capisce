@@ -296,6 +296,26 @@ async fn merge_state_reports_fresh_head_base_and_stack(app: Application) {
     assert!(cache::get::<GitHubPullDetail>(&key).await.unwrap().is_none());
 }
 
+/// A failed listing says nothing about the stack, so the page must keep the one it shows rather than
+/// treat the pull request as no longer stacked.
+#[laravel::test]
+async fn merge_state_leaves_out_the_stack_when_github_cannot_list_pulls(app: Application) {
+    let user = user_with_github_token().await;
+    let github = FakeGitHub::chain(3);
+    github.state.lock().unwrap().list_pulls_fails = true;
+    let _http = github.install();
+
+    let body = app
+        .get("/api/github/acme/merging/pull/2/merge")
+        .acting_as(&user)
+        .await
+        .assert_ok()
+        .json();
+
+    assert_eq!(body["number"], json!(2));
+    assert!(body.get("stack").is_none());
+}
+
 #[laravel::test]
 async fn rejects_unknown_merge_method(app: Application) {
     let user = user_with_github_token().await;

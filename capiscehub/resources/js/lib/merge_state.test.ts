@@ -11,6 +11,7 @@ const pull = {
 
 function fresh(overrides: Partial<PullMergeState> = {}): PullMergeState {
     return {
+        number: 6,
         state: 'open',
         merged: false,
         draft: false,

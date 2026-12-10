@@ -164,7 +164,8 @@ async fn render(source: String, path: String, transform: Transform, snippet: boo
     })
 }
 
-fn runtime_version() -> &'static str {
+/// Changes whenever the built-in transforms do, so anything cached from their output can key on it.
+pub fn runtime_version() -> &'static str {
     static VERSION: OnceLock<String> = OnceLock::new();
     VERSION.get_or_init(|| sha256_hex(RUNTIME_BUNDLE)[..16].to_string())
 }

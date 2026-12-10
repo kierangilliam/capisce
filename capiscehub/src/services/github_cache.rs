@@ -101,10 +101,12 @@ pub fn key_for_rendered_blob(
     path: &str,
 ) -> String {
     let path_hash = &github_client::sha256_hex(path)[..24];
+    // The blob carries rendered pseudocode, so a new transform bundle must not reuse older renders.
     format!(
-        "v5:gh:{}:blob:{}:{git_ref}:{path_hash}",
+        "v5:gh:{}:blob:{}:{}:{git_ref}:{path_hash}",
         scope.key_segment(),
-        repo_hash(owner, name)
+        repo_hash(owner, name),
+        transforms::runtime_version()
     )
 }
 

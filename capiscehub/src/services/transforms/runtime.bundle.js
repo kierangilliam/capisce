@@ -756,6 +756,7 @@
 		const tail_index = find_tail_index(nodes);
 		const regions = item_regions(nodes);
 		const statements = [];
+		let decorators = [];
 		let previous;
 		let open;
 		for (const [index, node] of nodes.entries()) {
@@ -781,7 +782,15 @@
 			if (index === tail_index) {
 				const tail = node.type === "expression_statement" ? node.namedChildren[0] : node;
 				if (tail) statements.push(...expression_statements(tail, mode));
-			} else statements.push(...item_statements(node));
+			} else {
+				const produced = item_statements(node);
+				if (node.type === "attribute_item") decorators.push(...produced);
+				else if (!is_comment(node)) {
+					if (produced.length === 0) for (const decorator of decorators) statements.splice(statements.indexOf(decorator), 1);
+					decorators = [];
+				}
+				statements.push(...produced);
+			}
 			previous = node;
 			if (open && index === open.end_index) {
 				close_item(statements, open.from, open.id);
@@ -888,7 +897,7 @@
 		const name = path.text;
 		const args = attribute.childForFieldName("arguments");
 		const keeps_message = name === "error" && args?.namedChildren[0]?.type === "string_literal";
-		if (!(name === "test" || name.endsWith("::test") || name.startsWith("laravel::") || keeps_message)) return void 0;
+		if (!(name === "test" || name.endsWith("::test") || name.startsWith("laravel::") || name === "cfg" || keeps_message)) return void 0;
 		const decorator = concat("@", type_ref(name.replaceAll("::", "."), name, "attribute"));
 		if (!args) return decorator;
 		return call_doc(decorator, macro_arguments(args));

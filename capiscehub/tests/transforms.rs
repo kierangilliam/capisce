@@ -263,3 +263,34 @@ fn the_old_rust_preset_name_still_selects_the_rust_preset() {
     );
     assert_eq!(Transform::preset("none", Map::new()), Transform::None);
 }
+
+#[test]
+fn rust_preset_keeps_cfg_attributes_on_items_and_statements() {
+    let source = r#"#[cfg(feature = "cloud")]
+mod billing;
+#[cfg(feature = "cloud")]
+use crate::billing::BillingApi;
+
+pub fn routes(route: &mut Router) {
+    // Billing
+    #[cfg(feature = "cloud")]
+    org_routes(route, |route| {
+        route.get("/billing", billing_api::show);
+    });
+
+    #[cfg(not(test))]
+    let limit = 10;
+}
+"#;
+    let text = text_of(&preset(json!({})), source);
+
+    assert!(
+        text.contains("    # Billing\n    @cfg(feature=\"cloud\")\n    org_routes("),
+        "{text}"
+    );
+    assert!(
+        text.starts_with("pub fn routes"),
+        "a hidden item drops its cfg too: {text}"
+    );
+    assert!(text.contains("    @cfg(not(test))\n    limit = 10"), "{text}");
+}

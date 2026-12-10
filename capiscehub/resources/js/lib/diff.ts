@@ -401,29 +401,43 @@ export function build_symbol_index(
     for (const [path, rendered] of Object.entries(rendered_by_path)) {
         for (const item of rendered.items) {
             if (!item.name || item.kind === 'impl') continue;
-            const snippet_lines = rendered.lines
-                .filter((line) => line.item === item.id)
-                .slice(0, 18)
-                .map((line) => line.text);
-            if (snippet_lines.length === 0) continue;
-
-            const def: SymbolDefinition = {
-                path,
-                line: item.start_line,
-                python: snippet_lines.join('\n'),
-                github_url: `https://github.com/${owner}/${name}/blob/${head_sha}/${path}#L${item.start_line}`,
-            };
-
-            const existing = symbols[item.name];
-            if (!existing) {
-                symbols[item.name] = { name: item.name, definitions: [def] };
-            } else if (!existing.definitions.some((d) => d.path === def.path && d.line === def.line)) {
-                existing.definitions.push(def);
-            }
+            const def = symbol_definition(path, rendered, item, owner, name, head_sha);
+            if (def) add_symbol_definition(symbols, item.name, def);
         }
     }
 
     return symbols;
+}
+
+/** How one item reads in a symbol popover: its first lines of pseudocode and where it lives. */
+export function symbol_definition(
+    path: string,
+    rendered: RenderedFile,
+    item: RustItem,
+    owner: string,
+    name: string,
+    head_sha: string,
+): SymbolDefinition | null {
+    const snippet_lines = rendered.lines
+        .filter((line) => line.item === item.id)
+        .slice(0, 18)
+        .map((line) => line.text);
+    if (snippet_lines.length === 0) return null;
+    return {
+        path,
+        line: item.start_line,
+        python: snippet_lines.join('\n'),
+        github_url: `https://github.com/${owner}/${name}/blob/${head_sha}/${path}#L${item.start_line}`,
+    };
+}
+
+export function add_symbol_definition(symbols: Record<string, SymbolInfo>, name: string, def: SymbolDefinition): void {
+    const existing = symbols[name];
+    if (!existing) {
+        symbols[name] = { name, definitions: [def] };
+    } else if (!existing.definitions.some((d) => d.path === def.path && d.line === def.line)) {
+        existing.definitions.push(def);
+    }
 }
 
 /** Character ranges [start, end) within a line's text. */

@@ -315,6 +315,7 @@ function block_statements(nodes: Node[], mode: Mode): Statement[] {
     const tail_index = find_tail_index(nodes);
     const regions = item_regions(nodes);
     const statements: Statement[] = [];
+    let decorators: Statement[] = [];
     let previous: Node | undefined;
     let open: { id: number; from: number; end_index: number } | undefined;
     for (const [index, node] of nodes.entries()) {
@@ -336,7 +337,17 @@ function block_statements(nodes: Node[], mode: Mode): Statement[] {
             const tail = node.type === 'expression_statement' ? node.namedChildren[0] : node;
             if (tail) statements.push(...expression_statements(tail, mode));
         } else {
-            statements.push(...item_statements(node));
+            const produced = item_statements(node);
+            if (node.type === 'attribute_item') {
+                decorators.push(...produced);
+            } else if (!is_comment(node)) {
+                // Something the pseudocode leaves out (a `use`, or `mod billing;`) takes its decorators with it.
+                if (produced.length === 0) {
+                    for (const decorator of decorators) statements.splice(statements.indexOf(decorator), 1);
+                }
+                decorators = [];
+            }
+            statements.push(...produced);
         }
         previous = node;
         if (open && index === open.end_index) {
@@ -509,7 +520,9 @@ function decorator_doc(node: Node): Doc | undefined {
     const name = path.text;
     const args = attribute.childForFieldName('arguments');
     const keeps_message = name === 'error' && args?.namedChildren[0]?.type === 'string_literal';
-    const keep = name === 'test' || name.endsWith('::test') || name.startsWith('laravel::') || keeps_message;
+    // `cfg` says when the code exists at all (e.g. only with a cargo feature), which changes what it does.
+    const keep =
+        name === 'test' || name.endsWith('::test') || name.startsWith('laravel::') || name === 'cfg' || keeps_message;
     if (!keep) return undefined;
     const shown = name.replaceAll('::', '.');
     const decorator: Doc = concat('@', type_ref(shown, name, 'attribute'));

@@ -186,6 +186,9 @@
     let comments = $state<GitHubPullComment[]>([]);
     let viewed_undo = $state.raw<ViewedUndoEntry[]>([]);
     let review_focus = $state.raw<{ kind: 'block'; el: HTMLElement } | { kind: 'file'; path: string } | null>(null);
+    // Files outside the pull request opened in the IDE from a symbol popover, shown read-only.
+    const CONTEXT_STATUS = 'unchanged';
+    let context_files = $state<GitHubPullFile[]>([]);
     let pending_ide_reveal = $state.raw<{ path: string; line: number; offset: number } | null>(null);
     // Shift+J/K past the end of an IDE file: land on the next file's first (or previous file's last) change.
     let pending_ide_block = $state.raw<{ path: string; direction: 1 | -1 } | null>(null);
@@ -254,8 +257,13 @@
         if (!file.filename.endsWith('.rs') || file_language(file.filename) !== 'python') return null;
         const base_path = base_sha === pull.base_sha ? (file.previous_filename ?? file.filename) : file.filename;
         const head_error = file.status === 'removed' ? undefined : transform_errors[`${pull.head_sha}:${file.filename}`];
-        const base_error = file.status === 'added' ? undefined : transform_errors[`${base_sha}:${base_path}`];
+        const base_error = !has_base(file) ? undefined : transform_errors[`${base_sha}:${base_path}`];
         return head_error ?? base_error ?? null;
+    }
+
+    // Files the pull request didn't change, opened in the IDE to read a definition, only have a head side.
+    function has_base(file: GitHubPullFile): boolean {
+        return file.status !== 'added' && file.status !== CONTEXT_STATUS;
     }
 
     function file_load_key(file: GitHubPullFile, base_override?: string): string {
@@ -265,7 +273,7 @@
     function needs_load(file: GitHubPullFile, base_override?: string): boolean {
         const base_sha = base_override ?? pull.base_sha;
         const base_path = base_override ? file.filename : (file.previous_filename ?? file.filename);
-        const need_base = file.status !== 'added' && blob_cache[`${base_sha}:${base_path}`] === undefined;
+        const need_base = has_base(file) && blob_cache[`${base_sha}:${base_path}`] === undefined;
         const need_head = file.status !== 'removed' && blob_cache[`${pull.head_sha}:${file.filename}`] === undefined;
         // The blob response carries the server-rendered pseudocode, so the raw blobs are all a file needs.
         return need_base || need_head;
@@ -282,7 +290,7 @@
         try {
             // The blob response carries the server-rendered pseudocode, cached alongside the raw text.
             await Promise.all([
-                file.status === 'added' ? Promise.resolve('') : fetch_blob_raw(base_sha, base_path),
+                has_base(file) ? fetch_blob_raw(base_sha, base_path) : Promise.resolve(''),
                 file.status === 'removed' ? Promise.resolve('') : fetch_blob_raw(pull.head_sha, file.filename),
             ]);
         } catch {
@@ -761,7 +769,9 @@
     let labels = $derived(tab_labels(file_tabs));
     let active_file = $derived(
         tab_state.active && tab_state.active !== OVERVIEW_TAB
-            ? files.find((file) => file.filename === tab_state.active) ?? null
+            ? (files.find((file) => file.filename === tab_state.active) ??
+              context_files.find((file) => file.filename === tab_state.active) ??
+              null)
             : null,
     );
     let rendered_body = $derived(
@@ -943,7 +953,7 @@
         } else if (ide_mode && (!tab_state.active || tab_state.active === OVERVIEW_TAB)) {
             const seed = active_scroll_file ?? filtered_files[0]?.filename ?? ordered_files[0]?.filename;
             if (seed) tab_state = open_tab(tab_state, seed);
-        } else if (!ide_mode && active_file) {
+        } else if (!ide_mode && active_file && active_file.status !== CONTEXT_STATUS) {
             const path = active_file.filename;
             active_scroll_file = path;
             void tick().then(() => {
@@ -1227,10 +1237,36 @@
         }, 180);
     }
 
+    // A definition outside the pull request opens read-only in an IDE tab, scrolled to the definition.
+    function open_context_file(def: SymbolDefinition) {
+        if (!context_files.some((file) => file.filename === def.path)) {
+            context_files = [
+                ...context_files,
+                {
+                    filename: def.path,
+                    status: CONTEXT_STATUS,
+                    additions: 0,
+                    deletions: 0,
+                    changes: 0,
+                    patch: null,
+                    previous_filename: null,
+                },
+            ];
+        }
+        if (!ide_mode) {
+            ide_mode = true;
+            write_ls('capisce:pr:ide-mode', true);
+            set_review_focus(null);
+        }
+        tab_state = open_tab(tab_state, def.path, { pin_current: true });
+        sync_url_file(def.path);
+        pending_ide_reveal = { path: def.path, line: def.line, offset: 120 };
+    }
+
     function jump_to_symbol(def: SymbolDefinition) {
         hovered_symbol = null;
         if (!files.some((f) => f.filename === def.path)) {
-            window.open(def.github_url, '_blank', 'noopener');
+            open_context_file(def);
             return;
         }
         manual_expanded = { ...manual_expanded, [def.path]: true };
@@ -1889,16 +1925,22 @@
 
             {#if active_file}
                 {@const is_viewed = Boolean(viewed[active_file.filename])}
+                {@const is_context = active_file.status === CONTEXT_STATUS}
                 {@const lang = file_language(active_file.filename)}
                 {@const base_path = active_file.previous_filename ?? active_file.filename}
-                {@const base_raw = active_file.status === 'added' ? '' : (blob_cache[`${pull.base_sha}:${base_path}`] ?? '')}
                 {@const head_raw = active_file.status === 'removed' ? '' : (blob_cache[`${pull.head_sha}:${active_file.filename}`] ?? '')}
+                {@const base_raw = is_context ? head_raw : active_file.status === 'added' ? '' : (blob_cache[`${pull.base_sha}:${base_path}`] ?? '')}
+                {@const new_rendered = rendered_cache[`${pull.head_sha}:${active_file.filename}`] ?? null}
                 <div class="file-header ide-file-header">
-                    <label class="viewed-btn" class:checked={is_viewed} title="Mark viewed (v)">
-                        <input type="checkbox" checked={is_viewed} onchange={() => toggle_viewed(active_file.filename)} />
-                        Viewed
-                        <ShortcutHint combo="v" placement="inline" />
-                    </label>
+                    {#if is_context}
+                        <span class="context-badge" title="This file isn't part of the pull request">Not in this PR</span>
+                    {:else}
+                        <label class="viewed-btn" class:checked={is_viewed} title="Mark viewed (v)">
+                            <input type="checkbox" checked={is_viewed} onchange={() => toggle_viewed(active_file.filename)} />
+                            Viewed
+                            <ShortcutHint combo="v" placement="inline" />
+                        </label>
+                    {/if}
                     <span class="file-path" title={active_file.filename}>
                         {#if active_file.previous_filename && active_file.previous_filename !== active_file.filename}
                             {active_file.previous_filename} →
@@ -1929,23 +1971,27 @@
                         </button>
                     {/if}
                     <span class="spacer"></span>
-                    <button
-                        type="button"
-                        class="flag-header-btn"
-                        class:flagged={Boolean(flagged[active_file.filename])}
-                        onclick={() => toggle_flag(active_file.filename)}
-                    >
-                        ⚑ {flagged[active_file.filename] ? 'Flagged' : 'Flag'}
-                    </button>
-                    <span class="diffstat">
-                        <span class="stat-add">+{active_file.additions}</span>
-                        <span class="stat-del">−{active_file.deletions}</span>
-                        <span class="diffstat-blocks">
-                            {#each diffstat_blocks(active_file.additions, active_file.deletions) as block, i (i)}
-                                <span class="diffstat-block {block}"></span>
-                            {/each}
+                    {#if is_context}
+                        <a class="context-github" href={`https://github.com/${repository.owner}/${repository.name}/blob/${pull.head_sha}/${active_file.filename}`} target="_blank" rel="noopener">View on GitHub</a>
+                    {:else}
+                        <button
+                            type="button"
+                            class="flag-header-btn"
+                            class:flagged={Boolean(flagged[active_file.filename])}
+                            onclick={() => toggle_flag(active_file.filename)}
+                        >
+                            ⚑ {flagged[active_file.filename] ? 'Flagged' : 'Flag'}
+                        </button>
+                        <span class="diffstat">
+                            <span class="stat-add">+{active_file.additions}</span>
+                            <span class="stat-del">−{active_file.deletions}</span>
+                            <span class="diffstat-blocks">
+                                {#each diffstat_blocks(active_file.additions, active_file.deletions) as block, i (i)}
+                                    <span class="diffstat-block {block}"></span>
+                                {/each}
+                            </span>
                         </span>
-                    </span>
+                    {/if}
                 </div>
                 <div class="diff-scroll" bind:this={diff_scroll_el}>
                     {#if active_file.status === 'removed'}
@@ -1963,15 +2009,15 @@
                             filename={active_file.filename}
                             {base_raw}
                             {head_raw}
-                            old_rendered={rendered_cache[`${pull.base_sha}:${base_path}`] ?? null}
-                            new_rendered={rendered_cache[`${pull.head_sha}:${active_file.filename}`] ?? null}
+                            old_rendered={is_context ? new_rendered : (rendered_cache[`${pull.base_sha}:${base_path}`] ?? null)}
+                            {new_rendered}
                             show_pseudocode={lang === 'python'}
                             {symbols}
                             pins={pins[active_file.filename] ?? []}
                             comments={comments_by_path.get(active_file.filename) ?? []}
                             private_comments={(private_comments_by_path.get(active_file.filename) ?? []).filter((c) => c.side !== 'LEFT')}
-                            can_comment={Boolean(user && github_connected)}
-                            can_comment_private={Boolean(user)}
+                            can_comment={Boolean(user && github_connected) && !is_context}
+                            can_comment_private={Boolean(user) && !is_context}
                             on_add_comment={(input) => add_pr_comment(active_file.filename, input)}
                             on_add_private_comment={(input) => add_private_comment(active_file, input)}
                             on_resolve_private_comment={resolve_private_comment}
@@ -2947,6 +2993,27 @@
     .diffstat-block.added { background: #1f883d; }
     .diffstat-block.deleted { background: #cf222e; }
     .viewed-btn,
+    .context-badge {
+        padding: 2px 8px;
+        border: 1px solid var(--border);
+        border-radius: 999px;
+        background: var(--surface);
+        font-size: 12px;
+        font-weight: 600;
+        color: var(--muted);
+        white-space: nowrap;
+    }
+
+    .context-github {
+        font-size: 12px;
+        color: var(--muted);
+        white-space: nowrap;
+    }
+
+    .context-github:hover {
+        color: var(--accent);
+    }
+
     .flag-header-btn {
         display: inline-flex;
         align-items: center;

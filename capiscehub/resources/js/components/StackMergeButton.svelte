@@ -103,7 +103,7 @@
         const fresh = await fetch_merge_state(repository, pull.number);
         if (!fresh) return;
         on_fresh_state?.(fresh);
-        if (confirming && (fresh.head_sha !== pull.head_sha || !same_stack(stack, fresh.stack))) {
+        if (confirming && (fresh.head_sha !== pull.head_sha || (fresh.stack !== undefined && !same_stack(stack, fresh.stack)))) {
             reset_confirm();
             error = 'The stack changed on GitHub since this page loaded. Reload to review it before merging.';
             needs_reload = true;

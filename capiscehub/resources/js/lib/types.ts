@@ -103,6 +103,7 @@ export type PullStack = {
 
 /** Fresh mergeability from GitHub (GET .../merge), used to notice a rebase or retarget since load. */
 export type PullMergeState = {
+    number: number;
     state: string;
     merged: boolean;
     draft: boolean;
@@ -110,7 +111,8 @@ export type PullMergeState = {
     mergeable_state: string | null;
     head_sha: string;
     base_ref: string;
-    stack: PullStack | null;
+    /** Missing when GitHub's open pull requests couldn't be listed, so whether it's stacked is unknown. */
+    stack?: PullStack | null;
 };
 
 export type StackMergeStatus = 'queued' | 'running' | 'merged' | 'enqueued' | 'failed';

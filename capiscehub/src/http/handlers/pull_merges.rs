@@ -36,6 +36,7 @@ pub struct PullMerge {
 /// rebased or retargeted it (for example after the stack below it merged) since it loaded.
 #[derive(Debug, Serialize)]
 pub struct PullMergeState {
+    pub number: u64,
     pub state: String,
     pub merged: bool,
     pub draft: bool,
@@ -43,7 +44,10 @@ pub struct PullMergeState {
     pub mergeable_state: Option<String>,
     pub head_sha: String,
     pub base_ref: String,
-    pub stack: Option<PullStack>,
+    /// Left out when GitHub's open pull requests couldn't be listed: the stack is unknown, which is
+    /// not the same as the pull request no longer being stacked.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stack: Option<Option<PullStack>>,
 }
 
 pub async fn show(
@@ -53,13 +57,12 @@ pub async fn show(
     let session = GitHubSession::from_user(Some(user)).await;
     let token = session.token().map(str::to_string);
     let pull = fetch_pull(token.as_deref(), &owner, &name, number).await?;
-    let open_pulls = github_client::list_pulls(token.as_deref(), &owner, &name, "open")
-        .await
-        .unwrap_or_default();
+    let open_pulls = github_client::list_pulls(token.as_deref(), &owner, &name, "open").await;
     github_cache::forget_pull(session.user_id(), &owner, &name, number).await;
 
     Ok(Json(PullMergeState {
-        stack: detect_pull_stack(&pull, &open_pulls),
+        stack: open_pulls.ok().map(|open_pulls| detect_pull_stack(&pull, &open_pulls)),
+        number: pull.number,
         state: pull.state,
         merged: pull.merged,
         draft: pull.draft,

@@ -150,9 +150,12 @@
     let settings_open = $state(false);
     let stack_open = $state(false);
     // GitHub's view of the PR when it no longer matches the page (fetched on merge clicks and refocus).
-    let fresh_stack = $state<{ stack: PullStack | null } | null>(null);
-    let stale_notice = $state<string | null>(null);
-    let shown_stack = $derived(fresh_stack ? fresh_stack.stack : stack);
+    // Tagged with the pull request it came from: the page is reused when moving between pull requests
+    // (e.g. through the stack), and one pull request's state must not hide or replace the next one's.
+    let fresh_stack = $state<{ number: number; stack: PullStack | null } | null>(null);
+    let stale = $state<{ number: number; notice: string } | null>(null);
+    let stale_notice = $derived(stale?.number === pull.number ? stale.notice : null);
+    let shown_stack = $derived(fresh_stack?.number === pull.number ? fresh_stack.stack : stack);
     let fresh_mergeability = $state<(Mergeability & { number: number }) | null>(null);
     let merge_pull = $derived(
         fresh_mergeability?.number === pull.number
@@ -1451,9 +1454,14 @@
     }
 
     function apply_fresh_state(fresh: PullMergeState) {
+        // A late answer for a pull request the user has already left.
+        if (fresh.number !== pull.number) return;
         fresh_mergeability = { number: pull.number, mergeable: fresh.mergeable, mergeable_state: fresh.mergeable_state };
-        stale_notice = describe_staleness(pull, fresh);
-        fresh_stack = same_stack(stack, fresh.stack) ? null : { stack: fresh.stack };
+        const notice = describe_staleness(pull, fresh);
+        stale = notice ? { number: pull.number, notice } : null;
+        // No stack in the answer means GitHub couldn't list open pull requests: keep the page's.
+        if (fresh.stack === undefined) return;
+        fresh_stack = same_stack(stack, fresh.stack) ? null : { number: pull.number, stack: fresh.stack };
     }
 
     // GitHub rebases and retargets stacked PRs when the ones below merge (e.g. via its "Merge stack"),
@@ -1672,7 +1680,7 @@
     <div class="stale-notice" role="status">
         <span>{stale_notice}</span>
         <button type="button" class="topbar-btn" onclick={() => router.reload()}>Reload</button>
-        <button type="button" class="link-btn" onclick={() => (stale_notice = null)}>Dismiss</button>
+        <button type="button" class="link-btn" onclick={() => (stale = null)}>Dismiss</button>
     </div>
 {/if}
 

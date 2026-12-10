@@ -278,14 +278,18 @@
                             aria-expanded={open}
                             onclick={() => toggle_stack(row.key)}
                         >
-                            <span class="stack-caret" aria-hidden="true">{open ? '⌄' : '›'}</span>
                             <span class="badge-anchor">
                                 <span class="state-badge stack">Stack · {row.pulls.length}</span>
                                 {#if slot}<ShortcutHint combo="mod+{slot}" />{/if}
                             </span>
                             <span class="pr-title">{row.pulls[0].title}</span>
+                            <span class="pr-spacer"></span>
+                            <span class="stack-toggle">
+                                {open ? 'Hide' : 'Show'} pull requests
+                                <span class="stack-caret" class:open aria-hidden="true">›</span>
+                            </span>
                         </button>
-                        <div class="pr-meta stack-meta">
+                        <div class="pr-meta">
                             <span class="stack-chain">
                                 {#each row.pulls as member, index (member.number)}
                                     {#if index > 0}<span class="chain-arrow">→</span>{/if}
@@ -532,18 +536,27 @@
         cursor: pointer;
     }
     .stack-summary:hover .pr-title { text-decoration: underline; }
-    .stack-caret {
-        width: 12px;
+    .stack-toggle {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        font-size: 12px;
         color: var(--muted);
+        white-space: nowrap;
+    }
+    .stack-summary:hover .stack-toggle { color: var(--text); }
+    .stack-caret {
+        display: inline-block;
         font-size: 14px;
         line-height: 1;
+        transition: transform 0.12s ease;
     }
-    .stack-meta { padding-left: 20px; }
+    .stack-caret.open { transform: rotate(90deg); }
     .stack-chain { display: inline-flex; align-items: center; gap: 4px; }
     .chain-arrow { color: var(--muted); }
     .stack-members {
         list-style: none;
-        margin: 10px 0 0 5px;
+        margin: 10px 0 0;
         padding: 0 0 0 14px;
         border-left: 2px solid var(--border);
     }

@@ -178,7 +178,7 @@
     let file_languages = $state<Record<string, Language>>({});
     let manual_expanded = $state<Record<string, boolean>>({});
     let full_file_mode = $state<Record<string, boolean>>({});
-    let since_viewed_mode = $state<Record<string, boolean>>({});
+    let all_changes_mode = $state<Record<string, boolean>>({});
     // Files changed since the user last viewed them; marking one viewed again clears its "Changed" badge.
     let changed_since = $state<Record<string, string>>({});
     let show_deleted_file = $state<Record<string, boolean>>({});
@@ -260,13 +260,21 @@
         if (!file.filename.endsWith('.rs') || file_language(file.filename) !== 'python') return null;
         const base_path = base_sha === pull.base_sha ? (file.previous_filename ?? file.filename) : file.filename;
         const head_error = file.status === 'removed' ? undefined : transform_errors[`${pull.head_sha}:${file.filename}`];
-        const base_error = !has_base(file) ? undefined : transform_errors[`${base_sha}:${base_path}`];
+        const base_override = base_sha === pull.base_sha ? undefined : base_sha;
+        const base_error = !has_base(file, base_override) ? undefined : transform_errors[`${base_sha}:${base_path}`];
         return head_error ?? base_error ?? null;
     }
 
     // Files the pull request didn't change, opened in the IDE to read a definition, only have a head side.
-    function has_base(file: GitHubPullFile): boolean {
-        return file.status !== 'added' && file.status !== CONTEXT_STATUS;
+    // A file the pull request adds has a base once it is compared with the version the user viewed.
+    function has_base(file: GitHubPullFile, base_override?: string): boolean {
+        if (file.status === CONTEXT_STATUS) return false;
+        return Boolean(base_override) || file.status !== 'added';
+    }
+
+    // A file changed since the user viewed it shows only those changes, unless they asked for all of them.
+    function since_viewed_sha(path: string): string | undefined {
+        return all_changes_mode[path] ? undefined : changed_since[path];
     }
 
     function file_load_key(file: GitHubPullFile, base_override?: string): string {
@@ -276,7 +284,7 @@
     function needs_load(file: GitHubPullFile, base_override?: string): boolean {
         const base_sha = base_override ?? pull.base_sha;
         const base_path = base_override ? file.filename : (file.previous_filename ?? file.filename);
-        const need_base = has_base(file) && blob_cache[`${base_sha}:${base_path}`] === undefined;
+        const need_base = has_base(file, base_override) && blob_cache[`${base_sha}:${base_path}`] === undefined;
         const need_head = file.status !== 'removed' && blob_cache[`${pull.head_sha}:${file.filename}`] === undefined;
         // The blob response carries the server-rendered pseudocode, so the raw blobs are all a file needs.
         return need_base || need_head;
@@ -293,7 +301,7 @@
         try {
             // The blob response carries the server-rendered pseudocode, cached alongside the raw text.
             await Promise.all([
-                has_base(file) ? fetch_blob_raw(base_sha, base_path) : Promise.resolve(''),
+                has_base(file, base_override) ? fetch_blob_raw(base_sha, base_path) : Promise.resolve(''),
                 file.status === 'removed' ? Promise.resolve('') : fetch_blob_raw(pull.head_sha, file.filename),
             ]);
         } catch {
@@ -331,11 +339,11 @@
         const lang = file_language(file.filename);
         const is_rs = file.filename.endsWith('.rs');
         const full = Boolean(full_file_mode[file.filename]);
-        const since_sha = since_viewed_mode[file.filename] ? changed_since[file.filename] : undefined;
+        const since_sha = since_viewed_sha(file.filename);
         const base_sha = since_sha ?? pull.base_sha;
         const base_path = since_sha ? file.filename : (file.previous_filename ?? file.filename);
 
-        const base_raw = file.status === 'added' ? '' : blob_cache[`${base_sha}:${base_path}`];
+        const base_raw = has_base(file, since_sha) ? blob_cache[`${base_sha}:${base_path}`] : '';
         const head_raw = file.status === 'removed' ? '' : blob_cache[`${pull.head_sha}:${file.filename}`];
         const have_blobs = base_raw !== undefined && head_raw !== undefined;
 
@@ -433,7 +441,7 @@
         const wanted: { file: GitHubPullFile; base_override?: string; index: number }[] = [];
         filtered_files.forEach((file, index) => {
             if (!is_file_expanded(file.filename)) return;
-            const since_sha = since_viewed_mode[file.filename] ? changed_since[file.filename] : undefined;
+            const since_sha = since_viewed_sha(file.filename);
             if (
                 (file.filename.endsWith('.rs') && file_language(file.filename) === 'python') ||
                 full_file_mode[file.filename] ||
@@ -2180,7 +2188,7 @@
                         {@const lang = file_language(file.filename)}
                         {@const full = Boolean(full_file_mode[file.filename])}
                         {@const since_sha = changed_since[file.filename]}
-                        {@const since_active = Boolean(since_sha && since_viewed_mode[file.filename])}
+                        {@const since_active = Boolean(since_sha && !all_changes_mode[file.filename])}
                         {@const hide_deleted = file.status === 'removed' && !show_deleted_file[file.filename]}
                         {@const built = expanded && !hide_deleted ? built_diff_for(file) : null}
                         {@const file_pins = pins[file.filename] ?? []}
@@ -2251,12 +2259,13 @@
                                         type="button"
                                         class="since-chip"
                                         class:active={since_active}
+                                        title={since_active ? 'Show all changes in this file' : 'Show only changes since you viewed this file'}
                                         onclick={() => {
-                                            since_viewed_mode = { ...since_viewed_mode, [file.filename]: !since_active };
+                                            all_changes_mode = { ...all_changes_mode, [file.filename]: since_active };
                                             manual_expanded = { ...manual_expanded, [file.filename]: true };
                                         }}
                                     >
-                                        {since_active ? 'Since viewed' : 'Changed'}
+                                        {since_active ? 'Since viewed' : 'All changes'}
                                     </button>
                                 {/if}
                                 <span class="spacer"></span>

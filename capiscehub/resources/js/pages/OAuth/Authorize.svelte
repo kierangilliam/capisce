@@ -1,5 +1,6 @@
 <script lang="ts">
     import { router } from '@inertiajs/svelte';
+    import { focus_ui } from '@/lib/focus_ui';
     import type { User } from '@/lib/types';
 
     // Shown when a coding agent (an MCP client) asks to act on the user's account.
@@ -38,7 +39,7 @@
     <title>{error ? 'Can’t connect app' : `Allow ${client_name}?`} · Capisce Hub</title>
 </svelte:head>
 
-<main class="authorize-page">
+<main class="authorize-page" use:focus_ui>
     <div class="card">
         {#if error}
             <h1>Can’t connect this app</h1>
@@ -180,4 +181,11 @@
     .link-btn:hover {
         text-decoration: underline;
     }
+    /* Focus: no card chrome, a large quiet heading, one ink button. */
+    .card { border: 0; background: none; box-shadow: none; }
+    h1 { font-size: 30px; letter-spacing: -0.03em; line-height: 1.15; }
+    .primary-btn { border: 0; border-radius: 10px; background: var(--f-ink); color: #fff; }
+    .secondary-btn { border: 0; border-radius: 10px; background: var(--f-panel); color: var(--text); }
+    .primary-btn:hover { background: #2a2c31; filter: none; }
+    .secondary-btn:hover { background: var(--f-panel-2); filter: none; }
 </style>

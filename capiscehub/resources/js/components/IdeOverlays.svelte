@@ -1,15 +1,20 @@
+<script lang="ts" module>
+    export type CommandAction = {
+        id: string;
+        label: string;
+        hint?: string;
+        /** Heading the command is listed under (e.g. "This file", "Pull request"). */
+        group?: string;
+        run: () => void;
+    };
+</script>
+
 <script lang="ts">
     import type { Snippet } from 'svelte';
     import { router } from '@inertiajs/svelte';
     import { rank_files, type FuzzyMatch } from '@/lib/fuzzy';
     import { shortcut_label } from '@/lib/shortcut_hints.svelte';
 
-    type CommandAction = {
-        id: string;
-        label: string;
-        hint?: string;
-        run: () => void;
-    };
 
     let {
         owner,
@@ -23,6 +28,7 @@
         on_select_filter,
         on_toggle_sidebar,
         on_toggle_ide,
+        page_commands = [],
         overview,
     }: {
         owner?: string;
@@ -36,6 +42,8 @@
         on_select_filter?: (id: string) => void;
         on_toggle_sidebar?: () => void;
         on_toggle_ide?: () => void;
+        /** The page's own actions, listed first in the ⌘K palette. */
+        page_commands?: CommandAction[];
         overview?: Snippet;
     } = $props();
 
@@ -94,6 +102,7 @@
         }
 
         const base: CommandAction[] = [
+            ...page_commands,
             ...(owner && name
                 ? [
                       {
@@ -157,7 +166,7 @@
             {
                 id: 'shortcuts',
                 label: 'Show keyboard shortcuts',
-                hint: shortcut_label('mod+k'),
+                hint: shortcut_label('mod+/'),
                 run: () => open_modal('shortcuts'),
             },
         ];
@@ -168,8 +177,32 @@
                 list.push(cmd);
             }
         }
+        // One box for everything: typing also finds files, so ⌘K covers quick open too.
+        if (needle && on_select_file && files.length > 0) {
+            for (const match of rank_files(files, trimmed, 8)) {
+                list.push({
+                    id: `file-${match.path}`,
+                    label: match.path.slice(match.path.lastIndexOf('/') + 1),
+                    hint: match.path.slice(0, match.path.lastIndexOf('/') + 1),
+                    group: 'Files',
+                    run: () => on_select_file(match.path),
+                });
+            }
+        }
         return list;
     });
+
+    export function open_command() {
+        open_modal('command');
+    }
+
+    export function open_quick_open() {
+        if (on_select_file && files.length > 0) open_modal('quick_open');
+    }
+
+    export function open_shortcuts() {
+        open_modal('shortcuts');
+    }
 
     function open_modal(next: 'quick_open' | 'command' | 'shortcuts') {
         modal = modal === next ? 'none' : next;
@@ -256,6 +289,12 @@
         }
 
         if (key === 'k' && !event.shiftKey) {
+            event.preventDefault();
+            open_modal('command');
+            return;
+        }
+
+        if (key === '/' && !event.shiftKey) {
             event.preventDefault();
             open_modal('shortcuts');
             return;
@@ -379,13 +418,16 @@
                     bind:this={input_el}
                     type="search"
                     class="modal-input"
-                    placeholder="Type #123 to jump to a PR, or a command (e.g. pull requests)…"
+                    placeholder="Go to file, #123 for a pull request, or a command…"
                     bind:value={query}
                     oninput={() => (selected_index = 0)}
                     onkeydown={handle_modal_keydown}
                 />
                 <ul class="modal-list">
                     {#each commands as cmd, index (cmd.id)}
+                        {#if cmd.group && cmd.group !== commands[index - 1]?.group}
+                            <li class="modal-group">{cmd.group}</li>
+                        {/if}
                         <li>
                             <button
                                 type="button"
@@ -411,9 +453,9 @@
                     <dt><kbd>{shortcut_label('mod+1')}</kbd>–<kbd>{shortcut_label('mod+9')}</kbd></dt><dd>Switch to tab 1–9</dd>
                     <dt><kbd>{shortcut_label('mod+b')}</kbd></dt><dd>Toggle sidebar</dd>
                     <dt><kbd>{shortcut_label('mod+p')}</kbd></dt><dd>Quick open file</dd>
-                    <dt><kbd>{shortcut_label('mod+shift+p')}</kbd></dt><dd>Command palette (<code>#123</code> for PRs, <code>pull requests</code>)</dd>
+                    <dt><kbd>{shortcut_label('mod+k')}</kbd> / <kbd>{shortcut_label('mod+shift+p')}</kbd></dt><dd>Command bar: actions, files, <code>#123</code> for pull requests</dd>
                     <dt><kbd>{shortcut_label('mod+o')}</kbd></dt><dd>Peek overview drawer (or hover right edge)</dd>
-                    <dt><kbd>{shortcut_label('mod+k')}</kbd></dt><dd>Show keyboard shortcuts</dd>
+                    <dt><kbd>{shortcut_label('mod+/')}</kbd></dt><dd>Show keyboard shortcuts</dd>
                     {#if filters.length > 0}
                         <dt><kbd>1</kbd>–<kbd>{filters.length}</kbd></dt>
                         <dd>Filter files ({filters.map((filter) => filter.label).join(' / ')})</dd>
@@ -425,6 +467,9 @@
                         <dt><kbd>v</kbd></dt><dd>Toggle the focused file viewed, or mark the focused change block's file viewed (also while Shift is still held)</dd>
                         <dt><kbd>{shortcut_label('mod+z')}</kbd></dt><dd>Undo viewed changes</dd>
                         <dt><kbd>{shortcut_label('mod+w')}</kbd> / <kbd>{shortcut_label('alt+w')}</kbd></dt><dd>Close active file tab in IDE mode (<kbd>{shortcut_label('alt+w')}</kbd> works in a normal browser tab, where the browser keeps <kbd>{shortcut_label('mod+w')}</kbd>)</dd>
+                    {/if}
+                    {#if can_toggle_ide}
+                        <dt><kbd>{shortcut_label('mod+m')}</kbd> twice</dt><dd>Merge the pull request: the first press opens Merge and checks GitHub, the second merges (<kbd>{shortcut_label('alt+m')}</kbd> where the browser keeps <kbd>{shortcut_label('mod+m')}</kbd>)</dd>
                     {/if}
                     {#if stack_navigation}
                         <dt><kbd>[</kbd> / <kbd>]</kbd></dt><dd>Parent / child pull request in the stack (keeps IDE or All files view)</dd>
@@ -483,37 +528,46 @@
     .backdrop {
         position: fixed;
         inset: 0;
-        z-index: 50;
-        background: rgba(15, 23, 42, 0.28);
+        z-index: 210;
+        background: rgba(10, 10, 12, 0.22);
         display: flex;
         align-items: flex-start;
         justify-content: center;
         padding-top: 12vh;
     }
     .modal {
-        width: min(560px, calc(100vw - 32px));
-        background: var(--surface);
-        border: 1px solid var(--border);
-        border-radius: 10px;
-        box-shadow: 0 20px 50px rgba(15, 23, 42, 0.24);
+        width: min(600px, calc(100vw - 24px));
+        background: #fff;
+        border-radius: 14px;
+        box-shadow:
+            0 30px 80px rgba(15, 23, 42, 0.28),
+            0 0 0 1px rgba(15, 23, 42, 0.08);
         overflow: hidden;
     }
     .modal-input {
         width: 100%;
-        height: 44px;
-        padding: 0 14px;
+        height: 52px;
+        padding: 0 18px;
         border: none;
-        border-bottom: 1px solid var(--border);
-        background: var(--surface);
-        font-size: 14px;
+        border-bottom: 1px solid var(--f-line-soft);
+        background: #fff;
+        font-size: 16px;
         outline: none;
     }
     .modal-list {
         list-style: none;
         margin: 0;
         padding: 6px;
-        max-height: 360px;
+        max-height: min(420px, 60vh);
         overflow: auto;
+    }
+    .modal-group {
+        padding: 10px 10px 4px;
+        color: var(--muted);
+        font-size: 10.5px;
+        font-weight: 700;
+        letter-spacing: 0.05em;
+        text-transform: uppercase;
     }
     .modal-empty {
         padding: 14px;
@@ -526,18 +580,28 @@
         justify-content: space-between;
         gap: 12px;
         width: 100%;
+        min-height: 38px;
         padding: 8px 10px;
         border: none;
-        border-radius: 6px;
+        border-radius: 9px;
         background: none;
         text-align: left;
-        font-size: 13px;
+        font-size: 13.5px;
         color: var(--text);
     }
     .modal-item:hover,
     .modal-item.selected {
-        background: #dbeafe;
-        color: #1e3a8a;
+        background: var(--f-panel);
+        color: var(--text);
+    }
+    @media (max-width: 720px) {
+        .backdrop {
+            padding-top: calc(env(safe-area-inset-top, 0px) + 10px);
+        }
+        .modal-item {
+            min-height: 46px;
+            font-size: 15px;
+        }
     }
     .finder-path {
         display: flex;

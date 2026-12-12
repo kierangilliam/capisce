@@ -2,10 +2,15 @@
     import { inertia, router } from '@inertiajs/svelte';
     import CodeViewer from '@/components/CodeViewer.svelte';
     import FileTree from '@/components/FileTree.svelte';
+    import Dock from '@/components/focus/Dock.svelte';
+    import FocusBar from '@/components/focus/FocusBar.svelte';
+    import Icon from '@/components/focus/Icon.svelte';
+    import MenuButton from '@/components/focus/MenuButton.svelte';
     import IdeOverlays from '@/components/IdeOverlays.svelte';
     import RepositorySettingsModal from '@/components/RepositorySettingsModal.svelte';
     import ShortcutHint from '@/components/ShortcutHint.svelte';
-    import { track_topbar_height } from '@/lib/topbar';
+    import { tidy_menu, type MenuEntry } from '@/lib/menu';
+    import { viewport } from '@/lib/viewport.svelte';
     import type { TreeFileItem } from '@/lib/file_tree';
     import { xsrf_headers } from '@/lib/http';
     import { build_blob_url, parse_line_hash, type LineRange } from '@/lib/line_links';
@@ -36,6 +41,10 @@
     } = $props();
 
     let sidebar_open = $state(true);
+    // Phones: the file tree slides over the file instead of sitting beside it.
+    let drawer_open = $state(false);
+    let compact = $derived(viewport.compact);
+    let overlays = $state<{ open_command: () => void; open_quick_open: () => void; open_shortcuts: () => void } | null>(null);
     let settings_open = $state(false);
     let search = $state('');
     let status_filter = $state<'all' | 'unread' | 'viewed' | 'flagged' | 'changed'>('all');
@@ -227,10 +236,34 @@
         }
     }
 
+    let pulls_href = $derived(`/${repository.owner}/${repository.name}/pulls`);
+    let repo_entries = $derived<MenuEntry[]>(
+        tidy_menu([
+            { label: 'Go to file', icon: 'search', hint: shortcut_label('mod+p'), run: () => overlays?.open_quick_open() },
+            { label: 'Pull requests', icon: 'pr', href: pulls_href },
+            !compact && {
+                label: sidebar_open ? 'Hide file tree' : 'Show file tree',
+                icon: 'sidebar',
+                hint: shortcut_label('mod+b'),
+                run: () => (sidebar_open = !sidebar_open),
+            },
+            { kind: 'sep' },
+            can_track && { label: 'Review settings…', icon: 'gear', run: () => (settings_open = true) },
+            Boolean(repository.html_url) && { label: 'Open on GitHub', icon: 'ext', href: repository.html_url, external: true },
+            !compact && { label: 'Keyboard shortcuts', icon: 'kbd', hint: shortcut_label('mod+/'), run: () => overlays?.open_shortcuts() },
+            compact && { kind: 'sep' },
+            compact && user && { label: 'Your repositories', icon: 'repo', href: '/repositories' },
+            compact && user && !github_connected && { label: 'Reconnect GitHub', icon: 'reload', run: () => (window.location.href = '/auth/github/redirect') },
+            compact && user && { label: 'Sign out', icon: 'signout', run: () => router.post('/logout') },
+            compact && !user && { label: 'Sign in with GitHub', icon: 'user', run: () => (window.location.href = '/auth/github/redirect') },
+        ]),
+    );
+
     function select_file(
         path: string,
         options: OpenTabOptions & { preserve_lines?: boolean; update_url?: boolean } = {},
     ) {
+        drawer_open = false;
         const switching_file = tab_state.active !== path;
         tab_state = open_tab(tab_state, path, options);
         if (switching_file && !options.preserve_lines) {
@@ -378,37 +411,40 @@
     <title>{repository.owner}/{repository.name} · Capisce Hub</title>
 </svelte:head>
 
-<header class="topbar" use:track_topbar_height>
-    <a use:inertia href={user ? '/repositories' : '/'} class="repo-link">{repository.owner}/{repository.name}</a>
-    <code class="branch-pill">{branch}</code>
-    <span class="spacer"></span>
-    {#if can_track}
-        <span class="comprehension">
-            <strong>{comprehension.percent}%</strong> comprehended ({comprehension.read_files}/{comprehension.total_files})
-            {#if comprehension.changed_since_read > 0}
-                · <span class="changed">{comprehension.changed_since_read} changed</span>
-            {/if}
-        </span>
-    {/if}
-    <a use:inertia={{ prefetch: 'hover' }} href="/{repository.owner}/{repository.name}/pulls" class="topbar-btn">
-        Pull requests
-    </a>
-    {#if can_track}
-        <button type="button" class="topbar-btn" onclick={() => (settings_open = true)}>Settings</button>
-    {/if}
-    {#if user}
-        {#if !github_connected}
-            <a href="/auth/github/redirect" class="topbar-btn primary">Reconnect GitHub</a>
+<FocusBar
+    back={user ? { href: '/repositories', label: 'Your repositories' } : undefined}
+    {user}
+    {github_connected}
+    menu={repo_entries}
+    menu_header={{ title: `${repository.owner}/${repository.name}`, sub: branch, icon: 'repo' }}
+    on_command={() => overlays?.open_command()}
+>
+    {#snippet title()}
+        <span class="bar-title">{compact ? repository.name : `${repository.owner}/${repository.name}`}</span>
+    {/snippet}
+    {#snippet sub()}
+        {#if compact}<span>{repository.owner}</span><span>·</span>{/if}
+        <span class="branch-chip"><Icon name="branch" size={13} />{branch}</span>
+        {#if can_track}
+            <span class="comprehension" title="{comprehension.read_files} of {comprehension.total_files} files viewed">
+                <strong>{comprehension.percent}%</strong> understood
+                {#if comprehension.changed_since_read > 0}
+                    · <span class="changed">{comprehension.changed_since_read} changed</span>
+                {/if}
+            </span>
         {/if}
-        <button type="button" class="topbar-btn" onclick={() => router.post('/logout')}>Sign out</button>
-    {:else}
-        <a href="/auth/github/redirect" class="topbar-btn primary">Sign in</a>
-    {/if}
-</header>
+    {/snippet}
+    {#snippet actions()}
+        <a use:inertia={{ prefetch: 'hover' }} href={pulls_href} class="quiet-btn">Pull requests</a>
+    {/snippet}
+</FocusBar>
 
-<div class="workbench" class:collapsed={!sidebar_open}>
-    {#if sidebar_open}
-        <aside class="sidebar">
+<div class="workbench" class:collapsed={!sidebar_open || compact}>
+    {#if compact && drawer_open}
+        <button type="button" class="drawer-backdrop" aria-label="Close file tree" onclick={() => (drawer_open = false)}></button>
+    {/if}
+    {#if (sidebar_open && !compact) || drawer_open}
+        <aside class="sidebar" class:drawer={compact}>
             <div class="sidebar-header">
                 <input type="search" placeholder="Filter files…" bind:value={search} />
                 <div class="filter-pills" role="group" aria-label="Filter files">
@@ -444,6 +480,7 @@
     {/if}
 
     <section class="editor-area">
+        {#if !compact}
         <div class="tabbar" role="tablist">
             {#each tab_state.tabs as path (path)}
                 {@const label = labels.get(path) ?? { name: path }}
@@ -476,6 +513,7 @@
                 </div>
             {/each}
         </div>
+        {/if}
 
         {#if active_file}
             <div class="file-header">
@@ -519,6 +557,7 @@
 </div>
 
 <IdeOverlays
+    bind:this={overlays}
     owner={repository.owner}
     name={repository.name}
     files={all_paths}
@@ -551,6 +590,25 @@
     {/snippet}
 </IdeOverlays>
 
+{#if compact}
+    <Dock label="Repository">
+        <button type="button" class="f-dock-btn" class:active={drawer_open} aria-label="Files" onclick={() => (drawer_open = !drawer_open)}>
+            <Icon name="files" size={24} />
+        </button>
+        <button type="button" class="f-dock-btn" aria-label="Go to file" onclick={() => overlays?.open_quick_open()}>
+            <Icon name="search" size={24} />
+        </button>
+        <span class="f-dock-spacer"></span>
+        <a use:inertia href={pulls_href} class="f-dock-btn" aria-label="Pull requests"><Icon name="pr" size={24} /></a>
+        <MenuButton
+            entries={repo_entries}
+            label="More"
+            variant="touch"
+            header={{ title: `${repository.owner}/${repository.name}`, sub: branch, icon: 'repo' }}
+        />
+    </Dock>
+{/if}
+
 <RepositorySettingsModal
     {repository}
     settings={viewed_settings}
@@ -559,41 +617,45 @@
 />
 
 <style>
-    .topbar {
-        display: flex;
-        align-items: center;
-        gap: 10px;
-        min-height: 52px;
-        padding: 0 16px;
-        border-bottom: 1px solid var(--border);
-        background: var(--surface);
-    }
-    .repo-link { font-weight: 600; color: var(--text); }
-    .branch-pill {
-        padding: 1px 8px;
-        border-radius: 2em;
-        background: #ddf4ff;
-        color: var(--accent);
-    }
-    .spacer { flex: 1; }
-    .comprehension { font-size: 12px; color: var(--muted); }
-    .comprehension strong { color: var(--text); }
-    .changed { color: var(--attention); font-weight: 600; }
-    .topbar-btn {
+    .bar-title { overflow: hidden; text-overflow: ellipsis; }
+    .branch-chip {
         display: inline-flex;
         align-items: center;
-        height: 28px;
-        padding: 0 10px;
-        border: 1px solid var(--border);
-        border-radius: var(--radius);
-        background: var(--surface-muted);
+        gap: 4px;
+        height: 24px;
+        padding: 0 8px;
+        border-radius: 7px;
+        background: var(--f-panel);
         color: var(--text);
-        font-size: 12px;
+        font: 12px var(--mono);
+    }
+    .comprehension { font-size: 12.5px; color: var(--muted); }
+    .comprehension strong { color: var(--text); }
+    .changed { color: var(--attention); font-weight: 600; }
+    .quiet-btn {
+        display: inline-flex;
+        align-items: center;
+        height: 34px;
+        padding: 0 12px;
+        border-radius: 9px;
+        color: var(--text);
+        font-size: 13px;
         font-weight: 600;
         white-space: nowrap;
     }
-    .topbar-btn:hover { background: var(--hover); text-decoration: none; }
-    .topbar-btn.primary { border-color: transparent; background: var(--open); color: #fff; }
+    .quiet-btn:hover { background: var(--f-panel); text-decoration: none; }
+    .topbar-btn {
+        display: inline-flex;
+        align-items: center;
+        height: 30px;
+        padding: 0 12px;
+        border-radius: 8px;
+        background: var(--f-panel);
+        color: var(--text);
+        font-size: 12.5px;
+        font-weight: 600;
+    }
+    .topbar-btn:hover { background: var(--f-panel-2); text-decoration: none; }
     .workbench {
         display: grid;
         grid-template-columns: var(--sidebar-width) minmax(0, 1fr);
@@ -726,11 +788,41 @@
     .peek-meta { margin: 0 0 8px; font-size: 13px; color: var(--muted); }
     .peek-links { display: flex; gap: 8px; margin-top: 16px; }
 
+    /* Focus */
+    .sidebar { background: #fff; border-right-color: var(--f-line-soft); }
+    .sidebar-header { gap: 8px; padding: 12px 12px 10px; border-bottom: 0; }
+    .sidebar-header input { height: 36px; padding: 0 12px; border: 0; border-radius: 10px; background: var(--f-panel); font-size: 13px; }
+    .sidebar-header input:focus { outline: 2px solid var(--f-ink); outline-offset: -2px; background: #fff; }
+    .filter-pills { gap: 0; padding: 2px; border-radius: 9px; background: var(--f-panel); flex-wrap: nowrap; }
+    .filter-pill { height: 26px; border: 0; border-radius: 7px; background: none; font-size: 12px; }
+    .filter-pill.active { border: 0; background: #fff; color: var(--text); box-shadow: 0 1px 3px rgba(15, 23, 42, 0.12); }
+    .tabbar { height: 42px; background: #fff; border-bottom-color: var(--f-line-soft); }
+    .tab { border-right: 0; }
+    .tab.active { background: none; box-shadow: inset 0 -2px 0 var(--f-ink); }
+    .file-header { min-height: 46px; border-bottom-color: var(--f-line-soft); }
+    .viewed-btn,
+    .flag-header-btn { height: 30px; padding: 0 12px; border: 0; border-radius: 99px; background: var(--f-panel); color: var(--text); }
+    .viewed-btn.checked { border: 0; background: var(--f-green); color: #fff; }
+    .flag-header-btn.flagged { border: 0; background: #fff8c5; color: var(--attention); }
+    .drawer-backdrop { display: none; }
+
     @media (max-width: 720px) {
-        .topbar {
-            flex-wrap: wrap;
-            row-gap: 6px;
-            padding-block: 8px;
+        .workbench { height: calc(100dvh - var(--topbar-height)); transition: height 0.22s ease; }
+        .sidebar.drawer {
+            position: fixed;
+            top: 0;
+            bottom: 0;
+            left: 0;
+            z-index: 70;
+            width: min(88vw, 360px);
+            padding-top: env(safe-area-inset-top, 0px);
+            padding-bottom: var(--dock-space, 0px);
+            border-radius: 0 20px 20px 0;
+            box-shadow: 8px 0 30px rgba(15, 23, 42, 0.2);
         }
+        .drawer-backdrop { display: block; position: fixed; inset: 0; z-index: 69; border: 0; background: rgba(10, 10, 12, 0.25); }
+        .file-header { padding: 6px 12px; }
+        .file-path { overflow: hidden; direction: rtl; text-align: left; text-overflow: ellipsis; white-space: nowrap; }
+        .editor-area { padding-bottom: var(--dock-space, 0px); }
     }
 </style>

@@ -40,6 +40,26 @@
     --radius: 6px;
     --topbar-height: 52px;
     --sidebar-width: 300px;
+    /* Focus: a near-monochrome palette that lets code carry the color. */
+    --f-ink: #0b0c0e;
+    --f-panel: #f4f4f5;
+    --f-panel-2: #ebebed;
+    --f-line: #e4e5e8;
+    --f-line-soft: #efeff1;
+    --f-faint: #9a9ea6;
+    --f-green: #15803d;
+    --f-green-soft: #dcfce7;
+}
+
+/* Every page but the landing page uses the Focus look (see focus_ui in lib/focus_ui.ts). */
+:root.focus-ui {
+    --text: #0b0c0e;
+    --muted: #6b6f78;
+    --border: #e4e5e8;
+    --border-muted: #efeff1;
+    --surface-muted: #fafafa;
+    --hover: #0b0c0e0d;
+    --radius: 8px;
 }
 
 * {

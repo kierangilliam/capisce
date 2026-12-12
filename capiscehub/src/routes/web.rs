@@ -2,8 +2,8 @@ use laravel::http::middleware::PreventRequestForgery;
 use laravel::prelude::*;
 
 use crate::http::handlers::{
-    branch_reads, comments, github_auth, oauth_authorizations, oauth_metadata, pull_merges, pull_stack_merges, repositories,
-    repository_blobs, resolved_comments, welcome,
+    branch_reads, comments, github_auth, oauth_authorizations, oauth_metadata, pull_merges, pull_stack_merges, pull_states,
+    repositories, repository_blobs, resolved_comments, welcome,
 };
 
 pub fn routes(route: &mut Router) {
@@ -32,6 +32,7 @@ pub fn routes(route: &mut Router) {
         route.get("/github/{owner}/{name}/pull/{number}/merge", pull_merges::show);
         route.post("/github/{owner}/{name}/pull/{number}/merge", pull_merges::store);
         route.post("/github/{owner}/{name}/pull/{number}/stack-merge", pull_stack_merges::store);
+        route.patch("/github/{owner}/{name}/pull/{number}/state", pull_states::update);
         route.get("/stack-merges/{stack_merge}", pull_stack_merges::show);
         route.get("/github/{owner}/{name}/pull/{number}/comments", repositories::pull_comments_index);
         route.post("/github/{owner}/{name}/pull/{number}/comments", repositories::pull_comments_store);

@@ -2,22 +2,26 @@
     import Icon from '@/components/focus/Icon.svelte';
     import { lightbox } from '@/lib/lightbox.svelte';
 
-    let close_el = $state<HTMLButtonElement | null>(null);
+    const NEXT_KEYS = new Set(['j', 'ArrowRight', 'ArrowDown']);
+    const PREVIOUS_KEYS = new Set(['k', 'ArrowLeft', 'ArrowUp']);
 
-    function close() {
-        lightbox.image = null;
-    }
+    let close_el = $state<HTMLButtonElement | null>(null);
+    let is_open = $derived(lightbox.image !== null);
+    let count = $derived(lightbox.images.length);
 
     $effect(() => {
-        if (!lightbox.image) return;
+        if (!is_open) return;
         const previous = document.activeElement instanceof HTMLElement ? document.activeElement : null;
         close_el?.focus();
-        // Capture phase, so Escape closes the viewer instead of reaching the page's own shortcuts.
+        // Capture phase, so these keys drive the viewer instead of reaching the page's own shortcuts.
         function handle_keydown(event: KeyboardEvent) {
-            if (event.key !== 'Escape') return;
+            if (event.metaKey || event.ctrlKey || event.altKey) return;
+            const direction = NEXT_KEYS.has(event.key) ? 1 : PREVIOUS_KEYS.has(event.key) ? -1 : 0;
+            if (event.key !== 'Escape' && direction === 0) return;
             event.preventDefault();
             event.stopImmediatePropagation();
-            close();
+            if (direction === 0) lightbox.close();
+            else lightbox.step(direction);
         }
         window.addEventListener('keydown', handle_keydown, true);
         return () => {
@@ -29,13 +33,45 @@
 
 {#if lightbox.image}
     <div class="lightbox" role="dialog" aria-modal="true" aria-label={lightbox.image.alt || 'Image'}>
-        <button type="button" class="backdrop" aria-label="Close image" tabindex="-1" onclick={close}></button>
-        <img src={lightbox.image.src} alt={lightbox.image.alt} />
+        <button type="button" class="backdrop" aria-label="Close image" tabindex="-1" onclick={() => lightbox.close()}></button>
+        {#key lightbox.image.src}
+            <img src={lightbox.image.src} alt={lightbox.image.alt} />
+        {/key}
+        {#if count > 1}
+            <span class="counter" aria-live="polite">{lightbox.index + 1} / {count}</span>
+            <button
+                type="button"
+                class="control step previous"
+                title="Previous image (k or ←)"
+                aria-label="Previous image"
+                disabled={lightbox.index === 0}
+                onclick={() => lightbox.step(-1)}
+            >
+                <Icon name="back" size={22} />
+            </button>
+            <button
+                type="button"
+                class="control step next"
+                title="Next image (j or →)"
+                aria-label="Next image"
+                disabled={lightbox.index === count - 1}
+                onclick={() => lightbox.step(1)}
+            >
+                <Icon name="right" size={22} />
+            </button>
+        {/if}
         <div class="controls">
             <a class="control" href={lightbox.image.src} target="_blank" rel="noreferrer" title="Open original">
                 <Icon name="ext" size={18} />
             </a>
-            <button type="button" class="control" bind:this={close_el} title="Close (Esc)" aria-label="Close image" onclick={close}>
+            <button
+                type="button"
+                class="control"
+                bind:this={close_el}
+                title="Close (Esc)"
+                aria-label="Close image"
+                onclick={() => lightbox.close()}
+            >
                 <Icon name="x" size={20} />
             </button>
         </div>
@@ -76,6 +112,20 @@
         display: flex;
         gap: 8px;
     }
+    .counter {
+        position: absolute;
+        top: max(12px, env(safe-area-inset-top));
+        left: max(12px, env(safe-area-inset-left));
+        padding: 0 12px;
+        border-radius: 2em;
+        background: rgb(20 22 26 / 0.72);
+        box-shadow: 0 0 0 1px rgb(255 255 255 / 0.18);
+        color: #fff;
+        font-size: 13px;
+        font-weight: 600;
+        line-height: 32px;
+        font-variant-numeric: tabular-nums;
+    }
     .control {
         display: grid;
         place-items: center;
@@ -90,4 +140,14 @@
     }
     .control:hover,
     .control:focus-visible { background: rgb(20 22 26 / 0.92); }
+    .control:disabled { opacity: 0.35; cursor: default; }
+    .step {
+        position: absolute;
+        top: 50%;
+        width: 44px;
+        height: 44px;
+        transform: translateY(-50%);
+    }
+    .previous { left: max(12px, env(safe-area-inset-left)); }
+    .next { right: max(12px, env(safe-area-inset-right)); }
 </style>

@@ -1128,12 +1128,11 @@
     let current_path = $derived(ide_mode ? (active_file && active_file.status !== CONTEXT_STATUS ? active_file.filename : undefined) : active_scroll_file);
     let current_file = $derived(current_path ? files.find((file) => file.filename === current_path) : undefined);
 
-    let file_entries = $derived.by((): MenuEntry[] => {
-        const file = current_file;
-        if (!file) return [];
+    function entries_for_file(file: (typeof files)[number], caption = true): MenuEntry[] {
         const lang = file_language(file.filename);
+        const file_pins = pins[file.filename] ?? [];
         return tidy_menu([
-            { kind: 'caption', label: 'This file' },
+            caption && { kind: 'caption', label: 'This file' },
             {
                 label: flagged[file.filename] ? 'Remove flag' : 'Flag to revisit',
                 icon: 'flag',
@@ -1151,6 +1150,16 @@
                     { label: 'Rust', selected: lang === 'rust', run: () => (file_languages = { ...file_languages, [file.filename]: 'rust' }) },
                 ],
             },
+            !ide_mode && {
+                label: full_file_mode[file.filename] ? 'Show changes only' : 'Show the whole file',
+                icon: 'expand',
+                run: () => toggle_full_file(file.filename),
+            },
+            file_pins.length > 0 && {
+                label: `Close pinned Rust (${file_pins.length})`,
+                icon: 'x',
+                run: () => clear_pins_for(file.filename),
+            },
             {
                 label: 'Open file on GitHub',
                 icon: 'ext',
@@ -1158,6 +1167,25 @@
                 external: true,
             },
         ]);
+    }
+
+    let file_entries = $derived(current_file ? entries_for_file(current_file) : []);
+
+    let stack_list_entries = $derived.by((): MenuEntry[] => {
+        if (!shown_stack) return [];
+        return [
+            { kind: 'caption', label: `Stack · ${shown_stack.pulls.length} pull requests onto ${shown_stack.base_branch}` },
+            ...[...shown_stack.pulls].reverse().map(
+                (entry): MenuEntry => ({
+                    label: entry.title,
+                    sub: `#${entry.number} · ${entry.head_ref}`,
+                    icon: entry.number === pull.number ? 'check' : 'pr',
+                    on: entry.number === pull.number,
+                    hint: entry.number === stack_parent ? '[' : entry.number === stack_child ? ']' : undefined,
+                    href: `/${repository.owner}/${repository.name}/pull/${entry.number}`,
+                }),
+            ),
+        ];
     });
 
     let dock_entries = $derived<MenuEntry[]>(
@@ -1831,9 +1859,6 @@
     onpointerdown={(e) => {
         const target = e.target as HTMLElement | null;
         if (review_focus) set_review_focus(null);
-        if (settings_open && !target?.closest('.settings-menu')) settings_open = false;
-        if (stack_open && !target?.closest('.stack-menu')) stack_open = false;
-        if (open_file_menu && !target?.closest('.file-kebab-menu')) open_file_menu = null;
         if (hovered_symbol && !target?.closest('.symbol-popover') && !target?.closest('.symbol-ref')) {
             hovered_symbol = null;
         }
@@ -1883,14 +1908,10 @@
                     ‹
                     {#if stack_parent !== null}<ShortcutHint combo="[" placement="bottom" />{/if}
                 </button>
-                <button
-                    type="button"
-                    class="stack-chip"
-                    title="Pull requests in this stack"
-                    onclick={() => (stack_open = !stack_open)}
-                >
+                <MenuButton entries={stack_list_entries} label="Pull requests in this stack" variant="chip" bind:open={stack_open}>
                     Stack {shown_stack.position}/{shown_stack.pulls.length}
-                </button>
+                    <Icon name="down" size={14} />
+                </MenuButton>
                 <button
                     type="button"
                     class="stack-step"
@@ -1902,28 +1923,6 @@
                     ›
                     {#if stack_child !== null}<ShortcutHint combo="]" placement="bottom" />{/if}
                 </button>
-                {#if stack_open}
-                    <div class="popover-menu stack-popover">
-                        <div class="popover-head">Stack ({shown_stack.pulls.length} PRs)</div>
-                        {#each [...shown_stack.pulls].reverse() as entry (entry.number)}
-                            <a
-                                use:inertia
-                                href="{pull_base}/{entry.number}"
-                                class="stack-item"
-                                class:current={entry.number === pull.number}
-                                onclick={() => (stack_open = false)}
-                            >
-                                <span class="stack-item-title">
-                                    {entry.title}
-                                    {#if entry.number === stack_parent}<ShortcutHint combo="[" placement="inline" />{/if}
-                                    {#if entry.number === stack_child}<ShortcutHint combo="]" placement="inline" />{/if}
-                                </span>
-                                <span class="stack-item-meta">#{entry.number} · {entry.head_ref}</span>
-                            </a>
-                        {/each}
-                        <div class="stack-base">Base: <code>{shown_stack.base_branch}</code></div>
-                    </div>
-                {/if}
             </div>
         {/if}
         {/if}
@@ -2332,75 +2331,7 @@
                     <strong>{viewed_count} / {files.length}</strong> viewed
                     {#if viewed_undo.length > 0}<ShortcutHint combo="mod+z" placement="bottom" />{/if}
                 </span>
-                <div class="settings-menu">
-                    <button
-                        type="button"
-                        class="icon-btn"
-                        aria-label="View settings"
-                        title="View settings"
-                        onclick={() => (settings_open = !settings_open)}
-                    >
-                        ⚙
-                    </button>
-                    {#if settings_open}
-                        <div class="popover-menu right">
-                            {#if has_rust}
-                                <div class="popover-head">Show Rust files as</div>
-                                <button
-                                    type="button"
-                                    class="popover-item"
-                                    class:selected={global_language === 'python'}
-                                    onclick={() => {
-                                        set_global_lang('python');
-                                        settings_open = false;
-                                    }}
-                                >
-                                    <span>Pseudocode</span>
-                                    {#if global_language === 'python'}<span>✓</span>{/if}
-                                </button>
-                                <button
-                                    type="button"
-                                    class="popover-item"
-                                    class:selected={global_language === 'rust'}
-                                    onclick={() => {
-                                        set_global_lang('rust');
-                                        settings_open = false;
-                                    }}
-                                >
-                                    <span>Rust</span>
-                                    {#if global_language === 'rust'}<span>✓</span>{/if}
-                                </button>
-                            {/if}
-                            {#if !narrow}
-                                <div class="popover-head">Diff layout</div>
-                                <button
-                                    type="button"
-                                    class="popover-item"
-                                    class:selected={chosen_layout === 'split'}
-                                    onclick={() => {
-                                        set_layout_mode('split');
-                                        settings_open = false;
-                                    }}
-                                >
-                                    <span>Split</span>
-                                    {#if chosen_layout === 'split'}<span>✓</span>{/if}
-                                </button>
-                                <button
-                                    type="button"
-                                    class="popover-item"
-                                    class:selected={chosen_layout === 'unified'}
-                                    onclick={() => {
-                                        set_layout_mode('unified');
-                                        settings_open = false;
-                                    }}
-                                >
-                                    <span>Unified</span>
-                                    {#if chosen_layout === 'unified'}<span>✓</span>{/if}
-                                </button>
-                            {/if}
-                        </div>
-                    {/if}
-                </div>
+                <MenuButton entries={view_entries} label="View settings" icon="sliders" bind:open={settings_open} />
             </div>
             {/if}
 
@@ -2422,7 +2353,6 @@
                         {@const hide_deleted = file.status === 'removed' && !show_deleted_file[file.filename]}
                         {@const built = expanded && !hide_deleted ? built_diff_for(file) : null}
                         {@const file_pins = pins[file.filename] ?? []}
-                        {@const blob_url = `https://github.com/${repository.owner}/${repository.name}/blob/${pull.head_sha}/${file.filename}`}
                         {@const file_focused = review_focus?.kind === 'file' && review_focus.path === file.filename}
                         <section
                             class="file-card"
@@ -2520,77 +2450,12 @@
                                     Viewed
                                     {#if file_focused}<ShortcutHint combo="v" placement="inline" />{/if}
                                 </label>
-                                <div class="file-kebab-menu">
-                                    <button
-                                        type="button"
-                                        class="icon-btn"
-                                        aria-label="More file actions"
-                                        onclick={() =>
-                                            (open_file_menu = open_file_menu === file.filename ? null : file.filename)}
-                                    >
-                                        ⋯
-                                    </button>
-                                    {#if open_file_menu === file.filename}
-                                        <div class="popover-menu right">
-                                            <button
-                                                type="button"
-                                                class="popover-item"
-                                                onclick={() => {
-                                                    toggle_flag(file.filename);
-                                                    open_file_menu = null;
-                                                }}
-                                            >
-                                                {flagged[file.filename] ? 'Remove flag' : 'Flag to revisit'}
-                                            </button>
-                                            {#if file.filename.endsWith('.rs')}
-                                                <button
-                                                    type="button"
-                                                    class="popover-item"
-                                                    onclick={() => {
-                                                        file_languages = {
-                                                            ...file_languages,
-                                                            [file.filename]: lang === 'python' ? 'rust' : 'python',
-                                                        };
-                                                        open_file_menu = null;
-                                                    }}
-                                                >
-                                                    View as {lang === 'python' ? 'Rust' : 'Pseudocode'}
-                                                </button>
-                                            {/if}
-                                            <button
-                                                type="button"
-                                                class="popover-item"
-                                                onclick={() => {
-                                                    toggle_full_file(file.filename);
-                                                    open_file_menu = null;
-                                                }}
-                                            >
-                                                {full ? 'Show changes only' : 'Show the whole file'}
-                                            </button>
-                                            {#if file_pins.length > 0}
-                                                <button
-                                                    type="button"
-                                                    class="popover-item"
-                                                    onclick={() => {
-                                                        clear_pins_for(file.filename);
-                                                        open_file_menu = null;
-                                                    }}
-                                                >
-                                                    Close pinned Rust ({file_pins.length})
-                                                </button>
-                                            {/if}
-                                            <a
-                                                href={blob_url}
-                                                target="_blank"
-                                                rel="noreferrer"
-                                                class="popover-item"
-                                                onclick={() => (open_file_menu = null)}
-                                            >
-                                                Open file on GitHub ↗
-                                            </a>
-                                        </div>
-                                    {/if}
-                                </div>
+                                <MenuButton
+                                    entries={open_file_menu === file.filename ? entries_for_file(file, false) : []}
+                                    label="More file actions"
+                                    header={{ title: file.filename.slice(file.filename.lastIndexOf('/') + 1), sub: file.filename, icon: 'file' }}
+                                    bind:open={() => open_file_menu === file.filename, (v) => (open_file_menu = v ? file.filename : open_file_menu === file.filename ? null : open_file_menu)}
+                                />
                             </header>
 
                             {#if expanded}
@@ -2930,38 +2795,10 @@
     .topbar-btn:hover { background: var(--hover); text-decoration: none; }
     .topbar-btn.active { background: #ddf4ff; border-color: #54aeff; color: var(--accent); }
     .topbar-btn.primary { border-color: transparent; background: var(--open); color: #fff; }
-    .stack-menu,
-    .settings-menu,
-    .file-kebab-menu {
+    .stack-menu {
         position: relative;
         display: inline-flex;
     }
-    .stack-chip {
-        height: 24px;
-        padding: 0 8px;
-        border: 1px solid #d8b4fe;
-        border-radius: 2em;
-        background: #faf5ff;
-        color: #7e22ce;
-        font-size: 11.5px;
-        font-weight: 600;
-        cursor: pointer;
-        white-space: nowrap;
-    }
-    .popover-menu {
-        position: absolute;
-        top: calc(100% + 4px);
-        left: 0;
-        z-index: 50;
-        min-width: 210px;
-        padding: 6px 0;
-        border: 1px solid var(--border);
-        border-radius: 10px;
-        background: var(--surface);
-        box-shadow: 0 8px 24px rgba(15, 23, 42, 0.16);
-    }
-    .popover-menu.right { left: auto; right: 0; }
-    .stack-popover { min-width: 280px; }
     .stack-step {
         position: relative;
         width: 20px;
@@ -3003,42 +2840,6 @@
         font-size: 12.5px;
         color: var(--text);
     }
-    .popover-head {
-        padding: 4px 12px;
-        font-size: 11px;
-        font-weight: 600;
-        color: var(--muted);
-        text-transform: uppercase;
-        letter-spacing: 0.03em;
-    }
-    .popover-item {
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        width: 100%;
-        padding: 6px 12px;
-        border: none;
-        background: none;
-        text-align: left;
-        font-size: 12.5px;
-        color: var(--text);
-        cursor: pointer;
-        text-decoration: none;
-    }
-    .popover-item:hover { background: var(--hover); text-decoration: none; }
-    .popover-item.selected { font-weight: 600; color: var(--accent); }
-    .stack-item {
-        display: flex;
-        flex-direction: column;
-        padding: 6px 12px;
-        color: var(--text);
-        text-decoration: none;
-    }
-    .stack-item:hover { background: var(--hover); }
-    .stack-item.current { background: #ddf4ff; }
-    .stack-item-title { font-size: 12.5px; font-weight: 600; }
-    .stack-item-meta { font-size: 11px; color: var(--muted); font-family: var(--mono); }
-    .stack-base { padding: 6px 12px 2px; font-size: 11.5px; color: var(--muted); border-top: 1px solid var(--border-muted); }
 
     .workbench {
         display: grid;
@@ -3512,12 +3313,9 @@
     .conflict-link { flex: none; color: var(--danger); font-weight: 600; white-space: nowrap; }
     .file-card { border-color: var(--f-line); border-radius: 12px; }
     .stack-menu { display: inline-flex; align-items: center; padding: 2px; border-radius: 9px; background: var(--f-panel); }
-    .stack-chip { height: 26px; border: 0; border-radius: 7px; background: none; color: var(--text); font-size: 12px; }
-    .stack-chip:hover { background: #fff; }
     .stack-step { width: 24px; height: 26px; border-radius: 7px; color: var(--text); }
     .stack-step:hover:not(:disabled) { background: #fff; color: var(--text); }
     .stack-step:disabled { color: var(--f-faint); }
-    .popover-menu { border: 0; border-radius: 14px; box-shadow: 0 14px 44px rgba(15, 23, 42, 0.2), 0 0 0 1px rgba(15, 23, 42, 0.07); }
 
     @media (max-width: 899px) {
         .workbench { grid-template-columns: minmax(0, 1fr); }

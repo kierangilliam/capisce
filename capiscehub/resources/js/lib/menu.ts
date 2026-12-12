@@ -7,6 +7,8 @@ export type MenuEntry =
     | {
           kind?: 'item';
           label: string;
+          /** A quieter second line under the label. */
+          sub?: string;
           icon?: IconName;
           /** Keyboard shortcut, already formatted for the platform. */
           hint?: string;

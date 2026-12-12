@@ -8,6 +8,7 @@
     import MenuButton from '@/components/focus/MenuButton.svelte';
     import Spinner from '@/components/focus/Spinner.svelte';
     import IdeFileView from '@/components/IdeFileView.svelte';
+    import ImageLightbox from '@/components/ImageLightbox.svelte';
     import IdeOverlays from '@/components/IdeOverlays.svelte';
     import MergeButton from '@/components/MergeButton.svelte';
     import StackMergeButton from '@/components/StackMergeButton.svelte';
@@ -27,6 +28,7 @@
     } from '@/lib/diff';
     import { build_file_tree, collect_dir_files, tree_file_order, type TreeFileItem } from '@/lib/file_tree';
     import { xsrf_headers } from '@/lib/http';
+    import { zoomable_images } from '@/lib/lightbox.svelte';
     import { create_load_queue } from '@/lib/load_queue';
     import type { RenderedFile } from '@/lib/rendered';
     import { import_lookups, lookup_key, resolve_import } from '@/lib/symbol_imports';
@@ -179,6 +181,9 @@
     let conflicts = $derived(pull.state === 'open' && !pull.merged && has_conflicts(merge_pull));
     let open_file_menu = $state<string | null>(null);
     let description_open = $state(false);
+    // The all-files view's Overview tab; the IDE view has its own overview tab.
+    let show_overview = $state(false);
+    let files_scroll_top = 0;
 
     let search = $state('');
     let status_filter = $state<PrFilter>(load_pr_filter());
@@ -816,6 +821,7 @@
             sync_url_file(filename);
             return;
         }
+        show_overview = false;
         if (!filtered_files.some((f) => f.filename === filename)) {
             status_filter = 'all';
             search = '';
@@ -965,21 +971,37 @@
     });
 
     function toggle_ide_mode() {
-        const location = ide_mode ? null : diff_view_location();
+        const location = ide_mode || show_overview ? null : diff_view_location();
+        const was_overview = ide_mode ? tab_state.active === OVERVIEW_TAB : show_overview;
         ide_mode = !ide_mode;
+        show_overview = !ide_mode && was_overview;
         write_ls('capisce:pr:ide-mode', ide_mode);
         set_review_focus(null);
-        if (ide_mode && location) {
+        if (ide_mode && was_overview) {
+            tab_state = open_tab(tab_state, OVERVIEW_TAB);
+        } else if (ide_mode && location) {
             tab_state = open_tab(tab_state, location.path);
             pending_ide_reveal = location;
         } else if (ide_mode && (!tab_state.active || tab_state.active === OVERVIEW_TAB)) {
             const seed = active_scroll_file ?? filtered_files[0]?.filename ?? ordered_files[0]?.filename;
             if (seed) tab_state = open_tab(tab_state, seed);
-        } else if (!ide_mode && active_file && active_file.status !== CONTEXT_STATUS) {
+        } else if (!ide_mode && !was_overview && active_file && active_file.status !== CONTEXT_STATUS) {
             const path = active_file.filename;
             active_scroll_file = path;
             void tick().then(() => {
                 if (all_files_el) pin_file_offset(all_files_el, path, 0, all_files_inner_el);
+            });
+        }
+    }
+
+    // Hiding the file list resets its scroll position, so keep it to restore when coming back.
+    function set_show_overview(open: boolean) {
+        if (open === show_overview) return;
+        if (open && all_files_el) files_scroll_top = all_files_el.scrollTop;
+        show_overview = open;
+        if (!open) {
+            void tick().then(() => {
+                if (all_files_el) all_files_el.scrollTop = files_scroll_top;
             });
         }
     }
@@ -1932,6 +1954,27 @@
     {/snippet}
 </FocusBar>
 
+{#snippet overview_article()}
+    <article class="overview">
+        <h1>{pull.title}</h1>
+        <p class="overview-meta">
+            Opened by <strong>{pull.user_login}</strong> ·
+            <code>{pull.head_ref}</code> → <code>{pull.base_ref}</code> ·
+            {pull.changed_files} changed {pull.changed_files === 1 ? 'file' : 'files'} ·
+            <span class="stat-add">+{pull.additions}</span>
+            <span class="stat-del">−{pull.deletions}</span>
+        </p>
+        {#if rendered_body}
+            <div class="markdown-body" use:zoomable_images>
+                <!-- eslint-disable-next-line svelte/no-at-html-tags -->
+                {@html rendered_body}
+            </div>
+        {:else}
+            <p class="empty-body">No description provided.</p>
+        {/if}
+    </article>
+{/snippet}
+
 {#snippet primary_actions()}
     {#if state_change}
         <span class="state-change" class:failed={Boolean(state_change.error)} role="status">
@@ -2022,24 +2065,23 @@
                 </div>
             </div>
             <div class="tree-scroll" bind:this={tree_scroll_el}>
-                {#if ide_mode}
-                    <div class="overview-row" class:active={tab_state.active === OVERVIEW_TAB}>
-                        <button
-                            type="button"
-                            class="overview-btn"
-                            onclick={() => {
-                                drawer_open = false;
-                                tab_state = open_tab(tab_state, OVERVIEW_TAB);
-                            }}
-                        >
-                            <span class="pr-pill">PR</span>
-                            <span>Overview</span>
-                        </button>
-                    </div>
-                {/if}
+                <div class="overview-row" class:active={ide_mode ? tab_state.active === OVERVIEW_TAB : show_overview}>
+                    <button
+                        type="button"
+                        class="overview-btn"
+                        onclick={() => {
+                            drawer_open = false;
+                            if (ide_mode) tab_state = open_tab(tab_state, OVERVIEW_TAB);
+                            else set_show_overview(true);
+                        }}
+                    >
+                        <span class="pr-pill">PR</span>
+                        <span>Overview</span>
+                    </button>
+                </div>
                 <FileTree
                     items={tree_items}
-                    active={ide_mode ? tab_state.active : active_scroll_file}
+                    active={ide_mode ? tab_state.active : show_overview ? undefined : active_scroll_file}
                     can_track={true}
                     default_expand_all={true}
                     storage_key={folder_storage_key}
@@ -2272,26 +2314,7 @@
                     {/if}
                 </div>
             {:else}
-                <div class="overview-scroll">
-                    <article class="overview">
-                        <h1>{pull.title}</h1>
-                        <p class="overview-meta">
-                            Opened by <strong>{pull.user_login}</strong> ·
-                            <code>{pull.head_ref}</code> → <code>{pull.base_ref}</code> ·
-                            {pull.changed_files} changed {pull.changed_files === 1 ? 'file' : 'files'} ·
-                            <span class="stat-add">+{pull.additions}</span>
-                            <span class="stat-del">−{pull.deletions}</span>
-                        </p>
-                        {#if rendered_body}
-                            <div class="markdown-body">
-                                <!-- eslint-disable-next-line svelte/no-at-html-tags -->
-                                {@html rendered_body}
-                            </div>
-                        {:else}
-                            <p class="empty-body">No description provided.</p>
-                        {/if}
-                    </article>
-                </div>
+                <div class="overview-scroll">{@render overview_article()}</div>
             {/if}
         {:else}
             {#if !compact}
@@ -2305,6 +2328,26 @@
                     ☰
                     <ShortcutHint combo="mod+b" placement="bottom" />
                 </button>
+                <div class="view-tabs" role="tablist" aria-label="Pull request view">
+                    <button
+                        type="button"
+                        role="tab"
+                        class="view-tab"
+                        aria-selected={show_overview}
+                        onclick={() => set_show_overview(true)}
+                    >
+                        Overview
+                    </button>
+                    <button
+                        type="button"
+                        role="tab"
+                        class="view-tab"
+                        aria-selected={!show_overview}
+                        onclick={() => set_show_overview(false)}
+                    >
+                        Files changed <span class="view-tab-count">{files.length}</span>
+                    </button>
+                </div>
                 {#if flagged_count > 0}
                     <button
                         type="button"
@@ -2335,7 +2378,10 @@
             </div>
             {/if}
 
-            <div class="all-files-scroll" bind:this={all_files_el} onscroll={handle_all_files_scroll}>
+            {#if show_overview}
+                <div class="overview-scroll">{@render overview_article()}</div>
+            {/if}
+            <div class="all-files-scroll" hidden={show_overview} bind:this={all_files_el} onscroll={handle_all_files_scroll}>
                 <div class="all-files-inner" bind:this={all_files_inner_el}>
                     {#if empty_message}
                         <div class="filter-empty">
@@ -2565,7 +2611,7 @@
                 <span class="stat-del">−{pull.deletions}</span>
             </p>
             {#if rendered_body}
-                <div class="markdown-body">
+                <div class="markdown-body" use:zoomable_images>
                     <!-- eslint-disable-next-line svelte/no-at-html-tags -->
                     {@html rendered_body}
                 </div>
@@ -2575,6 +2621,8 @@
         </div>
     </aside>
 {/if}
+
+<ImageLightbox />
 
 {#if hovered_symbol}
     <SymbolPopover
@@ -2614,7 +2662,7 @@
                 <span class="stat-del">−{pull.deletions}</span>
             </p>
             {#if rendered_body}
-                <div class="markdown-body">
+                <div class="markdown-body" use:zoomable_images>
                     <!-- eslint-disable-next-line svelte/no-at-html-tags -->
                     {@html rendered_body}
                 </div>
@@ -2955,6 +3003,31 @@
         background: var(--surface);
         flex: none;
     }
+    .view-tabs { display: flex; align-self: stretch; gap: 2px; }
+    .view-tab {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        padding: 0 10px;
+        border: 0;
+        background: none;
+        color: var(--muted);
+        font-size: 12.5px;
+        font-weight: 600;
+        cursor: pointer;
+        box-shadow: inset 0 -2px 0 transparent;
+    }
+    .view-tab:hover { color: var(--text); }
+    .view-tab[aria-selected='true'] { color: var(--text); box-shadow: inset 0 -2px 0 var(--f-ink, #1f2328); }
+    .view-tab-count {
+        min-width: 18px;
+        padding: 0 6px;
+        border-radius: 2em;
+        background: var(--hover);
+        font-size: 11px;
+        line-height: 18px;
+        text-align: center;
+    }
     .toolbar-flags {
         height: 24px;
         padding: 0 8px;
@@ -3260,6 +3333,7 @@
         font-size: 0.88em;
     }
     .markdown-body :global(pre code) { padding: 0; background: transparent; }
+    .markdown-body :global(img:not(a img)) { cursor: zoom-in; }
     .markdown-body :global(img),
     .markdown-body :global(video) { max-width: 100%; height: auto; border-radius: var(--radius); }
     .markdown-body :global(video) { display: block; max-height: 640px; background: #000; }

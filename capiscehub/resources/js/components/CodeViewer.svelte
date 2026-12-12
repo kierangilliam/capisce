@@ -8,6 +8,7 @@
         source_line_for_display_line,
         type LineRange,
     } from '@/lib/line_links';
+    import { zoomable_images } from '@/lib/lightbox.svelte';
     import { is_markdown_path, render_markdown, type MarkdownAssetContext } from '@/lib/markdown';
     import { highlight_code, peek_highlight } from '@/lib/syntax/highlighter';
     import { detect_language } from '@/lib/syntax/language';
@@ -246,7 +247,7 @@
     {/if}
     {#if is_markdown && !show_raw}
         <div class="markdown-scroll">
-            <article class="markdown-body">
+            <article class="markdown-body" use:zoomable_images>
                 <!-- eslint-disable-next-line svelte/no-at-html-tags -->
                 {@html rendered_markdown}
             </article>
@@ -460,6 +461,7 @@
     }
     .markdown-body :global(th) { background: var(--surface-muted); font-weight: 600; }
     .markdown-body :global(img) { max-width: 100%; height: auto; }
+    .markdown-body :global(img:not(a img)) { cursor: zoom-in; }
     .code-scroll {
         flex: 1;
         min-height: 0;

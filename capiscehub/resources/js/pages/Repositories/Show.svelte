@@ -1,6 +1,7 @@
 <script lang="ts">
     import { inertia, router } from '@inertiajs/svelte';
     import CodeViewer from '@/components/CodeViewer.svelte';
+    import ImageLightbox from '@/components/ImageLightbox.svelte';
     import FileTree from '@/components/FileTree.svelte';
     import Dock from '@/components/focus/Dock.svelte';
     import FocusBar from '@/components/focus/FocusBar.svelte';
@@ -404,6 +405,8 @@
         }
     }
 </script>
+
+<ImageLightbox />
 
 <svelte:window onkeydown={handle_window_keydown} />
 

@@ -253,6 +253,37 @@ async fn a_file_changed_since_viewed_is_unviewed_and_flagged(app: Application) -
 }
 
 #[laravel::test]
+async fn a_file_changed_since_viewed_brings_the_base_it_was_viewed_on(app: Application) -> laravel::Result<()> {
+    const OLD_BASE: &str = "3333333333333333333333333333333333333333";
+    let user = signed_in_user().await?;
+    viewed_then_pushed(&user).await?;
+    let _http = client::fake()
+        .with("api.github.com/repos/acme/demo/pulls/42/files*", two_files_json())
+        .with("api.github.com/repos/acme/demo/pulls/42", pull_at(42, "feature", "main", NEW_HEAD))
+        .with("api.github.com/repos/acme/demo/pulls?*", json!([]))
+        .with("api.github.com/repos/acme/demo", repo_json())
+        .with("api.github.com/graphql", viewed_at(NEW_HEAD, &[], &["src/lib.rs", "src/main.rs"]));
+
+    for (path, base_sha) in [("src/lib.rs", OLD_BASE), ("src/main.rs", HEAD)] {
+        app.post("/api/github/acme/demo/pull/42/viewed")
+            .acting_as(&user)
+            .json(json!({ "paths": [path], "viewed": true, "head_sha": HEAD, "base_sha": base_sha, "pull_node_id": "PR_42" }))
+            .await
+            .assert_ok();
+    }
+
+    app.get("/acme/demo/pull/42")
+        .acting_as(&user)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .equals("changed_since_viewed_shas", json!({ "src/lib.rs": HEAD, "src/main.rs": HEAD }))
+        .equals("changed_since_viewed_base_shas", json!({ "src/lib.rs": OLD_BASE }));
+
+    Ok(())
+}
+
+#[laravel::test]
 async fn viewed_state_cached_at_an_older_head_is_refetched(app: Application) -> laravel::Result<()> {
     let user = signed_in_user().await?;
     viewed_then_pushed(&user).await?;

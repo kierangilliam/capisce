@@ -11,6 +11,7 @@ pub struct PrFileReview {
     pub pull_number: i64,
     pub path: String,
     pub viewed_sha: String,
+    pub viewed_base_sha: Option<String>,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
 

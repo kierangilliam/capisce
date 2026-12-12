@@ -1,4 +1,4 @@
-import { createTwoFilesPatch, diffLines, diffWordsWithSpace } from 'diff';
+import { createTwoFilesPatch, diffArrays, diffLines, diffWordsWithSpace } from 'diff';
 import type { PrintedLine, RefKind, RenderedFile, RustItem } from './rendered';
 
 export type DiffLine = {
@@ -175,6 +175,95 @@ export function parse_patch_to_hunks(patch: string): RichDiffHunk[] {
     return hunks;
 }
 
+function display_text(side: DiffSide): string {
+    return side.rendered ? side.rendered.lines.map((line) => line.text).join('\n') : side.raw;
+}
+
+function pinnable_items(
+    prefix: 'old' | 'new',
+    side: DiffSide,
+): { map: Record<string, PinnableItem>; by_id: Map<number, string> } {
+    if (!side.rendered) return { map: {}, by_id: new Map<number, string>() };
+    return build_pinnable_items(prefix, side.raw, side.rendered.items);
+}
+
+export type ReplayedLine = { from: 'changed' | 'onto'; index: number };
+
+/**
+ * Replays the changes that turned `from` into `changed` onto `onto`, as git does when it rebases, saying where each
+ * line came from. Null when `onto` also changed a line within or next to one of those changes, which git calls a
+ * conflict.
+ */
+export function replay_changes(from: string[], changed: string[], onto: string[]): ReplayedLine[] | null {
+    const onto_index = matching_indices(from, onto);
+    const replayed: ReplayedLine[] = [];
+    let onto_cursor = 0;
+    for (const change of line_changes(from, changed)) {
+        const before = change.from_start === 0 ? -1 : onto_index[change.from_start - 1];
+        const after = change.from_end === from.length ? onto.length : onto_index[change.from_end];
+        if (before === null || before === undefined || after === null || after === undefined) return null;
+        if (after - before !== change.from_end - change.from_start + 1) return null;
+        for (let index = onto_cursor; index <= before; index++) replayed.push({ from: 'onto', index });
+        for (let index = change.changed_start; index < change.changed_end; index++)
+            replayed.push({ from: 'changed', index });
+        onto_cursor = after;
+    }
+    for (let index = onto_cursor; index < onto.length; index++) replayed.push({ from: 'onto', index });
+    return replayed;
+}
+
+/** For each line of `from`, the index of the same line in `onto`, or null where `onto` changed it. */
+function matching_indices(from: string[], onto: string[]): (number | null)[] {
+    const indices: (number | null)[] = [];
+    let onto_index = 0;
+    for (const part of diffArrays(from, onto)) {
+        const count = part.value.length;
+        if (part.added) {
+            onto_index += count;
+        } else if (part.removed) {
+            indices.push(...Array<null>(count).fill(null));
+        } else {
+            for (let offset = 0; offset < count; offset++) indices.push(onto_index + offset);
+            onto_index += count;
+        }
+    }
+    return indices;
+}
+
+type LineChange = { from_start: number; from_end: number; changed_start: number; changed_end: number };
+
+function line_changes(from: string[], changed: string[]): LineChange[] {
+    const changes: LineChange[] = [];
+    let from_index = 0;
+    let changed_index = 0;
+    for (const part of diffArrays(from, changed)) {
+        const count = part.value.length;
+        if (!part.added && !part.removed) {
+            from_index += count;
+            changed_index += count;
+            continue;
+        }
+        let change = changes.at(-1);
+        if (!change || change.from_end !== from_index || change.changed_end !== changed_index) {
+            change = {
+                from_start: from_index,
+                from_end: from_index,
+                changed_start: changed_index,
+                changed_end: changed_index,
+            };
+            changes.push(change);
+        }
+        if (part.removed) {
+            from_index += count;
+            change.from_end = from_index;
+        } else {
+            changed_index += count;
+            change.changed_end = changed_index;
+        }
+    }
+    return changes;
+}
+
 function build_pinnable_items(
     prefix: 'old' | 'new',
     raw_source: string,
@@ -227,28 +316,55 @@ function printed_meta(
     };
 }
 
+export type DiffSide = { raw: string; rendered: RenderedFile | null };
+
 export function build_rich_diff(params: {
     filename: string;
     base_raw: string;
     head_raw: string;
     old_rendered?: RenderedFile | null;
     new_rendered?: RenderedFile | null;
+    // The pull request's base when base_raw was viewed, and its base now. The changes the pull request had then are
+    // replayed onto its base now, so what the base gained in between doesn't show as a change.
+    rebase?: { old_base: DiffSide; new_base: DiffSide } | null;
     full: boolean;
 }): BuiltFileDiff {
-    const { filename, base_raw, head_raw, old_rendered, new_rendered, full } = params;
+    const { filename, base_raw, head_raw, old_rendered, new_rendered, rebase, full } = params;
 
-    const old_text = old_rendered ? old_rendered.lines.map((l) => l.text).join('\n') : base_raw;
-    const new_text = new_rendered ? new_rendered.lines.map((l) => l.text).join('\n') : head_raw;
+    let old_text = display_text({ raw: base_raw, rendered: old_rendered ?? null });
+    const new_text = display_text({ raw: head_raw, rendered: new_rendered ?? null });
 
-    const old_items = old_rendered
-        ? build_pinnable_items('old', base_raw, old_rendered.items)
-        : { map: {}, by_id: new Map<number, string>() };
-    const new_items = new_rendered
-        ? build_pinnable_items('new', head_raw, new_rendered.items)
-        : { map: {}, by_id: new Map<number, string>() };
+    const old_items = pinnable_items('old', { raw: base_raw, rendered: old_rendered ?? null });
+    const new_items = pinnable_items('new', { raw: head_raw, rendered: new_rendered ?? null });
 
     const items: Record<string, PinnableItem> = { ...old_items.map, ...new_items.map };
     const pseudocode = Boolean(old_rendered || new_rendered);
+    let old_meta = (old_number: number) => printed_meta(old_rendered?.lines[old_number - 1], old_items.by_id);
+
+    const same_language =
+        rebase && [rebase.old_base, rebase.new_base].every((side) => !side.rendered === !old_rendered);
+    const replayed = same_language
+        ? replay_changes(
+              display_text(rebase.old_base).split('\n'),
+              old_text.split('\n'),
+              display_text(rebase.new_base).split('\n'),
+          )
+        : null;
+    if (rebase && replayed) {
+        const viewed_lines = old_text.split('\n');
+        const new_base_lines = display_text(rebase.new_base).split('\n');
+        const new_base_items = pinnable_items('old', rebase.new_base);
+        Object.assign(items, new_base_items.map, old_items.map);
+        old_text = replayed
+            .map((line) => (line.from === 'changed' ? viewed_lines[line.index] : new_base_lines[line.index]))
+            .join('\n');
+        old_meta = (old_number) => {
+            const line = replayed[old_number - 1];
+            if (line?.from === 'onto')
+                return printed_meta(rebase.new_base.rendered?.lines[line.index], new_base_items.by_id);
+            return printed_meta(old_rendered?.lines[line?.index ?? -1], old_items.by_id);
+        };
+    }
 
     const context = full ? Math.max(old_text.split('\n').length, new_text.split('\n').length, 100_000) : 3;
     const unified = createTwoFilesPatch(filename, filename, old_text, new_text, '', '', { context });
@@ -289,7 +405,7 @@ export function build_rich_diff(params: {
     for (const hunk of parsed) {
         for (const line of hunk.lines) {
             if (line.kind === 'delete' && line.old_number !== null) {
-                const meta = printed_meta(old_rendered?.lines[line.old_number - 1], old_items.by_id);
+                const meta = old_meta(line.old_number);
                 line.source_line = meta.source_line ?? line.old_number;
                 line.refs = meta.refs;
                 line.item = meta.item;

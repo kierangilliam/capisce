@@ -35,6 +35,7 @@ pub struct MarkPullFilesViewed {
     pub viewed: bool,
     #[validate(required)]
     pub head_sha: String,
+    pub base_sha: Option<String>,
     pub pull_node_id: Option<String>,
 }
 
@@ -783,6 +784,7 @@ pub async fn pull_show(
 
     let mut viewed_paths: Vec<String> = Vec::new();
     let mut changed_since_viewed_shas: HashMap<String, String> = HashMap::new();
+    let mut changed_since_viewed_base_shas: HashMap<String, String> = HashMap::new();
     let mut pull_node_id: Option<String> = None;
 
     if let Some(uid) = session.user_id() {
@@ -819,6 +821,9 @@ pub async fn pull_show(
                 if review.viewed_sha == pull.head_sha || still_viewed_on_github {
                     viewed_paths.push(review.path);
                 } else {
+                    if let Some(base_sha) = review.viewed_base_sha.filter(|sha| *sha != pull.base_sha) {
+                        changed_since_viewed_base_shas.insert(review.path.clone(), base_sha);
+                    }
                     changed_since_viewed_shas.insert(review.path, review.viewed_sha);
                 }
             }
@@ -873,6 +878,7 @@ pub async fn pull_show(
             viewed_settings,
             viewed_paths,
             changed_since_viewed_shas,
+            changed_since_viewed_base_shas,
             pull_node_id,
             stack,
             merge_methods,
@@ -927,7 +933,11 @@ pub async fn pull_mark_viewed(
 
             if input.viewed {
                 if let Some(mut review) = existing {
-                    update!(review { viewed_sha: input.head_sha.clone() }).await?;
+                    update!(review {
+                        viewed_sha: input.head_sha.clone(),
+                        viewed_base_sha: input.base_sha.clone(),
+                    })
+                    .await?;
                 } else {
                     create!(PrFileReview {
                         repository_id,
@@ -935,6 +945,7 @@ pub async fn pull_mark_viewed(
                         pull_number: number as i64,
                         path: path.clone(),
                         viewed_sha: input.head_sha.clone(),
+                        viewed_base_sha: input.base_sha.clone(),
                     })
                     .await?;
                 }

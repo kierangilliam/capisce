@@ -67,3 +67,41 @@ export function group_pull_stacks(pulls: GitHubPullRequest[]): PullListRow[] {
     }
     return rows;
 }
+
+/** When a row last changed: the pull request's update, or a stack's most recent member update. */
+export function row_updated_at(row: PullListRow): string {
+    if (row.kind === 'pull') return row.pull.updated_at;
+    return row.pulls.map((pull) => pull.updated_at).reduce((a, b) => (a > b ? a : b));
+}
+
+export type PullDay = { key: string; label: string; rows: PullListRow[] };
+
+/**
+ * Orders rows newest-updated first and splits them into local calendar days, labelled like "Dec 12"
+ * (with the year once it isn't the current one).
+ */
+export function group_rows_by_day(rows: PullListRow[], now: Date = new Date()): PullDay[] {
+    const sorted = rows
+        .map((row) => ({ row, at: new Date(row_updated_at(row)) }))
+        .sort((a, b) => b.at.getTime() - a.at.getTime());
+
+    const days: PullDay[] = [];
+    for (const { row, at } of sorted) {
+        const valid = !Number.isNaN(at.getTime());
+        const key = valid ? `${at.getFullYear()}-${at.getMonth() + 1}-${at.getDate()}` : 'unknown';
+        const last = days[days.length - 1];
+        if (last?.key === key) {
+            last.rows.push(row);
+            continue;
+        }
+        const label = valid
+            ? at.toLocaleDateString(undefined, {
+                  month: 'short',
+                  day: 'numeric',
+                  ...(at.getFullYear() === now.getFullYear() ? {} : { year: 'numeric' }),
+              })
+            : '—';
+        days.push({ key, label, rows: [row] });
+    }
+    return days;
+}

@@ -5,9 +5,10 @@
     import Icon from '@/components/focus/Icon.svelte';
     import MenuButton from '@/components/focus/MenuButton.svelte';
     import IdeOverlays from '@/components/IdeOverlays.svelte';
+    import PullPreview from '@/components/PullPreview.svelte';
     import RepositorySettingsModal from '@/components/RepositorySettingsModal.svelte';
     import ShortcutHint from '@/components/ShortcutHint.svelte';
-    import { group_pull_stacks, type PullListRow } from '@/lib/pr_stacks';
+    import { group_pull_stacks, group_rows_by_day, row_updated_at, type PullListRow } from '@/lib/pr_stacks';
     import { tidy_menu, type MenuEntry } from '@/lib/menu';
     import { viewport } from '@/lib/viewport.svelte';
     import { shortcut_label } from '@/lib/shortcut_hints.svelte';
@@ -60,9 +61,15 @@
     let repo_href = $derived(`/${repository.owner}/${repository.name}`);
 
     // Cmd/Ctrl+O jumps to Open; Cmd/Ctrl+1-9 open the first nine pull requests on screen; bare 1-4
-    // pick a state tab (mirrors the file filters on a PR); / focuses the filter.
+    // pick a state tab (mirrors the file filters on a PR); / focuses the filter; j/k move through the
+    // list, Enter opens (Cmd/Ctrl+Enter or Shift+Enter in a new tab), l/h open and close a stack.
     function handle_keydown(event: KeyboardEvent) {
         const mod = event.metaKey || event.ctrlKey;
+        if (event.key === 'Enter' && !event.altKey && focused && !is_typing_target(event.target) && !is_control(event.target)) {
+            event.preventDefault();
+            open_target(focused, mod || event.shiftKey);
+            return;
+        }
         if (mod && !event.shiftKey && !event.altKey && event.key.toLowerCase() === 'o') {
             event.preventDefault();
             show_state('open');
@@ -84,6 +91,25 @@
             return;
         }
         if (event.shiftKey) return;
+        if (event.key === 'j' || event.key === 'k') {
+            event.preventDefault();
+            move_focus(event.key === 'j' ? 1 : -1);
+            return;
+        }
+        if (focused && (event.key === 'l' || event.key === 'h')) {
+            const opening = event.key === 'l';
+            if (focused.stack_key && opening !== Boolean(expanded_stacks[focused.stack_key])) {
+                event.preventDefault();
+                const stack_key = focused.stack_key;
+                toggle_stack(stack_key);
+                focus_key(opening ? `pull-${focused.number}` : stack_key, true);
+            }
+            return;
+        }
+        if (event.key === 'Escape' && focused_key) {
+            focused_key = null;
+            return;
+        }
         if (event.key < '1' || event.key > '4' || event.key.length !== 1) return;
         const tab = STATES[Number(event.key) - 1];
         if (tab) {
@@ -160,25 +186,70 @@
         expanded_stacks = { ...expanded_stacks, [key]: !expanded_stacks[key] };
     }
 
-    // What Cmd/Ctrl+1-9 open, in screen order: each pull request row, a collapsed stack (its bottom
-    // pull request, whose title it shows), or each member of an open stack.
-    let jump_targets = $derived(
-        filtered
-            .flatMap((row) => {
-                if (row.kind === 'pull') return [{ key: `pull-${row.pull.number}`, number: row.pull.number }];
-                if (!stack_open(row)) return [{ key: row.key, number: row.pulls[0].number }];
-                return row.pulls.map((member) => ({ key: `pull-${member.number}`, number: member.number }));
-            })
-            .slice(0, 9),
+    let days = $derived(group_rows_by_day(filtered));
+
+    type NavTarget = { key: string; number: number; pull: GitHubPullRequest; stack_key?: string };
+
+    // What j/k walk and Cmd/Ctrl+1-9 open, in screen order: each pull request row, a collapsed stack
+    // (its bottom pull request, whose title it shows), or each member of an open stack.
+    let nav_targets = $derived(
+        days.flatMap((day) =>
+            day.rows.flatMap((row): NavTarget[] => {
+                if (row.kind === 'pull') return [{ key: `pull-${row.pull.number}`, number: row.pull.number, pull: row.pull }];
+                if (!stack_open(row)) {
+                    return [{ key: row.key, number: row.pulls[0].number, pull: row.pulls[0], stack_key: row.key }];
+                }
+                return row.pulls.map((member) => ({
+                    key: `pull-${member.number}`,
+                    number: member.number,
+                    pull: member,
+                    stack_key: row.key,
+                }));
+            }),
+        ),
     );
+    let jump_targets = $derived(nav_targets.slice(0, 9));
     let jump_index = $derived(new Map(jump_targets.map((target, index) => [target.key, index + 1])));
+
+    let focused_key = $state<string | null>(null);
+    let focused = $derived(nav_targets.find((target) => target.key === focused_key) ?? null);
+    let list_el = $state<HTMLElement | null>(null);
+
+    function focus_key(key: string, scroll: boolean) {
+        focused_key = key;
+        if (!scroll) return;
+        requestAnimationFrame(() => {
+            list_el?.querySelector(`[data-nav-key="${key}"]`)?.scrollIntoView({ block: 'nearest' });
+        });
+    }
+
+    function move_focus(step: 1 | -1) {
+        if (nav_targets.length === 0) return;
+        const index = focused ? nav_targets.indexOf(focused) : -1;
+        const next = index === -1 ? (step === 1 ? 0 : nav_targets.length - 1) : index + step;
+        const target = nav_targets[Math.max(0, Math.min(nav_targets.length - 1, next))];
+        focus_key(target.key, true);
+    }
+
+    function open_target(target: NavTarget, new_tab: boolean) {
+        if (new_tab) window.open(pull_href(target.number), '_blank', 'noopener');
+        else router.visit(pull_href(target.number));
+    }
+
+    // Scrolling under a still cursor fires pointer events too; only a real move takes the focus.
+    let last_pointer = { x: -1, y: -1 };
+    function hover_focus(event: PointerEvent, key: string) {
+        if (event.clientX === last_pointer.x && event.clientY === last_pointer.y) return;
+        last_pointer = { x: event.clientX, y: event.clientY };
+        if (key !== focused_key && nav_targets.some((target) => target.key === key)) focus_key(key, false);
+    }
+
+    function is_control(target: EventTarget | null): boolean {
+        return target instanceof HTMLElement && Boolean(target.closest('a, button'));
+    }
 
     function stack_authors(stack: GitHubPullRequest[]): string {
         return [...new Set(stack.map((pull) => pull.user_login))].join(', ');
-    }
-
-    function latest_update(stack: GitHubPullRequest[]): string {
-        return stack.map((pull) => pull.updated_at).reduce((a, b) => (a > b ? a : b));
     }
 
     function format_date(iso: string): string {
@@ -261,6 +332,11 @@
                 bind:value={query}
                 onkeydown={(event) => {
                     if (event.key === 'Escape' && !query) filter_el?.blur();
+                    if ((event.key === 'Enter' || event.key === 'ArrowDown') && nav_targets.length > 0) {
+                        event.preventDefault();
+                        filter_el?.blur();
+                        focus_key(nav_targets[0].key, true);
+                    }
                 }}
             />
             <ShortcutHint combo="/" />
@@ -274,61 +350,100 @@
             {pulls.length === 0 ? `No ${pr_state === 'all' ? '' : `${pr_state} `}pull requests.` : 'No pull requests match that filter.'}
         </p>
     {:else}
-        <ul class="pr-list">
-            {#each filtered as row (row.kind === 'pull' ? row.pull.number : row.key)}
-                {#if row.kind === 'pull'}
-                    <li class="pr-row">{@render pull_row(row.pull)}</li>
-                {:else}
-                    {@const open = stack_open(row)}
-                    {@const slot = jump_index.get(row.key)}
-                    <li class="pr-row stack-row" class:open>
-                        <button
-                            type="button"
-                            class="stack-summary"
-                            aria-expanded={open}
-                            onclick={() => toggle_stack(row.key)}
-                        >
-                            <span class="badge-anchor">
-                                <span class="state-badge stack">Stack · {row.pulls.length}</span>
-                                {#if slot}<ShortcutHint combo="mod+{slot}" />{/if}
-                            </span>
-                            <span class="pr-title">{row.pulls[0].title}</span>
-                            <span class="pr-spacer"></span>
-                            <span class="stack-toggle">
-                                {open ? 'Hide' : 'Show'} pull requests
-                                <span class="stack-caret" class:open aria-hidden="true">›</span>
-                            </span>
-                        </button>
-                        <div class="pr-meta">
-                            <span class="stack-chain">
-                                {#each row.pulls as member, index (member.number)}
-                                    {#if index > 0}<span class="chain-arrow">→</span>{/if}
-                                    <a
-                                        use:inertia={{ prefetch: 'hover' }}
-                                        href="/{repository.owner}/{repository.name}/pull/{member.number}"
-                                        title={member.title}
+        <div class="layout">
+            <ol class="days" bind:this={list_el}>
+                {#each days as day (day.key)}
+                    <li class="day">
+                        <span class="day-label">{day.label}</span>
+                        <ul class="pr-list">
+                            {#each day.rows as row (row.kind === 'pull' ? row.pull.number : row.key)}
+                                {#if row.kind === 'pull'}
+                                    {@const key = `pull-${row.pull.number}`}
+                                    <li
+                                        class="pr-row"
+                                        class:focused={focused_key === key}
+                                        data-nav-key={key}
+                                        onpointermove={(event) => hover_focus(event, key)}
                                     >
-                                        #{member.number}
-                                    </a>
-                                {/each}
-                            </span>
-                            <span>onto <code>{row.base_ref}</code></span>
-                            <span>by {stack_authors(row.pulls)}</span>
-                            <span>updated {format_date(latest_update(row.pulls))}</span>
-                        </div>
-                        {#if open}
-                            <ul class="stack-members">
-                                {#each row.pulls as member (member.number)}
-                                    <li class="pr-row member" class:dimmed={!matches(member)}>
-                                        {@render pull_row(member)}
+                                        {@render pull_row(row.pull)}
                                     </li>
-                                {/each}
-                            </ul>
-                        {/if}
+                                {:else}
+                                    {@const open = stack_open(row)}
+                                    {@const slot = jump_index.get(row.key)}
+                                    <li
+                                        class="pr-row stack-row"
+                                        class:open
+                                        class:focused={focused_key === row.key}
+                                        data-nav-key={row.key}
+                                        onpointermove={(event) => hover_focus(event, row.key)}
+                                    >
+                                        <button
+                                            type="button"
+                                            class="stack-summary"
+                                            aria-expanded={open}
+                                            title="{open ? 'Hide' : 'Show'} the stack's pull requests ({open ? 'h' : 'l'})"
+                                            onclick={() => toggle_stack(row.key)}
+                                        >
+                                            <span class="badge-anchor">
+                                                <span class="state-badge stack" aria-label="Stack of {row.pulls.length} pull requests">
+                                                    <svg class="stack-icon" viewBox="0 0 16 16" width="12" height="12" aria-hidden="true">
+                                                        <path
+                                                            fill="currentColor"
+                                                            d="M7.55.3a1 1 0 0 1 .9 0l6.5 3.25a.5.5 0 0 1 0 .9L8.45 7.7a1 1 0 0 1-.9 0L1.05 4.45a.5.5 0 0 1 0-.9Zm-6.5 7.15 1.6-.8 4.9 2.45a1 1 0 0 0 .9 0l4.9-2.45 1.6.8a.5.5 0 0 1 0 .9l-6.5 3.25a1 1 0 0 1-.9 0l-6.5-3.25a.5.5 0 0 1 0-.9Zm0 3.5 1.6-.8 4.9 2.45a1 1 0 0 0 .9 0l4.9-2.45 1.6.8a.5.5 0 0 1 0 .9l-6.5 3.25a1 1 0 0 1-.9 0l-6.5-3.25a.5.5 0 0 1 0-.9Z"
+                                                        />
+                                                    </svg>
+                                                    {row.pulls.length}
+                                                </span>
+                                                {#if slot}<ShortcutHint combo="mod+{slot}" />{/if}
+                                            </span>
+                                            <span class="pr-title">{row.pulls[0].title}</span>
+                                            <span class="pr-spacer"></span>
+                                            <span class="stack-caret" class:open aria-hidden="true">›</span>
+                                        </button>
+                                        <div class="pr-meta">
+                                            <span class="stack-chain">
+                                                {#each row.pulls as member, index (member.number)}
+                                                    {#if index > 0}<span class="chain-arrow">→</span>{/if}
+                                                    <a
+                                                        use:inertia={{ prefetch: 'hover' }}
+                                                        href={pull_href(member.number)}
+                                                        title={member.title}
+                                                    >
+                                                        #{member.number}
+                                                    </a>
+                                                {/each}
+                                            </span>
+                                            <span>onto <code>{row.base_ref}</code></span>
+                                            <span>by {stack_authors(row.pulls)}</span>
+                                            <span>updated {format_date(row_updated_at(row))}</span>
+                                        </div>
+                                        {#if open}
+                                            <ul class="stack-members">
+                                                {#each row.pulls as member (member.number)}
+                                                    {@const key = `pull-${member.number}`}
+                                                    <li
+                                                        class="pr-row member"
+                                                        class:dimmed={!matches(member)}
+                                                        class:focused={focused_key === key}
+                                                        data-nav-key={key}
+                                                        onpointermove={(event) => hover_focus(event, key)}
+                                                    >
+                                                        {@render pull_row(member)}
+                                                    </li>
+                                                {/each}
+                                            </ul>
+                                        {/if}
+                                    </li>
+                                {/if}
+                            {/each}
+                        </ul>
                     </li>
-                {/if}
-            {/each}
-        </ul>
+                {/each}
+            </ol>
+            <div class="preview-pane">
+                <PullPreview owner={repository.owner} name={repository.name} pull={focused?.pull ?? null} />
+            </div>
+        </div>
     {/if}
 </main>
 
@@ -429,7 +544,7 @@
     }
     .callout-dismiss:hover { background: var(--hover); color: var(--text); }
     .page {
-        max-width: 920px;
+        max-width: 1360px;
         margin: 0 auto;
         padding: 24px 16px 48px;
     }
@@ -478,6 +593,43 @@
     }
     .error { color: var(--danger); }
     .empty { color: var(--muted); }
+    .layout { display: block; }
+    .preview-pane { display: none; }
+    @media (min-width: 1100px) {
+        .layout {
+            display: grid;
+            grid-template-columns: minmax(0, 1fr) minmax(320px, 420px);
+            align-items: start;
+            gap: 20px;
+        }
+        .preview-pane {
+            position: sticky;
+            top: calc(var(--topbar-height) + 16px);
+            display: flex;
+            max-height: calc(100vh - var(--topbar-height) - 32px);
+        }
+    }
+    .days {
+        list-style: none;
+        margin: 0;
+        padding: 0;
+    }
+    .day {
+        display: grid;
+        grid-template-columns: 52px minmax(0, 1fr);
+    }
+    .day-label {
+        position: sticky;
+        top: var(--topbar-height);
+        align-self: start;
+        padding: 15px 10px 0 0;
+        font-size: 11px;
+        font-weight: 600;
+        color: var(--muted);
+        text-align: right;
+        white-space: nowrap;
+        font-variant-numeric: tabular-nums;
+    }
     .pr-list {
         list-style: none;
         margin: 0;
@@ -492,7 +644,8 @@
         background: var(--surface);
     }
     .pr-row:last-child { border-bottom: none; }
-    .pr-row:hover { background: var(--surface-muted); }
+    .pr-row:hover,
+    .pr-row.focused { background: var(--surface-muted); }
     .pr-main {
         display: flex;
         align-items: center;
@@ -521,7 +674,15 @@
         color: var(--muted);
         white-space: nowrap;
     }
-    .state-badge.stack { background: #ddf4ff; color: var(--accent); }
+    .state-badge.stack {
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+        background: #dafbe1;
+        color: #1a7f37;
+        font-variant-numeric: tabular-nums;
+    }
+    .stack-icon { flex: none; }
     .stack-summary {
         display: flex;
         align-items: center;
@@ -536,18 +697,11 @@
         cursor: pointer;
     }
     .stack-summary:hover .pr-title { text-decoration: underline; }
-    .stack-toggle {
-        display: inline-flex;
-        align-items: center;
-        gap: 6px;
-        font-size: 12px;
-        color: var(--muted);
-        white-space: nowrap;
-    }
-    .stack-summary:hover .stack-toggle { color: var(--text); }
+    .stack-summary:hover .stack-caret { color: var(--text); }
     .stack-caret {
         display: inline-block;
-        font-size: 14px;
+        color: var(--muted);
+        font-size: 16px;
         line-height: 1;
         transition: transform 0.12s ease;
     }
@@ -565,6 +719,7 @@
         background: transparent;
     }
     .pr-row.member:hover { background: transparent; }
+    .pr-row.member.focused { background: var(--f-panel); }
     .pr-row.member.dimmed { opacity: 0.5; }
     .pr-meta {
         display: flex;
@@ -575,7 +730,7 @@
     }
 
     /* Focus: a segmented state switch, a soft search field, roomy borderless rows. */
-    .page { max-width: 860px; padding: 28px 24px 120px; }
+    .page { max-width: 1320px; padding: 28px 24px 120px; }
     .state-tabs { padding: 2px; border: 0; border-radius: 10px; background: var(--f-panel); }
     .state-tab { height: 30px; border: 0 !important; border-radius: 8px !important; }
     .state-tab:hover { background: none; }
@@ -585,9 +740,11 @@
     .pr-list { border: 0; border-radius: 0; overflow: visible; }
     .pr-row { padding: 14px 12px; border-bottom-color: var(--f-line-soft); border-radius: 12px; }
     .pr-row:hover { background: #fafafa; }
+    .pr-row.focused { background: var(--f-panel); }
+    .day + .day { margin-top: 6px; border-top: 1px solid var(--f-line-soft); }
     .pr-title { font-size: 15px; letter-spacing: -0.005em; }
     .state-badge { padding: 2px 8px; }
-    .state-badge.stack { background: var(--f-panel); color: var(--text); }
+    .state-badge.stack { background: var(--f-green-soft); color: var(--f-green); }
     .callout { border: 0; border-radius: 14px; background: var(--f-panel); }
 
     @media (max-width: 720px) {
@@ -595,6 +752,8 @@
         .header-row { flex-wrap: wrap; }
         .state-tabs { order: 2; flex: 1 1 100%; overflow-x: auto; }
         .state-tab { flex: 1; justify-content: center; }
+        .day { display: block; }
+        .day-label { position: static; display: block; padding: 12px 0 4px 6px; text-align: left; }
         .filter-wrap { flex: 1 1 100%; min-width: 0; }
         .filter { flex: 1; width: auto; min-width: 0; height: 42px; font-size: 16px; }
         .pr-row { padding: 14px 6px; }

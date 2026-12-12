@@ -3,10 +3,12 @@
     import { onDestroy } from 'svelte';
     import Icon from '@/components/focus/Icon.svelte';
     import Popover from '@/components/focus/Popover.svelte';
+    import ShortcutHint from '@/components/ShortcutHint.svelte';
     import Spinner from '@/components/focus/Spinner.svelte';
     import { xsrf_headers } from '@/lib/http';
     import { METHOD_LABELS, remember_merge_method, remembered_merge_method } from '@/lib/merge_method';
     import { fetch_merge_state, pull_api_base, same_stack } from '@/lib/merge_state';
+    import { shortcut_label } from '@/lib/shortcut_hints.svelte';
     import { stack_merge_summary } from '@/lib/stack_merge';
     import type {
         GitHubPullDetail,
@@ -87,6 +89,17 @@
 
     function reset_confirm(): void {
         confirming = false;
+    }
+
+    /** Cmd/Ctrl+M: the first press opens the confirmation, the second starts the run. */
+    export function press_shortcut(): boolean {
+        if (running || starting || (disabled_reason && !run)) return false;
+        if (!panel_open) {
+            handle_click();
+            return true;
+        }
+        if (confirming && !needs_reload && !disabled_reason) void start();
+        return true;
     }
 
     // Opens the panel: a confirmation before a run, the run's progress during and after one.
@@ -211,7 +224,7 @@
     class:open={panel_open}
     class:running={running || starting}
     disabled={Boolean(disabled_reason) && !run}
-    title={disabled_reason ?? `Merge stack up to here: ${summary}`}
+    title={disabled_reason ?? `Merge stack up to here: ${summary} (${shortcut_label('mod+m')}, twice)`}
     aria-haspopup="dialog"
     aria-expanded={panel_open}
     onclick={handle_click}
@@ -225,6 +238,7 @@
     {:else}
         <Icon name="layers" size={15} /> Merge stack
     {/if}
+    {#if !panel_open && !running && !starting}<ShortcutHint combo="mod+m" placement="bottom" />{/if}
 </button>
 
 <Popover {anchor} bind:open={panel_open} label={run ? 'Stack merge progress' : 'Merge stack'} width={380}>
@@ -331,6 +345,7 @@
             {:else}
                 <button type="button" class="sp-confirm" disabled={!confirming || Boolean(disabled_reason)} onclick={() => void start()}>
                     Merge {chain.length} PRs
+                    <kbd class="sp-kbd">{shortcut_label('mod+m')}</kbd>
                 </button>
             {/if}
         </div>
@@ -339,6 +354,7 @@
 
 <style>
     .stack-merge-btn {
+        position: relative;
         display: inline-flex;
         flex: none;
         align-items: center;
@@ -526,6 +542,13 @@
         font: inherit;
         font-size: 14px;
         font-weight: 600;
+    }
+    .sp-kbd {
+        margin-left: 6px;
+        padding: 1px 6px;
+        border-radius: 5px;
+        background: rgba(255, 255, 255, 0.2);
+        font: 600 11px var(--sans);
     }
     .sp-confirm {
         flex: 1;

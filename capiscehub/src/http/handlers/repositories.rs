@@ -180,7 +180,7 @@ impl From<Repository> for RepositoryView {
     }
 }
 
-async fn resolve_repository(
+pub(crate) async fn resolve_repository(
     owner: &str,
     name: &str,
     session: &mut GitHubSession,

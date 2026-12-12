@@ -326,6 +326,15 @@
         return file_blobs(file, base_override).some((blob) => blob_cache[`${blob.sha}:${blob.path}`] === undefined);
     }
 
+    // Rendering every line of a huge diff (a generated bundle, a lockfile) can take a phone's browser
+    // past its memory limit and crash the tab, so those wait until the reader asks for them.
+    const LARGE_DIFF_LINES = 1000;
+    let large_diffs_shown = $state<Record<string, boolean>>({});
+
+    function is_large_diff_hidden(file: GitHubPullFile): boolean {
+        return file.additions + file.deletions > LARGE_DIFF_LINES && !large_diffs_shown[file.filename];
+    }
+
     async function ensure_file_loaded(file: GitHubPullFile, base_override?: string) {
         const load_key = file_load_key(file, base_override);
         if (in_flight_loads.has(load_key) || !needs_load(file, base_override)) return;
@@ -484,7 +493,7 @@
         if (ide_mode) return active_file ? [{ file: active_file, index: 0 }] : [];
         const wanted: { file: GitHubPullFile; base_override?: string; index: number }[] = [];
         filtered_files.forEach((file, index) => {
-            if (!is_file_expanded(file.filename)) return;
+            if (!is_file_expanded(file.filename) || is_large_diff_hidden(file)) return;
             const since_sha = since_viewed_sha(file.filename);
             if (
                 (file.filename.endsWith('.rs') && file_language(file.filename) === 'python') ||
@@ -2438,7 +2447,8 @@
                         {@const since_sha = changed_since[file.filename]}
                         {@const since_active = Boolean(since_sha && !all_changes_mode[file.filename])}
                         {@const hide_deleted = file.status === 'removed' && !show_deleted_file[file.filename]}
-                        {@const built = expanded && !hide_deleted ? built_diff_for(file) : null}
+                        {@const large_hidden = is_large_diff_hidden(file)}
+                        {@const built = expanded && !hide_deleted && !large_hidden ? built_diff_for(file) : null}
                         {@const file_pins = pins[file.filename] ?? []}
                         {@const file_focused = review_focus?.kind === 'file' && review_focus.path === file.filename}
                         <section
@@ -2556,6 +2566,21 @@
                                                 (show_deleted_file = { ...show_deleted_file, [file.filename]: true })}
                                         >
                                             Expand to see deleted contents
+                                        </button>
+                                    </div>
+                                {:else if large_hidden}
+                                    <div class="deleted-notice large-diff-notice">
+                                        <span>
+                                            This diff is large ({(file.additions + file.deletions).toLocaleString()} changed
+                                            lines), so it isn't shown until you ask.
+                                        </span>
+                                        <button
+                                            type="button"
+                                            class="link-btn"
+                                            onclick={() =>
+                                                (large_diffs_shown = { ...large_diffs_shown, [file.filename]: true })}
+                                        >
+                                            Load diff
                                         </button>
                                     </div>
                                 {:else if built && built.hunks.length > 0}
@@ -3301,6 +3326,10 @@
     }
     .viewed-btn.checked { background: #ddf4ff; border-color: #54aeff; color: var(--accent); }
     .flag-header-btn.flagged { background: #fef3c7; border-color: #f59e0b; color: #b45309; }
+    .large-diff-notice .link-btn {
+        flex-shrink: 0;
+        white-space: nowrap;
+    }
     .deleted-notice {
         display: flex;
         align-items: center;

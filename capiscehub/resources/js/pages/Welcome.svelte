@@ -608,9 +608,54 @@
         color: var(--hub-muted);
     }
 
+    .brand,
+    .nav-cta,
+    .chip {
+        white-space: nowrap;
+    }
+    .panel-bar-title {
+        min-width: 0;
+    }
+    .panel-bar-actions {
+        flex-shrink: 0;
+    }
+
     @media (max-width: 720px) {
+        /* The ruled sheet and its margin rails need room; on a phone the page is the sheet. */
+        .hub-page {
+            --sheet: 100vw;
+            --margin: 0px;
+        }
+        .document {
+            padding: 32px 16px 64px;
+        }
+        .hub-nav-inner {
+            padding: 0 16px;
+            gap: 12px;
+        }
+        .nav-right {
+            gap: 12px;
+        }
+        .wide-panel {
+            width: calc(100vw - 24px);
+        }
+        .panel-bar {
+            flex-wrap: wrap;
+            row-gap: 6px;
+        }
+        .panel-bar-title {
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
+        }
         .mini-ide { grid-template-columns: 1fr; }
         .mini-tree { border-right: none; border-bottom: 1px solid var(--rule); }
+        .mini-doc { padding: 14px 16px; }
         .url-prefix { display: none; }
+        .demo-comment.agent { margin-left: 12px; }
+        .footer-cta { flex-wrap: wrap; }
+    }
+    @media (max-width: 420px) {
+        .nav-link { display: none; }
     }
 </style>

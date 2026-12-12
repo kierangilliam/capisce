@@ -1,5 +1,6 @@
 <script lang="ts">
     import { Deferred, inertia, router } from '@inertiajs/svelte';
+    import FocusBar from '@/components/focus/FocusBar.svelte';
     import IdeOverlays from '@/components/IdeOverlays.svelte';
     import { xsrf_headers } from '@/lib/http';
     import type { GitHubUserRepository, Repository, User } from '@/lib/types';
@@ -15,6 +16,8 @@
         user?: User | null;
         github_connected?: boolean;
     } = $props();
+
+    let overlays = $state<{ open_command: () => void } | null>(null);
 
     // The GitHub repository list is a deferred prop, so tracked repositories render without waiting on GitHub.
     let github_repositories = $derived(github_listing?.repositories ?? []);
@@ -99,19 +102,11 @@
     <title>Repositories · Capisce Hub</title>
 </svelte:head>
 
-<header class="topbar">
-    <a use:inertia href="/" class="brand">Capisce Hub</a>
-    <span class="spacer"></span>
-    {#if user}
-        <span class="user">{user.github_login ?? user.name}</span>
-        {#if !github_connected}
-            <a href="/auth/github/redirect" class="signin-link">Reconnect GitHub</a>
-        {/if}
-        <button type="button" class="signout-btn" onclick={() => router.post('/logout')}>Sign out</button>
-    {:else}
-        <a href="/auth/github/redirect" class="signin-link">Sign in with GitHub</a>
-    {/if}
-</header>
+<FocusBar {user} {github_connected} on_command={() => overlays?.open_command()} auto_hide={false}>
+    {#snippet title()}
+        <a use:inertia href="/" class="brand">Capisce Hub</a>
+    {/snippet}
+</FocusBar>
 
 <main class="page">
     {#if !user}
@@ -243,31 +238,10 @@
     {/if}
 </main>
 
-<IdeOverlays />
+<IdeOverlays bind:this={overlays} />
 
 <style>
-    .topbar {
-        display: flex;
-        align-items: center;
-        gap: 12px;
-        height: var(--topbar-height);
-        padding: 0 16px;
-        border-bottom: 1px solid var(--border);
-        background: var(--surface);
-    }
     .brand { font-weight: 700; color: var(--text); }
-    .spacer { flex: 1; }
-    .user { color: var(--muted); font-size: 13px; }
-    .signout-btn {
-        height: 28px;
-        padding: 0 10px;
-        border: 1px solid var(--border);
-        border-radius: var(--radius);
-        background: var(--surface-muted);
-        color: var(--text);
-        font-size: 12px;
-    }
-    .signin-link { font-size: 13px; font-weight: 600; }
     .page {
         max-width: 860px;
         margin: 0 auto;
@@ -424,4 +398,20 @@
         font-size: 11.5px;
     }
     .remove-btn:hover { color: var(--danger); border-color: var(--danger); }
+    /* Focus */
+    .brand { color: var(--text); font-weight: 700; letter-spacing: -0.01em; }
+    .brand:hover { text-decoration: none; }
+    .page { max-width: 820px; }
+    .signin-card { border: 0; background: none; text-align: center; }
+    .signin-card h1 { font-size: 30px; letter-spacing: -0.03em; }
+    .primary-btn { border: 0; border-radius: 10px; background: var(--f-ink); }
+    .search-input { border: 0; border-radius: 10px; background: var(--f-panel); }
+    .search-input:focus { outline: 2px solid var(--f-ink); outline-offset: -2px; background: #fff; }
+    .list { border: 0; }
+    .row { border-radius: 12px; border-bottom-color: var(--f-line-soft); }
+    .row:hover { background: #fafafa; }
+    .open-btn { border: 0; border-radius: 8px; background: var(--f-panel); }
+    .open-btn:hover { background: var(--f-panel-2); }
+    .branch { border-radius: 6px; background: var(--f-panel); color: var(--muted); }
+    .manual-banner { border: 0; border-radius: 12px; background: var(--f-panel); }
 </style>

@@ -2,6 +2,11 @@
     import { tick, untrack } from 'svelte';
     import { inertia, router } from '@inertiajs/svelte';
     import FileTree from '@/components/FileTree.svelte';
+    import Dock from '@/components/focus/Dock.svelte';
+    import FocusBar from '@/components/focus/FocusBar.svelte';
+    import Icon from '@/components/focus/Icon.svelte';
+    import MenuButton from '@/components/focus/MenuButton.svelte';
+    import Spinner from '@/components/focus/Spinner.svelte';
     import IdeFileView from '@/components/IdeFileView.svelte';
     import IdeOverlays from '@/components/IdeOverlays.svelte';
     import MergeButton from '@/components/MergeButton.svelte';
@@ -46,7 +51,8 @@
     import { shortcut_label } from '@/lib/shortcut_hints.svelte';
     import { is_typing_target } from '@/lib/shortcuts';
     import { close_tab, open_tab, pin_tab, tab_labels, type OpenTabOptions, type TabState } from '@/lib/tabs';
-    import { track_topbar_height } from '@/lib/topbar';
+    import { tidy_menu, type MenuEntry } from '@/lib/menu';
+    import { viewport } from '@/lib/viewport.svelte';
     import type {
         BlobResponse,
         Comment,
@@ -145,6 +151,11 @@
     }
 
     let narrow = $state(typeof window !== 'undefined' ? window.innerWidth < 900 : false);
+    let compact = $derived(viewport.compact);
+    let overlays = $state<{ open_command: () => void; open_shortcuts: () => void } | null>(null);
+    let merge_button = $state<{ press_shortcut: () => boolean } | null>(null);
+    // Closing or reopening on GitHub: shown as a status pill until the page reloads with the new state.
+    let state_change = $state<{ target: 'open' | 'closed'; error?: string } | null>(null);
     let ide_mode = $state(read_ls<boolean>('capisce:pr:ide-mode', false));
     let global_language = $state<Language>(read_ls<Language>('capisce:pr:language', 'python'));
     let chosen_layout = $state<DiffLayout>(read_ls<DiffLayout>('capisce:pr:layout', 'split'));
@@ -1005,6 +1016,186 @@
         write_ls('capisce:pr:layout', layout);
     }
 
+    async function set_pull_state(target: 'open' | 'closed') {
+        state_change = { target };
+        try {
+            const response = await fetch(
+                `/api/github/${encodeURIComponent(repository.owner)}/${encodeURIComponent(repository.name)}/pull/${pull.number}/state`,
+                {
+                    method: 'PATCH',
+                    headers: xsrf_headers({ 'content-type': 'application/json' }),
+                    body: JSON.stringify({ state: target }),
+                },
+            );
+            if (!response.ok) {
+                const body = (await response.json().catch(() => null)) as { message?: string } | null;
+                state_change = { target, error: body?.message ?? `GitHub refused the change (${response.status}).` };
+                return;
+            }
+            router.reload({ only: ['pull', 'stack'], onFinish: () => (state_change = null) });
+        } catch {
+            state_change = { target, error: 'GitHub could not be reached. Try again.' };
+        }
+    }
+
+    let status_label = $derived(pull.merged ? 'Merged' : pull.draft ? 'Draft' : pull.state === 'open' ? 'Open' : 'Closed');
+    let status_kind = $derived(pull.merged ? 'merged' : pull.draft ? 'draft' : pull.state === 'open' ? 'open' : 'closed');
+    let can_change_state = $derived(Boolean(user && github_connected) && !pull.merged);
+    let pulls_href = $derived(`/${repository.owner}/${repository.name}/pulls`);
+
+    let stack_entry = $derived.by((): MenuEntry | null => {
+        if (!shown_stack) return null;
+        return {
+            label: 'Stack',
+            icon: 'layers',
+            value: `${shown_stack.position} of ${shown_stack.pulls.length}`,
+            choices_caption: `Base: ${shown_stack.base_branch}`,
+            choices: [...shown_stack.pulls].reverse().map((entry) => ({
+                label: `#${entry.number} ${entry.title}`,
+                sub: entry.head_ref,
+                selected: entry.number === pull.number,
+                hint: entry.number === stack_parent ? '[' : entry.number === stack_child ? ']' : undefined,
+                run: () => router.visit(`/${repository.owner}/${repository.name}/pull/${entry.number}`),
+            })),
+        };
+    });
+
+    let view_entries = $derived<MenuEntry[]>(
+        tidy_menu([
+            {
+                label: 'Layout',
+                icon: 'columns',
+                hint: shortcut_label('mod+i'),
+                value: ide_mode ? 'One file' : 'All files',
+                choices: [
+                    { label: 'One file at a time', sub: 'Full files, like an editor', selected: ide_mode, run: () => !ide_mode && toggle_ide_mode() },
+                    { label: 'All files', sub: 'Every change in one scroll', selected: !ide_mode, run: () => ide_mode && toggle_ide_mode() },
+                ],
+            },
+            has_rust && {
+                label: 'Show Rust as',
+                icon: 'code',
+                value: global_language === 'python' ? 'Pseudocode' : 'Rust',
+                choices: [
+                    { label: 'Pseudocode', selected: global_language === 'python', run: () => set_global_lang('python') },
+                    { label: 'Rust', selected: global_language === 'rust', run: () => set_global_lang('rust') },
+                ],
+            },
+            !narrow &&
+                !ide_mode && {
+                    label: 'Diff layout',
+                    icon: 'sliders',
+                    value: chosen_layout === 'split' ? 'Split' : 'Unified',
+                    choices: [
+                        { label: 'Split', selected: chosen_layout === 'split', run: () => set_layout_mode('split') },
+                        { label: 'Unified', selected: chosen_layout === 'unified', run: () => set_layout_mode('unified') },
+                    ],
+                },
+        ]),
+    );
+
+    let pull_entries = $derived<MenuEntry[]>(
+        tidy_menu([
+            { label: 'Description', icon: 'doc', hint: shortcut_label('mod+o'), run: () => (description_open = true) },
+            stack_entry,
+            ...view_entries,
+            { kind: 'sep' },
+            user && { label: 'Review settings…', icon: 'gear', run: () => (repo_settings_open = true) },
+            { label: 'Open on GitHub', icon: 'ext', href: pull.html_url, external: true },
+            !compact &&
+                pull.state === 'open' &&
+                !pull.merged && { label: 'Merge…', icon: 'check', hint: shortcut_label('mod+m'), run: () => merge_button?.press_shortcut() },
+            { label: 'All pull requests', icon: 'list', href: pulls_href },
+            !compact && { label: 'Keyboard shortcuts', icon: 'kbd', hint: shortcut_label('mod+/'), run: () => overlays?.open_shortcuts() },
+            can_change_state && { kind: 'sep' },
+            can_change_state &&
+                pull.state === 'open' && {
+                    label: 'Close pull request',
+                    icon: 'x',
+                    choices_caption: 'Close without merging?',
+                    choices: [{ label: 'Close pull request', sub: 'You can reopen it later', run: () => void set_pull_state('closed') }],
+                },
+            can_change_state &&
+                pull.state !== 'open' && { label: 'Reopen pull request', icon: 'reload', run: () => void set_pull_state('open') },
+            compact && !user && { kind: 'sep' },
+            compact && !user && { label: 'Sign in with GitHub', icon: 'user', run: () => (window.location.href = '/auth/github/redirect') },
+            compact && user && { kind: 'sep' },
+            compact && user && { label: 'Sign out', icon: 'signout', run: () => router.post('/logout') },
+        ]),
+    );
+
+    // The file the dock and phone file menu act on: the open tab, or the card scrolled into view.
+    let current_path = $derived(ide_mode ? (active_file && active_file.status !== CONTEXT_STATUS ? active_file.filename : undefined) : active_scroll_file);
+    let current_file = $derived(current_path ? files.find((file) => file.filename === current_path) : undefined);
+
+    let file_entries = $derived.by((): MenuEntry[] => {
+        const file = current_file;
+        if (!file) return [];
+        const lang = file_language(file.filename);
+        return tidy_menu([
+            { kind: 'caption', label: 'This file' },
+            {
+                label: flagged[file.filename] ? 'Remove flag' : 'Flag to revisit',
+                icon: 'flag',
+                on: Boolean(flagged[file.filename]),
+                run: () => toggle_flag(file.filename),
+            },
+            { label: 'Copy path', icon: 'copy', run: () => void copy_file_path(file.filename) },
+            file.filename.endsWith('.rs') && {
+                label: 'Show as',
+                icon: 'code',
+                hint: shortcut_label('mod+.'),
+                value: lang === 'python' ? 'Pseudocode' : 'Rust',
+                choices: [
+                    { label: 'Pseudocode', selected: lang === 'python', run: () => (file_languages = { ...file_languages, [file.filename]: 'python' }) },
+                    { label: 'Rust', selected: lang === 'rust', run: () => (file_languages = { ...file_languages, [file.filename]: 'rust' }) },
+                ],
+            },
+            {
+                label: 'Open file on GitHub',
+                icon: 'ext',
+                href: `https://github.com/${repository.owner}/${repository.name}/blob/${pull.head_sha}/${file.filename}`,
+                external: true,
+            },
+        ]);
+    });
+
+    let dock_entries = $derived<MenuEntry[]>(
+        tidy_menu([...file_entries, file_entries.length > 0 && { kind: 'caption', label: 'Pull request' }, ...pull_entries]),
+    );
+
+    let page_commands = $derived(
+        [...pull_entries, ...file_entries]
+            .filter((entry): entry is Extract<MenuEntry, { label: string; kind?: 'item' }> => entry.kind !== 'sep' && entry.kind !== 'caption')
+            .flatMap((entry) =>
+                entry.choices
+                    ? entry.choices.map((choice, index) => ({
+                          id: `${entry.label}-${index}`,
+                          label: `${entry.label}: ${choice.label}`,
+                          hint: choice.selected ? '✓' : undefined,
+                          group: 'This pull request',
+                          run: choice.run,
+                      }))
+                    : [
+                          {
+                              id: entry.label,
+                              label: entry.label,
+                              hint: entry.hint,
+                              group: 'This pull request',
+                              run: () => {
+                                  if (entry.run) entry.run();
+                                  else if (entry.href && entry.external) window.open(entry.href, '_blank', 'noreferrer');
+                                  else if (entry.href) router.visit(entry.href);
+                              },
+                          },
+                      ],
+            ),
+    );
+
+    function toggle_current_viewed() {
+        if (current_path) toggle_viewed(current_path);
+    }
+
     function pin_file(filename: string) {
         select_file(filename, { pin: true });
     }
@@ -1513,6 +1704,16 @@
 
         if (typing) return;
 
+        // Merge: press twice, like clicking Merge and then confirming. Alt+M (by physical key) is the
+        // fallback where the browser or OS keeps Cmd+M (macOS minimizes the window).
+        const merge_combo =
+            (mod && !event.shiftKey && !event.altKey && event.key.toLowerCase() === 'm') ||
+            (event.altKey && !mod && !event.shiftKey && event.code === 'KeyM');
+        if (merge_combo) {
+            if (merge_button?.press_shortcut()) event.preventDefault();
+            return;
+        }
+
         if (mod && !event.shiftKey && !event.altKey) {
             const key = event.key.toLowerCase();
             if (key === 'z' && undo_viewed()) event.preventDefault();
@@ -1643,128 +1844,136 @@
     <title>#{pull.number} {pull.title} · {repository.owner}/{repository.name} · Capisce Hub</title>
 </svelte:head>
 
-<header class="topbar" use:track_topbar_height>
-    <button
-        type="button"
-        class="mode-toggle"
-        class:active={ide_mode}
-        title={ide_mode
-            ? `Switch to All files diff view (${shortcut_label('mod+i')})`
-            : `Switch to IDE full-file view (${shortcut_label('mod+i')})`}
-        onclick={toggle_ide_mode}
-    >
-        {ide_mode ? 'IDE' : 'All files'}
-        <ShortcutHint combo="mod+i" placement="bottom" />
-    </button>
-    <a use:inertia href="/{repository.owner}/{repository.name}" class="repo-link">
-        {repository.owner}/{repository.name}
-    </a>
-    <span class="pr-badge" class:draft={pull.draft} class:closed={!pull.draft && pull.state !== 'open'}>
-        {pull.merged ? 'Merged' : pull.draft ? 'Draft' : pull.state === 'open' ? 'Open' : pull.state}
-    </span>
-    {#if shown_stack}
-        {@const pulls_href = `/${repository.owner}/${repository.name}/pull`}
-        <div class="stack-menu">
-            <button
-                type="button"
-                class="stack-step"
-                disabled={stack_parent === null}
-                title={stack_parent === null ? 'Bottom of the stack' : `Parent PR #${stack_parent} ([)`}
-                aria-label="Parent pull request"
-                onclick={() => go_to_stack_pull(-1)}
-            >
-                ‹
-                {#if stack_parent !== null}<ShortcutHint combo="[" placement="bottom" />{/if}
-            </button>
-            <button
-                type="button"
-                class="stack-chip"
-                title="Pull requests in this stack"
-                onclick={() => (stack_open = !stack_open)}
-            >
-                Stack {shown_stack.position}/{shown_stack.pulls.length}
-            </button>
-            <button
-                type="button"
-                class="stack-step"
-                disabled={stack_child === null}
-                title={stack_child === null ? 'Top of the stack' : `Child PR #${stack_child} (])`}
-                aria-label="Child pull request"
-                onclick={() => go_to_stack_pull(1)}
-            >
-                ›
-                {#if stack_child !== null}<ShortcutHint combo="]" placement="bottom" />{/if}
-            </button>
-            {#if stack_open}
-                <div class="popover-menu stack-popover">
-                    <div class="popover-head">Stack ({shown_stack.pulls.length} PRs)</div>
-                    {#each [...shown_stack.pulls].reverse() as entry (entry.number)}
-                        <a
-                            use:inertia
-                            href="{pulls_href}/{entry.number}"
-                            class="stack-item"
-                            class:current={entry.number === pull.number}
-                            onclick={() => (stack_open = false)}
-                        >
-                            <span class="stack-item-title">
-                                {entry.title}
-                                {#if entry.number === stack_parent}<ShortcutHint combo="[" placement="inline" />{/if}
-                                {#if entry.number === stack_child}<ShortcutHint combo="]" placement="inline" />{/if}
-                            </span>
-                            <span class="stack-item-meta">#{entry.number} · {entry.head_ref}</span>
-                        </a>
-                    {/each}
-                    <div class="stack-base">Base: <code>{shown_stack.base_branch}</code></div>
-                </div>
+<FocusBar
+    back={{ href: pulls_href, label: 'Pull requests' }}
+    {user}
+    {github_connected}
+    menu={pull_entries}
+    menu_header={{ title: pull.title, sub: `${repository.owner}/${repository.name} · #${pull.number}`, icon: 'pr' }}
+    on_command={() => overlays?.open_command()}
+    on_title={() => (description_open = true)}
+>
+    {#snippet title()}
+        {#if !compact}<span class="state-chip {status_kind}"><span class="dot"></span>{status_label}</span>{/if}
+        <span class="bar-title" title={pull.title}>{pull.title}</span>
+        {#if !compact}<a href={pull.html_url} target="_blank" rel="noreferrer" class="bar-number">#{pull.number}</a>{/if}
+    {/snippet}
+    {#snippet sub()}
+        {#if compact}
+            <span class="state-chip {status_kind}"><span class="dot"></span>{status_label}</span>
+            <span>#{pull.number}</span>
+            <span>·</span>
+            <span><strong>{viewed_count}</strong>/{files.length} viewed</span>
+            {#if current_file}
+                <span>·</span>
+                <span class="bar-file">{current_file.filename.slice(current_file.filename.lastIndexOf('/') + 1)}</span>
             {/if}
-        </div>
-    {/if}
-    <a href={pull.html_url} target="_blank" rel="noreferrer" class="pr-number">#{pull.number}</a>
-    <span class="pr-title-bar" title={pull.title}>{pull.title}</span>
-    <span class="spacer"></span>
-    <a use:inertia={{ prefetch: 'hover' }} href="/{repository.owner}/{repository.name}/pulls" class="topbar-btn">
-        Pull requests
-    </a>
-    <button
-        type="button"
-        class="topbar-btn"
-        class:active={description_open}
-        title="Show PR description"
-        onclick={() => (description_open = !description_open)}
-    >
-        Description
-    </button>
-    {#if shown_stack && shown_stack.position > 1 && !pull.merged}
-        <StackMergeButton
+        {:else}
+        {#if shown_stack}
+            {@const pull_base = `/${repository.owner}/${repository.name}/pull`}
+            <div class="stack-menu">
+                <button
+                    type="button"
+                    class="stack-step"
+                    disabled={stack_parent === null}
+                    title={stack_parent === null ? 'Bottom of the stack' : `Parent PR #${stack_parent} ([)`}
+                    aria-label="Parent pull request"
+                    onclick={() => go_to_stack_pull(-1)}
+                >
+                    ‹
+                    {#if stack_parent !== null}<ShortcutHint combo="[" placement="bottom" />{/if}
+                </button>
+                <button
+                    type="button"
+                    class="stack-chip"
+                    title="Pull requests in this stack"
+                    onclick={() => (stack_open = !stack_open)}
+                >
+                    Stack {shown_stack.position}/{shown_stack.pulls.length}
+                </button>
+                <button
+                    type="button"
+                    class="stack-step"
+                    disabled={stack_child === null}
+                    title={stack_child === null ? 'Top of the stack' : `Child PR #${stack_child} (])`}
+                    aria-label="Child pull request"
+                    onclick={() => go_to_stack_pull(1)}
+                >
+                    ›
+                    {#if stack_child !== null}<ShortcutHint combo="]" placement="bottom" />{/if}
+                </button>
+                {#if stack_open}
+                    <div class="popover-menu stack-popover">
+                        <div class="popover-head">Stack ({shown_stack.pulls.length} PRs)</div>
+                        {#each [...shown_stack.pulls].reverse() as entry (entry.number)}
+                            <a
+                                use:inertia
+                                href="{pull_base}/{entry.number}"
+                                class="stack-item"
+                                class:current={entry.number === pull.number}
+                                onclick={() => (stack_open = false)}
+                            >
+                                <span class="stack-item-title">
+                                    {entry.title}
+                                    {#if entry.number === stack_parent}<ShortcutHint combo="[" placement="inline" />{/if}
+                                    {#if entry.number === stack_child}<ShortcutHint combo="]" placement="inline" />{/if}
+                                </span>
+                                <span class="stack-item-meta">#{entry.number} · {entry.head_ref}</span>
+                            </a>
+                        {/each}
+                        <div class="stack-base">Base: <code>{shown_stack.base_branch}</code></div>
+                    </div>
+                {/if}
+            </div>
+        {/if}
+        {/if}
+    {/snippet}
+    {#snippet actions()}
+        {@render primary_actions()}
+    {/snippet}
+</FocusBar>
+
+{#snippet primary_actions()}
+    {#if state_change}
+        <span class="state-change" class:failed={Boolean(state_change.error)} role="status">
+            {#if state_change.error}
+                <Icon name="warn" size={15} /> {state_change.error}
+                <button type="button" class="link-btn" onclick={() => (state_change = null)}>Dismiss</button>
+            {:else}
+                <Spinner size={13} /> {state_change.target === 'closed' ? 'Closing pull request…' : 'Reopening pull request…'}
+            {/if}
+        </span>
+    {:else if pull.state !== 'open' && !pull.merged}
+        {#if can_change_state}
+            <button type="button" class="reopen-btn" onclick={() => void set_pull_state('open')}>
+                <Icon name="reload" size={15} /> Reopen
+            </button>
+        {:else}
+            <span class="state-chip closed big"><span class="dot"></span>Closed</span>
+        {/if}
+    {:else}
+        {#if shown_stack && shown_stack.position > 1 && !pull.merged}
+            <StackMergeButton
+                {repository}
+                {pull}
+                stack={shown_stack}
+                {merge_methods}
+                {delete_branch_on_merge}
+                initial_run={stack_merge}
+                unavailable_reason={merge_unavailable_reason}
+                on_fresh_state={apply_fresh_state}
+            />
+        {/if}
+        <MergeButton
+            bind:this={merge_button}
             {repository}
-            {pull}
-            stack={shown_stack}
+            pull={merge_pull}
             {merge_methods}
-            {delete_branch_on_merge}
-            initial_run={stack_merge}
             unavailable_reason={merge_unavailable_reason}
             on_fresh_state={apply_fresh_state}
         />
     {/if}
-    <MergeButton
-        {repository}
-        pull={merge_pull}
-        {merge_methods}
-        unavailable_reason={merge_unavailable_reason}
-        on_fresh_state={apply_fresh_state}
-    />
-    {#if user}
-        <button type="button" class="topbar-btn" title="Repository review settings" onclick={() => (repo_settings_open = true)}>
-            Settings
-        </button>
-        {#if !github_connected}
-            <a href="/auth/github/redirect" class="topbar-btn primary">Reconnect GitHub</a>
-        {/if}
-        <button type="button" class="topbar-btn" onclick={() => router.post('/logout')}>Sign out</button>
-    {:else}
-        <a href="/auth/github/redirect" class="topbar-btn primary">Sign in</a>
-    {/if}
-</header>
+{/snippet}
 
 {#if conflicts}
     <div class="conflict-notice" role="status">
@@ -1775,9 +1984,13 @@
             />
         </svg>
         <span>
-            This branch has conflicts with <code>{pull.base_ref}</code> that must be resolved before it can be merged.
+            {#if compact}
+                Conflicts with <code>{pull.base_ref}</code> block merging.
+            {:else}
+                This branch has conflicts with <code>{pull.base_ref}</code> that must be resolved before it can be merged.
+            {/if}
         </span>
-        <a href="{pull.html_url}/conflicts" target="_blank" rel="noreferrer" class="topbar-btn">Resolve on GitHub</a>
+        <a href="{pull.html_url}/conflicts" target="_blank" rel="noreferrer" class="conflict-link">Resolve on GitHub ↗</a>
     </div>
 {/if}
 
@@ -1858,6 +2071,7 @@
 
     <section class="editor-area">
         {#if ide_mode}
+            {#if !compact}
             <div class="tabbar" role="tablist">
                 <button
                     type="button"
@@ -1938,6 +2152,7 @@
                     <span class="viewed-counter"><strong>{viewed_count}/{files.length}</strong></span>
                 </div>
             </div>
+            {/if}
 
             {#if active_file}
                 {@const is_viewed = Boolean(viewed[active_file.filename])}
@@ -1947,7 +2162,7 @@
                 {@const head_raw = active_file.status === 'removed' ? '' : (blob_cache[`${pull.head_sha}:${active_file.filename}`] ?? '')}
                 {@const base_raw = is_context ? head_raw : active_file.status === 'added' ? '' : (blob_cache[`${pull.base_sha}:${base_path}`] ?? '')}
                 {@const new_rendered = rendered_cache[`${pull.head_sha}:${active_file.filename}`] ?? null}
-                <div class="file-header ide-file-header">
+                <div class="file-header ide-file-header" class:compact>
                     {#if is_context}
                         <span class="context-badge" title="This file isn't part of the pull request">Not in this PR</span>
                     {:else}
@@ -1987,6 +2202,16 @@
                         </button>
                     {/if}
                     <span class="spacer"></span>
+                    {#if !compact && !is_context}
+                        <span class="file-step">
+                            <button type="button" class="icon-btn" title="Previous file (k)" aria-label="Previous file" onclick={() => jump_file(-1)}>
+                                <Icon name="back" size={16} />
+                            </button>
+                            <button type="button" class="icon-btn" title="Next file (j)" aria-label="Next file" onclick={() => jump_file(1)}>
+                                <Icon name="right" size={16} />
+                            </button>
+                        </span>
+                    {/if}
                     {#if is_context}
                         <a class="context-github" href={`https://github.com/${repository.owner}/${repository.name}/blob/${pull.head_sha}/${active_file.filename}`} target="_blank" rel="noopener">View on GitHub</a>
                     {:else}
@@ -2013,7 +2238,10 @@
                     {#if active_file.status === 'removed'}
                         <p class="empty">This file was deleted in this PR.</p>
                     {:else if loading_files[active_file.filename] && !head_raw}
-                        <p class="empty">Loading file…</p>
+                        <div class="loading-skeleton" role="status" aria-label="Loading file">
+                            <span class="loading-label"><Spinner size={12} /> Loading {active_file.filename.slice(active_file.filename.lastIndexOf('/') + 1)}…</span>
+                            {#each [72, 48, 86, 64, 38, 80, 56] as width, i (i)}<i style="width: {width}%"></i>{/each}
+                        </div>
                     {:else}
                         {@const transform_error = pseudocode_error(active_file)}
                         {#if transform_error}
@@ -2067,6 +2295,7 @@
                 </div>
             {/if}
         {:else}
+            {#if !compact}
             <div class="files-toolbar">
                 <button
                     type="button"
@@ -2173,6 +2402,7 @@
                     {/if}
                 </div>
             </div>
+            {/if}
 
             <div class="all-files-scroll" bind:this={all_files_el} onscroll={handle_all_files_scroll}>
                 <div class="all-files-inner" bind:this={all_files_inner_el}>
@@ -2426,7 +2656,10 @@
                                         />
                                     </div>
                                 {:else if loading_files[file.filename]}
-                                    <p class="empty">Loading diff…</p>
+                                    <div class="loading-skeleton" role="status" aria-label="Loading diff">
+                                        <span class="loading-label"><Spinner size={12} /> Loading diff…</span>
+                                        {#each [64, 82, 46, 70] as width, i (i)}<i style="width: {width}%"></i>{/each}
+                                    </div>
                                 {:else}
                                     <p class="empty">
                                         {!file.patch
@@ -2456,6 +2689,9 @@
             <button type="button" class="icon-btn" onclick={() => (description_open = false)}>×</button>
         </div>
         <div class="desc-body">
+            {#if compact}
+                <div class="desc-actions">{@render primary_actions()}</div>
+            {/if}
             <h2>{pull.title}</h2>
             <p class="overview-meta">
                 Opened by <strong>{pull.user_login}</strong> ·
@@ -2489,6 +2725,8 @@
 {/if}
 
 <IdeOverlays
+    bind:this={overlays}
+    {page_commands}
     owner={repository.owner}
     name={repository.name}
     files={all_paths}
@@ -2522,6 +2760,61 @@
     {/snippet}
 </IdeOverlays>
 
+{#if compact}
+    {@const ring_c = 2 * Math.PI * 10}
+    {@const current_viewed = Boolean(current_path && viewed[current_path])}
+    <Dock label="Review">
+        <button type="button" class="f-dock-btn" class:active={drawer_open} aria-label="Changed files" onclick={toggle_sidebar}>
+            <Icon name="files" size={24} />
+            {#if flagged_count > 0}<span class="f-dock-badge">{flagged_count}</span>{/if}
+        </button>
+        <span class="f-dock-spacer"></span>
+        <button type="button" class="f-dock-btn" aria-label="Previous file" onclick={() => jump_file(-1)}>
+            <Icon name="back" size={24} />
+        </button>
+        <button
+            type="button"
+            class="vbig"
+            class:on={current_viewed}
+            aria-pressed={current_path ? current_viewed : undefined}
+            onclick={() => (current_path ? toggle_current_viewed() : jump_file(1))}
+        >
+            <svg class="vring" viewBox="0 0 26 26" aria-hidden="true">
+                <circle class="t" cx="13" cy="13" r="10" />
+                <circle
+                    class="v"
+                    cx="13"
+                    cy="13"
+                    r="10"
+                    stroke-dasharray="{files.length ? (viewed_count / files.length) * ring_c : 0} {ring_c}"
+                    transform="rotate(-90 13 13)"
+                />
+                {#if current_viewed}<path class="ck" d="M8.5 13.2l3 3 6-6.4" />{/if}
+            </svg>
+            <span>
+                {current_path ? (current_viewed ? 'Viewed' : 'Mark viewed') : 'Start review'}
+                <small>{viewed_count} of {files.length}</small>
+            </span>
+        </button>
+        <button type="button" class="f-dock-btn" aria-label="Next file" onclick={() => jump_file(1)}>
+            <Icon name="right" size={24} />
+        </button>
+        <span class="f-dock-spacer"></span>
+        <MenuButton
+            entries={dock_entries}
+            label="More actions"
+            variant="touch"
+            header={current_file
+                ? {
+                      title: current_file.filename.slice(current_file.filename.lastIndexOf('/') + 1),
+                      sub: `${current_file.filename.slice(0, current_file.filename.lastIndexOf('/') + 1) || '/'} · +${current_file.additions} −${current_file.deletions}`,
+                      icon: 'file',
+                  }
+                : { title: pull.title, sub: `#${pull.number} · ${pull.head_ref} → ${pull.base_ref}`, icon: 'pr' }}
+        />
+    </Dock>
+{/if}
+
 <RepositorySettingsModal
     {repository}
     settings={viewed_settings}
@@ -2531,55 +2824,94 @@
 />
 
 <style>
-    .topbar {
-        display: flex;
+    .state-chip {
+        display: inline-flex;
+        flex: none;
         align-items: center;
-        gap: 8px;
-        min-height: 52px;
-        padding: 0 14px;
-        border-bottom: 1px solid var(--border);
-        background: var(--surface);
-    }
-    .mode-toggle {
-        position: relative;
-        height: 28px;
-        padding: 0 10px;
-        border: 1px solid var(--border);
-        border-radius: var(--radius);
-        background: var(--surface-muted);
+        gap: 5px;
+        height: 22px;
+        padding: 0 8px;
+        border-radius: 99px;
+        background: var(--f-green-soft);
+        color: var(--f-green);
         font-size: 12px;
         font-weight: 600;
-        color: var(--muted);
-        cursor: pointer;
+    }
+    .state-chip .dot { width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+    .state-chip.draft { background: var(--f-panel); color: var(--muted); }
+    .state-chip.merged { background: #f3e8ff; color: #7e22ce; }
+    .state-chip.closed { background: #ffebe9; color: var(--danger); }
+    .state-chip.big { height: 34px; padding: 0 12px; border-radius: 9px; }
+    .bar-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+    .bar-number { color: var(--muted); font-weight: 600; }
+    .bar-file { overflow: hidden; color: var(--text); font-family: var(--mono); text-overflow: ellipsis; }
+    .state-change {
+        display: inline-flex;
+        align-items: center;
+        gap: 8px;
+        height: 34px;
+        padding: 0 12px;
+        border-radius: 9px;
+        background: var(--f-panel);
+        font-size: 13px;
+        font-weight: 600;
         white-space: nowrap;
     }
-    .mode-toggle.active {
-        background: #ddf4ff;
-        border-color: #54aeff;
-        color: var(--accent);
-    }
-    .repo-link { font-weight: 600; color: var(--text); white-space: nowrap; font-size: 13px; }
-    .pr-badge {
-        padding: 2px 8px;
-        border-radius: 2em;
-        background: #1f883d;
+    .state-change.failed { max-width: 420px; overflow: hidden; background: #ffebe9; color: var(--danger); text-overflow: ellipsis; }
+    .reopen-btn {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        height: 34px;
+        padding: 0 14px;
+        border: 0;
+        border-radius: 9px;
+        background: var(--f-ink);
         color: #fff;
-        font-size: 11.5px;
+        font-size: 13px;
         font-weight: 600;
-        white-space: nowrap;
     }
-    .pr-badge.draft { background: var(--surface-muted); color: var(--muted); border: 1px solid var(--border); }
-    .pr-badge.closed { background: #8250df; color: #fff; }
-    .pr-number { color: var(--muted); font-weight: 600; font-size: 13px; white-space: nowrap; }
-    .pr-title-bar {
-        font-weight: 600;
-        font-size: 13.5px;
+    .reopen-btn:hover { background: #2a2c31; }
+    .file-step { display: inline-flex; gap: 2px; }
+    .loading-skeleton { display: flex; flex-direction: column; gap: 10px; padding: 18px 20px; }
+    .loading-label { display: inline-flex; align-items: center; gap: 8px; margin-bottom: 4px; color: var(--muted); font-size: 12.5px; }
+    .loading-skeleton i {
+        display: block;
+        height: 11px;
+        border-radius: 6px;
+        background: linear-gradient(90deg, var(--f-panel) 0%, var(--f-panel-2) 40%, var(--f-panel) 80%);
+        background-size: 300% 100%;
+        animation: skeleton-sheen 1.3s ease-in-out infinite;
+    }
+    @keyframes skeleton-sheen {
+        from { background-position: 100% 0; }
+        to { background-position: -100% 0; }
+    }
+    .desc-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 18px; }
+    .vbig {
+        display: inline-flex;
+        align-items: center;
+        gap: 9px;
+        height: 48px;
+        padding: 0 16px 0 10px;
+        border: 0;
+        border-radius: 16px;
+        background: var(--f-panel);
         color: var(--text);
-        overflow: hidden;
-        text-overflow: ellipsis;
+        font-size: 14px;
+        font-weight: 700;
         white-space: nowrap;
-        min-width: 0;
+        transition: background 0.2s, color 0.2s;
     }
+    .vbig.on { background: var(--f-green); color: #fff; }
+    .vbig span { line-height: 1.15; text-align: left; }
+    .vbig small { display: block; font-size: 11px; font-weight: 500; opacity: 0.7; }
+    .vring { width: 26px; height: 26px; flex: none; fill: none; stroke-width: 3; }
+    .vring .t { stroke: #d4d4d8; }
+    .vring .v { stroke: var(--f-green); stroke-linecap: round; transition: stroke-dasharray 0.3s; }
+    .vbig.on .vring .t { stroke: rgba(255, 255, 255, 0.35); }
+    .vbig.on .vring .v { stroke: #fff; }
+    .vring .ck { stroke: #fff; stroke-width: 2.4; stroke-linecap: round; stroke-linejoin: round; }
     .spacer { flex: 1; }
     .topbar-btn {
         display: inline-flex;
@@ -3131,17 +3463,103 @@
     .markdown-body :global(video) { max-width: 100%; height: auto; border-radius: var(--radius); }
     .markdown-body :global(video) { display: block; max-height: 640px; background: #000; }
 
+    /* Focus: quiet panels, one ink accent, green only for "viewed". */
+    .sidebar { background: #fff; border-right-color: var(--f-line-soft); }
+    .sidebar-header { gap: 8px; padding: 12px 12px 10px; border-bottom: 0; }
+    .sidebar-header input {
+        height: 36px;
+        padding: 0 12px;
+        border: 0;
+        border-radius: 10px;
+        background: var(--f-panel);
+        font-size: 13px;
+    }
+    .sidebar-header input:focus { outline: 2px solid var(--f-ink); outline-offset: -2px; background: #fff; }
+    .filter-pills { gap: 0; padding: 2px; border-radius: 9px; background: var(--f-panel); }
+    .filter-pill { height: 26px; border: 0; border-radius: 7px; background: none; font-size: 12px; }
+    .filter-pill.active {
+        border: 0;
+        background: #fff;
+        color: var(--text);
+        box-shadow: 0 1px 3px rgba(15, 23, 42, 0.12);
+    }
+    .tabbar { height: 42px; background: #fff; border-bottom-color: var(--f-line-soft); }
+    .tab { border-right: 0; font-size: 13px; }
+    .tab.active { background: none; box-shadow: inset 0 -2px 0 var(--f-ink); }
+    .file-header { border-bottom-color: var(--f-line-soft); background: #fafafa; }
+    .ide-file-header { min-height: 50px; padding: 6px 14px; background: #fff; }
+    .icon-btn { width: 30px; height: 30px; border-radius: 8px; }
+    .viewed-btn {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        height: 30px;
+        padding: 0 12px 0 8px;
+        border: 0;
+        border-radius: 99px;
+        background: var(--f-panel);
+        color: var(--text);
+        cursor: pointer;
+        transition: background 0.15s, color 0.15s;
+    }
+    .viewed-btn.checked { border: 0; background: var(--f-green); color: #fff; }
+    .viewed-btn input { accent-color: var(--f-green); }
+    .flag-header-btn,
+    .lang-chip { height: 30px; border: 0; border-radius: 8px; background: var(--f-panel); }
+    .flag-header-btn.flagged { border: 0; background: #fff8c5; color: var(--attention); }
+    .conflict-notice { padding: 8px 16px; border-bottom-color: #ffd8d4; background: #fff5f4; }
+    .conflict-notice > span { flex: 1; min-width: 0; }
+    .conflict-link { flex: none; color: var(--danger); font-weight: 600; white-space: nowrap; }
+    .file-card { border-color: var(--f-line); border-radius: 12px; }
+    .stack-menu { display: inline-flex; align-items: center; padding: 2px; border-radius: 9px; background: var(--f-panel); }
+    .stack-chip { height: 26px; border: 0; border-radius: 7px; background: none; color: var(--text); font-size: 12px; }
+    .stack-chip:hover { background: #fff; }
+    .stack-step { width: 24px; height: 26px; border-radius: 7px; color: var(--text); }
+    .stack-step:hover:not(:disabled) { background: #fff; color: var(--text); }
+    .stack-step:disabled { color: var(--f-faint); }
+    .popover-menu { border: 0; border-radius: 14px; box-shadow: 0 14px 44px rgba(15, 23, 42, 0.2), 0 0 0 1px rgba(15, 23, 42, 0.07); }
+
     @media (max-width: 899px) {
         .workbench { grid-template-columns: minmax(0, 1fr); }
     }
 
     @media (max-width: 720px) {
-        .topbar {
-            flex-wrap: wrap;
-            row-gap: 6px;
-            padding-block: 8px;
+        .workbench { height: calc(100dvh - var(--topbar-height)); transition: height 0.22s ease; }
+        .sidebar.drawer {
+            top: 0;
+            width: min(88vw, 360px);
+            padding-top: env(safe-area-inset-top, 0px);
+            padding-bottom: var(--dock-space, 0px);
+            z-index: 70;
+            border-radius: 0 20px 20px 0;
         }
-        /* The title gets its own row; the actions wrap onto the rows below it. */
-        .pr-title-bar { flex: 1 1 100%; }
+        .drawer-backdrop { z-index: 69; }
+        .desc-backdrop { z-index: 80; }
+        .desc-drawer {
+            top: auto;
+            left: 0;
+            width: auto;
+            height: 88dvh;
+            z-index: 81;
+            border-left: 0;
+            border-radius: 22px 22px 0 0;
+        }
+        .desc-header { border-radius: 22px 22px 0 0; background: #fff; }
+        .desc-body { padding: 16px 18px calc(40px + env(safe-area-inset-bottom, 0px)); }
+        .all-files-scroll,
+        .diff-scroll,
+        .overview-scroll { padding-bottom: var(--dock-space, 0px); }
+        .file-header.ide-file-header.compact .viewed-btn { display: none; }
+        .all-files-scroll { padding-inline: 6px; }
+        .overview-scroll { padding: 20px 18px 48px; }
+        .file-header.ide-file-header.compact .icon-btn,
+        .file-header.ide-file-header.compact .lang-chip,
+        .file-header.ide-file-header.compact .flag-header-btn,
+        .file-header.ide-file-header.compact .diffstat-blocks,
+        .file-header.sticky-header .lang-chip,
+        .file-header.sticky-header .since-chip,
+        .file-header.sticky-header .diffstat-blocks,
+        .file-header.sticky-header > .icon-btn:not(:first-child) { display: none; }
+        .file-header.ide-file-header.compact .file-path { direction: rtl; text-align: left; }
     }
 </style>

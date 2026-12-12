@@ -1,10 +1,15 @@
 <script lang="ts">
     import { inertia, router } from '@inertiajs/svelte';
+    import Dock from '@/components/focus/Dock.svelte';
+    import FocusBar from '@/components/focus/FocusBar.svelte';
+    import Icon from '@/components/focus/Icon.svelte';
+    import MenuButton from '@/components/focus/MenuButton.svelte';
     import IdeOverlays from '@/components/IdeOverlays.svelte';
     import RepositorySettingsModal from '@/components/RepositorySettingsModal.svelte';
     import ShortcutHint from '@/components/ShortcutHint.svelte';
     import { group_pull_stacks, type PullListRow } from '@/lib/pr_stacks';
-    import { track_topbar_height } from '@/lib/topbar';
+    import { tidy_menu, type MenuEntry } from '@/lib/menu';
+    import { viewport } from '@/lib/viewport.svelte';
     import { shortcut_label } from '@/lib/shortcut_hints.svelte';
     import { is_typing_target } from '@/lib/shortcuts';
     import type { GitHubPullRequest, Repository, User } from '@/lib/types';
@@ -51,6 +56,8 @@
     }
 
     let filter_el = $state<HTMLInputElement | null>(null);
+    let overlays = $state<{ open_command: () => void; open_shortcuts: () => void } | null>(null);
+    let repo_href = $derived(`/${repository.owner}/${repository.name}`);
 
     // Cmd/Ctrl+O jumps to Open; Cmd/Ctrl+1-9 open the first nine pull requests on screen; bare 1-4
     // pick a state tab (mirrors the file filters on a PR); / focuses the filter.
@@ -91,6 +98,18 @@
     let callout_key = $derived(`capisce:review-faster-dismissed:${repository.owner}/${repository.name}`);
     let callout_dismissed = $state(true);
     let show_callout = $derived(can_edit_settings && !viewed_settings.configured && !callout_dismissed);
+    let list_entries = $derived<MenuEntry[]>(
+        tidy_menu([
+            { label: 'Code', icon: 'files', href: `/${repository.owner}/${repository.name}` },
+            can_edit_settings && { label: 'Review settings…', icon: 'gear', run: () => open_settings(false) },
+            Boolean(repository.html_url) && { label: 'Open on GitHub', icon: 'ext', href: `${repository.html_url}/pulls`, external: true },
+            !viewport.compact && { label: 'Keyboard shortcuts', icon: 'kbd', hint: shortcut_label('mod+/'), run: () => overlays?.open_shortcuts() },
+            viewport.compact && { kind: 'sep' },
+            viewport.compact && user && { label: 'Your repositories', icon: 'repo', href: '/repositories' },
+            viewport.compact && user && { label: 'Sign out', icon: 'signout', run: () => router.post('/logout') },
+            viewport.compact && !user && { label: 'Sign in with GitHub', icon: 'user', run: () => (window.location.href = '/auth/github/redirect') },
+        ]),
+    );
 
     $effect(() => {
         try {
@@ -181,30 +200,21 @@
     <title>Pull requests · {repository.owner}/{repository.name} · Capisce Hub</title>
 </svelte:head>
 
-<header class="topbar" use:track_topbar_height>
-    <a use:inertia href="/{repository.owner}/{repository.name}" class="repo-link">
-        {repository.owner}/{repository.name}
-    </a>
-    <code class="branch-pill">{repository.default_branch}</code>
-    <span class="spacer"></span>
-    <a use:inertia={{ prefetch: 'hover' }} href="/{repository.owner}/{repository.name}" class="topbar-btn">
-        IDE
-    </a>
-    <span class="topbar-btn active" title={open_count === null ? undefined : `${open_count} open`}>
-        Pull requests{open_count === null ? '' : ` (${open_count})`}
-    </span>
-    {#if can_edit_settings}
-        <button type="button" class="topbar-btn" onclick={() => open_settings(false)}>Settings</button>
-    {/if}
-    {#if user}
-        {#if !github_connected}
-            <a href="/auth/github/redirect" class="topbar-btn primary">Reconnect GitHub</a>
-        {/if}
-        <button type="button" class="topbar-btn" onclick={() => router.post('/logout')}>Sign out</button>
-    {:else}
-        <a href="/auth/github/redirect" class="topbar-btn primary">Sign in</a>
-    {/if}
-</header>
+<FocusBar
+    back={{ href: repo_href, label: 'Code' }}
+    {user}
+    {github_connected}
+    menu={list_entries}
+    on_command={() => overlays?.open_command()}
+>
+    {#snippet title()}
+        <span>Pull requests</span>
+        {#if open_count !== null}<span class="count">{open_count}</span>{/if}
+    {/snippet}
+    {#snippet sub()}
+        <span>{repository.owner}/{repository.name}</span>
+    {/snippet}
+</FocusBar>
 
 <main class="page">
     {#if show_callout}
@@ -351,7 +361,18 @@
     </div>
 {/snippet}
 
-<IdeOverlays owner={repository.owner} name={repository.name} />
+<IdeOverlays bind:this={overlays} owner={repository.owner} name={repository.name} />
+
+{#if viewport.compact}
+    <Dock label="Pull requests">
+        <a use:inertia href={repo_href} class="f-dock-btn" aria-label="Code"><Icon name="files" size={24} /></a>
+        <button type="button" class="f-dock-btn" aria-label="Filter pull requests" onclick={() => filter_el?.focus()}>
+            <Icon name="search" size={24} />
+        </button>
+        <span class="f-dock-spacer"></span>
+        <MenuButton entries={list_entries} label="More" variant="touch" header={{ title: 'Pull requests', sub: `${repository.owner}/${repository.name}`, icon: 'pr' }} />
+    </Dock>
+{/if}
 
 <RepositorySettingsModal
     {repository}
@@ -362,48 +383,27 @@
 />
 
 <style>
-    .topbar {
-        display: flex;
-        align-items: center;
-        gap: 10px;
-        min-height: 52px;
-        padding: 0 16px;
-        border-bottom: 1px solid var(--border);
-        background: var(--surface);
-    }
-    .repo-link { font-weight: 600; color: var(--text); }
-    .branch-pill {
+    .count {
         padding: 1px 8px;
-        border-radius: 2em;
-        background: #ddf4ff;
-        color: var(--accent);
-    }
-    .spacer { flex: 1; }
-    .topbar-btn {
-        display: inline-flex;
-        align-items: center;
-        height: 28px;
-        padding: 0 10px;
-        border: 1px solid var(--border);
-        border-radius: var(--radius);
-        background: var(--surface-muted);
-        color: var(--text);
+        border-radius: 99px;
+        background: var(--f-panel);
+        color: var(--muted);
         font-size: 12px;
         font-weight: 600;
-        white-space: nowrap;
-    }
-    .topbar-btn:hover { background: var(--hover); text-decoration: none; }
-    .topbar-btn.active {
-        background: #ddf4ff;
-        border-color: #54aeff;
-        color: var(--accent);
     }
     .topbar-btn.primary {
-        border-color: transparent;
-        background: var(--open);
+        display: inline-flex;
+        align-items: center;
+        height: 32px;
+        padding: 0 14px;
+        border: 0;
+        border-radius: 9px;
+        background: var(--f-ink);
         color: #fff;
+        font-size: 13px;
+        font-weight: 600;
+        cursor: pointer;
     }
-    button.topbar-btn { cursor: pointer; }
     .callout {
         display: flex;
         align-items: flex-start;
@@ -574,14 +574,31 @@
         color: var(--muted);
     }
 
+    /* Focus: a segmented state switch, a soft search field, roomy borderless rows. */
+    .page { max-width: 860px; padding: 28px 24px 120px; }
+    .state-tabs { padding: 2px; border: 0; border-radius: 10px; background: var(--f-panel); }
+    .state-tab { height: 30px; border: 0 !important; border-radius: 8px !important; }
+    .state-tab:hover { background: none; }
+    .state-tab.active { background: #fff; box-shadow: 0 1px 3px rgba(15, 23, 42, 0.12); }
+    .filter { height: 36px; padding: 0 12px; border: 0; border-radius: 10px; background: var(--f-panel); }
+    .filter:focus { outline: 2px solid var(--f-ink); outline-offset: -2px; background: #fff; }
+    .pr-list { border: 0; border-radius: 0; overflow: visible; }
+    .pr-row { padding: 14px 12px; border-bottom-color: var(--f-line-soft); border-radius: 12px; }
+    .pr-row:hover { background: #fafafa; }
+    .pr-title { font-size: 15px; letter-spacing: -0.005em; }
+    .state-badge { padding: 2px 8px; }
+    .state-badge.stack { background: var(--f-panel); color: var(--text); }
+    .callout { border: 0; border-radius: 14px; background: var(--f-panel); }
+
     @media (max-width: 720px) {
-        .topbar {
-            flex-wrap: wrap;
-            row-gap: 6px;
-            padding-block: 8px;
-        }
+        .page { padding: 12px 12px var(--dock-space, 48px); }
         .header-row { flex-wrap: wrap; }
+        .state-tabs { order: 2; flex: 1 1 100%; overflow-x: auto; }
+        .state-tab { flex: 1; justify-content: center; }
         .filter-wrap { flex: 1 1 100%; min-width: 0; }
-        .filter { flex: 1; width: auto; min-width: 0; }
+        .filter { flex: 1; width: auto; min-width: 0; height: 42px; font-size: 16px; }
+        .pr-row { padding: 14px 6px; }
+        .gh-link { display: none; }
+        .pr-meta { gap: 4px 10px; }
     }
 </style>

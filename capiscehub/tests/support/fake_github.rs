@@ -236,9 +236,12 @@ fn respond(state: &Mutex<State>, request: &Request) -> FakeResponse {
             client::response().json(pull_json(pull, mergeable))
         }
         (Method::PATCH, ["pulls", number]) => {
-            let base = request.data()["base"].as_str().unwrap_or_default().to_string();
             let pull = state.pulls.get_mut(&number.parse().unwrap()).unwrap();
-            pull.base_ref = base;
+            if let Some(next) = request.data()["state"].as_str() {
+                pull.state = next.to_string();
+                return client::response().json(pull_json(pull, None));
+            }
+            pull.base_ref = request.data()["base"].as_str().unwrap_or_default().to_string();
             pull.unknown_mergeable_reads = 1;
             client::response().json(pull_json(pull, None))
         }

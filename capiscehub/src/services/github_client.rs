@@ -956,6 +956,19 @@ pub async fn update_pull_base(
     Ok(send_write(client::patch(&url), token, REST_API_VERSION, Some(body)).await?.into())
 }
 
+/// Closes or reopens a pull request (`state` is `closed` or `open`).
+pub async fn update_pull_state(
+    token: &str,
+    owner: &str,
+    name: &str,
+    number: u64,
+    state: &str,
+) -> Result<WriteOutcome, GitHubApiError> {
+    let url = format!("{GITHUB_API}/repos/{owner}/{name}/pulls/{number}");
+    let body = serde_json::json!({ "state": state });
+    Ok(send_write(client::patch(&url), token, REST_API_VERSION, Some(body)).await?.into())
+}
+
 /// Merges the base branch into the pull request's head branch (GitHub's "Update branch").
 pub async fn update_pull_branch(
     token: &str,

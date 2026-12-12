@@ -28,6 +28,7 @@
         on_select_filter,
         on_toggle_sidebar,
         on_toggle_ide,
+        on_toggle_overview,
         page_commands = [],
         overview,
     }: {
@@ -42,6 +43,8 @@
         on_select_filter?: (id: string) => void;
         on_toggle_sidebar?: () => void;
         on_toggle_ide?: () => void;
+        /** Given, ⌘O switches the page between its overview and its files instead of peeking the overview drawer. */
+        on_toggle_overview?: () => void;
         /** The page's own actions, listed first in the ⌘K palette. */
         page_commands?: CommandAction[];
         overview?: Snippet;
@@ -134,16 +137,25 @@
                       },
                   ]
                 : []),
-            ...(overview
+            ...(on_toggle_overview
                 ? [
                       {
-                          id: 'peek',
-                          label: 'Peek overview',
+                          id: 'overview',
+                          label: 'Switch Overview / Files changed',
                           hint: shortcut_label('mod+o'),
-                          run: () => (peek_pinned = !peek_pinned),
+                          run: () => on_toggle_overview(),
                       },
                   ]
-                : []),
+                : overview
+                  ? [
+                        {
+                            id: 'peek',
+                            label: 'Peek overview',
+                            hint: shortcut_label('mod+o'),
+                            run: () => (peek_pinned = !peek_pinned),
+                        },
+                    ]
+                  : []),
             ...(can_toggle_ide && on_toggle_ide
                 ? [
                       {
@@ -279,6 +291,12 @@
         if (key === 'p' && !event.shiftKey && on_select_file && files.length > 0) {
             event.preventDefault();
             open_modal('quick_open');
+            return;
+        }
+
+        if (key === 'o' && !event.shiftKey && on_toggle_overview) {
+            event.preventDefault();
+            on_toggle_overview();
             return;
         }
 
@@ -455,7 +473,11 @@
                     <dt><kbd>{shortcut_label('mod+b')}</kbd></dt><dd>Toggle sidebar</dd>
                     <dt><kbd>{shortcut_label('mod+p')}</kbd></dt><dd>Quick open file</dd>
                     <dt><kbd>{shortcut_label('mod+k')}</kbd> / <kbd>{shortcut_label('mod+shift+p')}</kbd></dt><dd>Command bar: actions, files, <code>#123</code> for pull requests</dd>
-                    <dt><kbd>{shortcut_label('mod+o')}</kbd></dt><dd>Peek overview drawer (or hover right edge)</dd>
+                    {#if on_toggle_overview}
+                        <dt><kbd>{shortcut_label('mod+o')}</kbd></dt><dd>Switch between Overview and Files changed</dd>
+                    {:else}
+                        <dt><kbd>{shortcut_label('mod+o')}</kbd></dt><dd>Peek overview drawer (or hover right edge)</dd>
+                    {/if}
                     <dt><kbd>{shortcut_label('mod+/')}</kbd></dt><dd>Show keyboard shortcuts</dd>
                     {#if filters.length > 0}
                         <dt><kbd>1</kbd>–<kbd>{filters.length}</kbd></dt>

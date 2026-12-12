@@ -179,9 +179,9 @@
                             <Icon name="ext" size={14} class="f-chev" />
                         </a>
                     {:else}
-                        <a class="f-mi" role="menuitem" href={entry.href} use:inertia onclick={() => (open = false)}>
+                        <a class="f-mi" class:on={entry.on} role="menuitem" href={entry.href} use:inertia onclick={() => (open = false)}>
                             {#if entry.icon}<Icon name={entry.icon} size={18} />{/if}
-                            <span class="f-ml">{entry.label}</span>
+                            <span class="f-ml">{entry.label}{#if entry.sub}<small>{entry.sub}</small>{/if}</span>
                             {#if entry.value}<span class="f-mv">{entry.value}</span>{/if}
                             {#if entry.hint}<kbd class="f-kbd">{entry.hint}</kbd>{/if}
                         </a>
@@ -196,7 +196,7 @@
                         onclick={() => activate(entry, index)}
                     >
                         {#if entry.icon}<Icon name={entry.icon} size={18} />{/if}
-                        <span class="f-ml">{entry.label}</span>
+                        <span class="f-ml">{entry.label}{#if entry.sub}<small>{entry.sub}</small>{/if}</span>
                         {#if entry.value}<span class="f-mv">{entry.value}</span>{/if}
                         {#if entry.hint}<kbd class="f-kbd">{entry.hint}</kbd>{/if}
                     </button>

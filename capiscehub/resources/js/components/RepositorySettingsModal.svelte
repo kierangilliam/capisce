@@ -1,5 +1,9 @@
 <script lang="ts">
     import { untrack } from 'svelte';
+    import Icon from '@/components/focus/Icon.svelte';
+    import Spinner from '@/components/focus/Spinner.svelte';
+    import { portal } from '@/lib/focus_ui';
+    import { viewport } from '@/lib/viewport.svelte';
     import { xsrf_headers } from '@/lib/http';
     import type { Repository } from '@/lib/types';
     import {
@@ -40,6 +44,15 @@
     let error = $state<string | null>(null);
     let server_errors = $state<Record<string, string>>({});
     let new_input: HTMLInputElement | null = $state(null);
+    let shown = $state(false);
+
+    $effect(() => {
+        if (!open) {
+            shown = false;
+            return;
+        }
+        requestAnimationFrame(() => (shown = true));
+    });
 
     $effect(() => {
         if (!open) return;
@@ -179,288 +192,636 @@
 <svelte:window onkeydown={handle_keydown} />
 
 {#if open}
-    <div class="backdrop" role="presentation" onclick={close}>
-        <!-- svelte-ignore a11y_click_events_have_key_events a11y_no_noninteractive_element_interactions -->
+    <div use:portal class="rs-root">
+        <button type="button" class="rs-scrim" class:on={shown} aria-label="Close settings" tabindex="-1" onclick={close}></button>
         <div
-            class="modal"
+            class="rs-panel"
+            class:sheet={viewport.compact}
+            class:on={shown}
             role="dialog"
             aria-modal="true"
             aria-labelledby="repo-settings-title"
-            tabindex="-1"
-            onclick={(event) => event.stopPropagation()}
         >
-            <div class="header">
-                <strong id="repo-settings-title">Repository settings</strong>
-                <span class="repo">{repository.owner}/{repository.name}</span>
-                <button type="button" class="close" aria-label="Close settings" onclick={close}>×</button>
-            </div>
-            <form class="body" onsubmit={save}>
-                <label class="field">
-                    <span class="label">Default branch</span>
-                    <input type="text" class="mono" bind:value={branch} required />
-                </label>
+            {#if viewport.compact}<div class="rs-grabber" aria-hidden="true"></div>{/if}
+            <header class="rs-head">
+                <span class="rs-head-icon"><Icon name="gear" size={18} /></span>
+                <span class="rs-head-text">
+                    <strong id="repo-settings-title">Repository settings</strong>
+                    <small>{repository.owner}/{repository.name}</small>
+                </span>
+                <button type="button" class="rs-icon-btn" aria-label="Close settings" onclick={close}>
+                    <Icon name="x" size={18} />
+                </button>
+            </header>
 
-                <section class="field">
-                    <span class="label">Viewed by default</span>
-                    <p class="hint">
-                        Matching files start out marked as viewed on every pull request, for everyone reviewing this
-                        repository. They stay in the diff, and you can still open or un-view them.
-                    </p>
+            <form class="rs-form" onsubmit={save}>
+                <div class="rs-body">
+                    <section class="rs-section">
+                        <label class="rs-label" for="repo-settings-branch">Default branch</label>
+                        <div class="rs-input-wrap">
+                            <Icon name="branch" size={16} />
+                            <input id="repo-settings-branch" type="text" class="rs-input mono" bind:value={branch} required />
+                        </div>
+                    </section>
 
-                    {#if preview_files}
-                        <p class="preview" aria-live="polite">
-                            Marks <strong>{preview_count}</strong> of {preview_files.length}
-                            {preview_files.length === 1 ? 'file' : 'files'} in this pull request as viewed.
+                    <section class="rs-section">
+                        <div class="rs-section-head">
+                            <span class="rs-label">Viewed by default</span>
+                            {#if rows.length > 0}<span class="rs-count-pill">{rows.length}</span>{/if}
+                        </div>
+                        <p class="rs-hint">
+                            Matching files start out marked as viewed on every pull request, for everyone reviewing this
+                            repository. They stay in the diff, and you can still open or un-view them.
                         </p>
-                    {/if}
 
-                    {#if rows.length > 0}
-                        <ul class="rows">
+                        {#if preview_files}
+                            <p class="rs-preview" aria-live="polite">
+                                <Icon name="check" size={15} />
+                                <span>
+                                    Marks <strong>{preview_count}</strong> of {preview_files.length}
+                                    {preview_files.length === 1 ? 'file' : 'files'} in this pull request as viewed.
+                                </span>
+                            </p>
+                        {/if}
+
+                        <ul class="rs-list">
                             {#each rows as _, index (index)}
                                 {@const row_error = row_errors[index]}
-                                <li class="row" class:invalid={Boolean(row_error)}>
-                                    <div class="row-main">
+                                <li class="rs-row" class:invalid={Boolean(row_error)}>
+                                    <div class="rs-row-main">
                                         <input
                                             type="text"
-                                            class="mono"
+                                            class="rs-row-input mono"
                                             aria-label="Pattern {index + 1}"
                                             aria-invalid={Boolean(row_error)}
                                             bind:value={rows[index]}
                                         />
                                         {#if preview_files && !row_error}
                                             {@const count = glob_match_count(rows[index] ?? '', preview_paths)}
-                                            <span class="count" class:zero={count === 0} title="Files in this PR">
+                                            <span class="rs-match" class:zero={count === 0} title="Files in this pull request">
                                                 {count}
                                                 {count === 1 ? 'file' : 'files'}
                                             </span>
                                         {/if}
                                         <button
                                             type="button"
-                                            class="remove"
+                                            class="rs-icon-btn small"
                                             aria-label="Remove {rows[index]}"
                                             onclick={() => (rows = rows.filter((__, i) => i !== index))}
                                         >
-                                            ×
+                                            <Icon name="x" size={15} />
                                         </button>
                                     </div>
-                                    {#if row_error}<p class="row-error">{row_error}</p>{/if}
+                                    {#if row_error}<p class="rs-error">{row_error}</p>{/if}
                                 </li>
+                            {:else}
+                                <li class="rs-none">No patterns yet. Every file starts out unviewed.</li>
                             {/each}
+                            <li class="rs-row add">
+                                <div class="rs-row-main">
+                                    <span class="rs-plus" aria-hidden="true">+</span>
+                                    <input
+                                        type="text"
+                                        class="rs-row-input mono"
+                                        placeholder={viewport.compact ? 'Add a pattern' : 'Add a pattern, e.g. **/*.test.ts'}
+                                        aria-label="New pattern"
+                                        bind:this={new_input}
+                                        bind:value={new_pattern}
+                                        onkeydown={handle_new_keydown}
+                                    />
+                                    {#if new_pattern.trim()}
+                                        <button type="button" class="rs-add-btn" onclick={commit_new_pattern}>Add</button>
+                                    {/if}
+                                </div>
+                                {#if glob_error(new_pattern)}<p class="rs-error">{glob_error(new_pattern)}</p>{/if}
+                            </li>
                         </ul>
-                    {:else}
-                        <p class="none">No patterns. Every file starts out unviewed.</p>
-                    {/if}
+                    </section>
 
-                    <div class="add-row">
-                        <input
-                            type="text"
-                            class="mono"
-                            placeholder="Add a pattern, e.g. **/*.test.ts"
-                            aria-label="New pattern"
-                            bind:this={new_input}
-                            bind:value={new_pattern}
-                            onkeydown={handle_new_keydown}
-                        />
-                        <button type="button" class="btn" disabled={!new_pattern.trim()} onclick={commit_new_pattern}>
-                            Add
-                        </button>
-                    </div>
-                    {#if glob_error(new_pattern)}<p class="row-error">{glob_error(new_pattern)}</p>{/if}
+                    <section class="rs-section">
+                        <span class="rs-label">Suggestions</span>
+                        <div class="rs-presets">
+                            {#each GLOB_PRESETS as preset (preset.label)}
+                                {@const all_on = preset.globs.every((glob) => active_globs.has(glob))}
+                                <div class="rs-preset">
+                                    <div class="rs-preset-head">
+                                        <span>{preset.label}</span>
+                                        {#if !all_on}
+                                            <button type="button" class="rs-link" onclick={() => add_preset_group(preset.globs)}>
+                                                Add all
+                                            </button>
+                                        {/if}
+                                    </div>
+                                    <div class="rs-chips">
+                                        {#each preset.globs as glob (glob)}
+                                            {@const active = active_globs.has(glob)}
+                                            <button
+                                                type="button"
+                                                class="rs-chip mono"
+                                                class:active
+                                                aria-pressed={active}
+                                                onclick={() => toggle_preset_glob(glob)}
+                                            >
+                                                {#if active}<Icon name="check" size={13} />{:else}<span class="rs-chip-plus">+</span>{/if}
+                                                {glob}
+                                            </button>
+                                        {/each}
+                                    </div>
+                                </div>
+                            {/each}
+                        </div>
+                    </section>
 
-                    <div class="presets">
-                        {#each GLOB_PRESETS as preset (preset.label)}
-                            <div class="preset">
-                                <button
-                                    type="button"
-                                    class="preset-label"
-                                    title="Add all {preset.label.toLowerCase()} patterns"
-                                    onclick={() => add_preset_group(preset.globs)}
-                                >
-                                    {preset.label}
-                                </button>
-                                {#each preset.globs as glob (glob)}
-                                    {@const active = active_globs.has(glob)}
-                                    <button
-                                        type="button"
-                                        class="chip"
-                                        class:active
-                                        aria-pressed={active}
-                                        onclick={() => toggle_preset_glob(glob)}
-                                    >
-                                        <span aria-hidden="true">{active ? '✓' : '+'}</span>
-                                        {glob}
-                                    </button>
-                                {/each}
-                            </div>
-                        {/each}
-                    </div>
-                </section>
-
-                <label class="toggle">
-                    <input type="checkbox" bind:checked={auto_removed} />
-                    <span>
-                        <strong>Mark deleted files as viewed</strong>
-                        <span class="hint">
-                            Removed code rarely needs a line-by-line read.
-                            {#if preview_files}{removed_count} deleted in this pull request.{/if}
+                    <label class="rs-toggle">
+                        <span class="rs-toggle-text">
+                            <strong>Mark deleted files as viewed</strong>
+                            <small>
+                                Removed code rarely needs a line-by-line read.
+                                {#if preview_files}{removed_count} deleted in this pull request.{/if}
+                            </small>
                         </span>
-                    </span>
-                </label>
-
-                {#if error}<p class="error">{error}</p>{/if}
-                <div class="actions">
-                    <button type="button" class="btn" onclick={close}>Cancel</button>
-                    <button type="submit" class="btn primary" disabled={saving || has_errors}>
-                        {saving ? 'Saving…' : 'Save'}
-                    </button>
+                        <input type="checkbox" class="rs-switch" role="switch" bind:checked={auto_removed} />
+                    </label>
                 </div>
+
+                <footer class="rs-foot">
+                    {#if error}<p class="rs-error grow"><Icon name="warn" size={15} /> {error}</p>{:else}<span class="grow"></span>{/if}
+                    <button type="button" class="rs-btn" onclick={close}>Cancel</button>
+                    <button type="submit" class="rs-btn primary" disabled={saving || has_errors}>
+                        {#if saving}<Spinner size={13} /> Saving…{:else}Save{/if}
+                    </button>
+                </footer>
             </form>
         </div>
     </div>
 {/if}
 
 <style>
-    .backdrop {
+    .rs-root {
         position: fixed;
         inset: 0;
-        z-index: 80;
-        background: rgba(15, 23, 42, 0.28);
+        z-index: 230;
         display: flex;
         align-items: flex-start;
         justify-content: center;
         padding: 8vh 16px 16px;
     }
-    .modal {
-        width: min(560px, 100%);
+    .rs-scrim {
+        position: absolute;
+        inset: 0;
+        padding: 0;
+        border: 0;
+        background: rgba(10, 10, 12, 0);
+        cursor: default;
+        transition: background 0.2s;
+    }
+    .rs-scrim.on {
+        background: rgba(10, 10, 12, 0.28);
+    }
+    .rs-panel {
+        position: relative;
+        display: flex;
+        flex-direction: column;
+        width: min(580px, 100%);
         max-height: 84vh;
-        display: flex;
-        flex-direction: column;
-        background: var(--surface);
-        border: 1px solid var(--border);
-        border-radius: 10px;
-        box-shadow: 0 20px 50px rgba(15, 23, 42, 0.24);
         overflow: hidden;
+        border-radius: 18px;
+        background: #fff;
+        box-shadow:
+            0 30px 80px rgba(15, 23, 42, 0.26),
+            0 0 0 1px rgba(15, 23, 42, 0.07);
+        color: var(--f-ink);
+        opacity: 0;
+        transform: translateY(8px) scale(0.98);
+        transition:
+            transform 0.22s cubic-bezier(0.2, 0.9, 0.3, 1.05),
+            opacity 0.14s;
     }
-    .header {
+    .rs-panel.on {
+        opacity: 1;
+        transform: none;
+    }
+    .rs-panel.sheet {
+        position: fixed;
+        left: 8px;
+        right: 8px;
+        bottom: calc(env(safe-area-inset-bottom, 0px) + 8px);
+        width: auto;
+        max-height: calc(100dvh - env(safe-area-inset-top, 0px) - 24px);
+        border-radius: 24px;
+        transform: translateY(40px);
+    }
+    .rs-panel.sheet.on {
+        transform: none;
+    }
+    .rs-grabber {
+        flex: none;
+        width: 36px;
+        height: 5px;
+        margin: 8px auto 0;
+        border-radius: 3px;
+        background: var(--f-line);
+    }
+    .rs-head {
         display: flex;
-        align-items: baseline;
-        gap: 8px;
-        padding: 12px 16px;
-        border-bottom: 1px solid var(--border);
-        font-size: 14px;
+        flex: none;
+        align-items: center;
+        gap: 12px;
+        padding: 16px 14px 14px 18px;
+        border-bottom: 1px solid var(--f-line-soft);
     }
-    .repo { color: var(--muted); font-size: 12px; font-family: var(--mono); }
-    .close {
-        margin-left: auto;
-        border: none;
-        background: none;
-        font-size: 18px;
-        line-height: 1;
-        color: var(--muted);
-        cursor: pointer;
+    .rs-head-icon {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        flex: none;
+        width: 34px;
+        height: 34px;
+        border-radius: 10px;
+        background: var(--f-panel);
     }
-    .body {
+    .rs-head-text {
         display: flex;
+        flex: 1;
         flex-direction: column;
-        gap: 16px;
-        padding: 16px;
-        overflow-y: auto;
-    }
-    .field { display: flex; flex-direction: column; gap: 6px; }
-    .label { font-size: 12.5px; font-weight: 600; }
-    .hint { margin: 0; font-size: 12px; color: var(--muted); font-weight: 400; }
-    .mono {
-        padding: 6px 8px;
-        border: 1px solid var(--border);
-        border-radius: var(--radius);
-        background: var(--surface);
-        font: 12.5px/1.45 var(--mono);
-        color: var(--text);
         min-width: 0;
     }
-    .preview {
+    .rs-head-text strong {
+        font-size: 15px;
+        letter-spacing: -0.01em;
+    }
+    .rs-head-text small {
+        overflow: hidden;
+        color: var(--muted);
+        font-size: 12.5px;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+    }
+    .rs-icon-btn {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        flex: none;
+        width: 34px;
+        height: 34px;
+        padding: 0;
+        border: 0;
+        border-radius: 9px;
+        background: none;
+        color: var(--muted);
+    }
+    .rs-icon-btn:hover {
+        background: var(--f-panel);
+        color: var(--f-ink);
+    }
+    .rs-icon-btn.small {
+        width: 28px;
+        height: 28px;
+        border-radius: 7px;
+    }
+    .rs-form {
+        display: flex;
+        flex: 1;
+        flex-direction: column;
+        min-height: 0;
+    }
+    .rs-body {
+        display: flex;
+        flex: 1;
+        flex-direction: column;
+        gap: 22px;
+        min-height: 0;
+        padding: 18px;
+        overflow-y: auto;
+        overscroll-behavior: contain;
+    }
+    .rs-section {
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+    }
+    .rs-section-head {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+    }
+    .rs-label {
+        font-size: 13px;
+        font-weight: 650;
+    }
+    .rs-count-pill {
+        padding: 0 7px;
+        border-radius: 9px;
+        background: var(--f-panel);
+        color: var(--muted);
+        font-size: 11.5px;
+        font-weight: 600;
+        line-height: 18px;
+    }
+    .rs-hint {
         margin: 0;
-        padding: 6px 10px;
-        border-radius: var(--radius);
-        background: #ddf4ff;
-        color: #0a3069;
+        color: var(--muted);
+        font-size: 12.5px;
+        line-height: 1.5;
+    }
+    .mono {
+        font-family: var(--mono);
+    }
+    .rs-input-wrap {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        height: 40px;
+        padding: 0 12px;
+        border-radius: 10px;
+        background: var(--f-panel);
+        color: var(--muted);
+    }
+    .rs-input-wrap:focus-within {
+        background: #fff;
+        box-shadow: 0 0 0 2px var(--f-ink);
+    }
+    .rs-input {
+        flex: 1;
+        min-width: 0;
+        padding: 0;
+        border: 0;
+        background: none;
+        color: var(--f-ink);
+        font-size: 13px;
+        outline: none;
+    }
+    .rs-preview {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        margin: 0;
+        padding: 8px 12px;
+        border-radius: 10px;
+        background: var(--f-green-soft);
+        color: var(--f-green);
         font-size: 12.5px;
     }
-    .rows { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
-    .row-main { display: flex; align-items: center; gap: 6px; }
-    .row-main .mono { flex: 1; }
-    .row.invalid .mono { border-color: var(--danger); }
-    .count {
-        flex: none;
-        font-size: 11.5px;
-        color: var(--accent);
-        font-variant-numeric: tabular-nums;
-        min-width: 48px;
-        text-align: right;
+    .rs-list {
+        margin: 0;
+        padding: 0;
+        overflow: hidden;
+        border: 1px solid var(--f-line);
+        border-radius: 12px;
+        list-style: none;
     }
-    .count.zero { color: var(--muted); }
-    .remove {
-        flex: none;
-        width: 24px;
-        height: 24px;
-        border: none;
-        border-radius: var(--radius);
+    .rs-row + .rs-row,
+    .rs-none + .rs-row {
+        border-top: 1px solid var(--f-line-soft);
+    }
+    .rs-row-main {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        min-height: 40px;
+        padding: 0 6px 0 12px;
+    }
+    .rs-row:focus-within {
+        background: #fafafa;
+    }
+    .rs-row-input {
+        flex: 1;
+        min-width: 0;
+        height: 38px;
+        padding: 0;
+        border: 0;
         background: none;
-        color: var(--muted);
+        color: var(--f-ink);
+        font-size: 13px;
+        outline: none;
+    }
+    .rs-row.add {
+        background: #fcfcfc;
+    }
+    .rs-row.add .rs-row-input::placeholder {
+        color: var(--f-faint);
+    }
+    .rs-plus {
+        color: var(--f-faint);
         font-size: 16px;
-        cursor: pointer;
     }
-    .remove:hover { background: var(--hover); color: var(--text); }
-    .row-error, .error { margin: 2px 0 0; font-size: 12px; color: var(--danger); }
-    .none { margin: 0; font-size: 12px; color: var(--muted); font-style: italic; }
-    .add-row { display: flex; gap: 6px; }
-    .add-row .mono { flex: 1; }
-    .presets { display: flex; flex-direction: column; gap: 6px; margin-top: 4px; }
-    .preset { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
-    .preset-label {
-        border: none;
-        background: none;
-        padding: 0 4px 0 0;
+    .rs-row.invalid .rs-row-input {
+        color: var(--danger);
+    }
+    .rs-match {
+        flex: none;
+        color: var(--f-green);
         font-size: 11.5px;
-        font-weight: 600;
-        color: var(--muted);
-        cursor: pointer;
-        min-width: 120px;
-        text-align: left;
+        font-variant-numeric: tabular-nums;
     }
-    .preset-label:hover { color: var(--accent); }
-    .chip {
-        display: inline-flex;
-        gap: 4px;
-        align-items: center;
-        padding: 1px 8px;
-        border: 1px solid var(--border);
-        border-radius: 999px;
-        background: var(--surface-muted);
-        font: 11.5px/1.6 var(--mono);
-        color: var(--text);
-        cursor: pointer;
+    .rs-match.zero {
+        color: var(--f-faint);
     }
-    .chip:hover { background: var(--hover); }
-    .chip.active { background: #ddf4ff; border-color: #54aeff; color: var(--accent); }
-    .toggle { display: flex; gap: 8px; align-items: flex-start; font-size: 12.5px; cursor: pointer; }
-    .toggle input { margin-top: 3px; }
-    .toggle > span { display: flex; flex-direction: column; gap: 2px; }
-    .actions { display: flex; justify-content: flex-end; gap: 8px; }
-    .btn {
-        display: inline-flex;
-        align-items: center;
+    .rs-add-btn {
+        flex: none;
         height: 28px;
         padding: 0 12px;
-        border: 1px solid var(--border);
-        border-radius: var(--radius);
-        background: var(--surface-muted);
-        color: var(--text);
+        border: 0;
+        border-radius: 8px;
+        background: var(--f-ink);
+        color: #fff;
+        font-size: 12.5px;
+        font-weight: 600;
+    }
+    .rs-none {
+        padding: 12px;
+        color: var(--muted);
+        font-size: 12.5px;
+    }
+    .rs-error {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        margin: 0;
+        padding: 0 12px 8px;
+        color: var(--danger);
+        font-size: 12px;
+    }
+    .rs-presets {
+        display: grid;
+        grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
+        gap: 8px;
+    }
+    .rs-preset {
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+        padding: 10px 12px 12px;
+        border-radius: 12px;
+        background: var(--f-panel);
+    }
+    .rs-preset-head {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        color: var(--muted);
         font-size: 12px;
         font-weight: 600;
+    }
+    .rs-link {
+        padding: 0;
+        border: 0;
+        background: none;
+        color: var(--f-ink);
+        font-size: 12px;
+        font-weight: 600;
+    }
+    .rs-link:hover {
+        text-decoration: underline;
+    }
+    .rs-chips {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px;
+    }
+    .rs-chip {
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+        height: 28px;
+        padding: 0 10px 0 8px;
+        border: 0;
+        border-radius: 8px;
+        background: #fff;
+        box-shadow: 0 0 0 1px var(--f-line);
+        color: var(--f-ink);
+        font-size: 12px;
+        transition:
+            background 0.12s,
+            color 0.12s;
+    }
+    .rs-chip:hover {
+        box-shadow: 0 0 0 1px var(--f-faint);
+    }
+    .rs-chip.active {
+        background: var(--f-ink);
+        box-shadow: none;
+        color: #fff;
+    }
+    .rs-chip-plus {
+        width: 13px;
+        color: var(--f-faint);
+        text-align: center;
+    }
+    .rs-toggle {
+        display: flex;
+        align-items: center;
+        gap: 14px;
+        padding: 12px 14px;
+        border-radius: 12px;
+        background: var(--f-panel);
         cursor: pointer;
     }
-    .btn:hover:not(:disabled) { background: var(--hover); }
-    .btn:disabled { opacity: 0.6; cursor: default; }
-    .btn.primary { border-color: transparent; background: var(--open); color: #fff; }
+    .rs-toggle-text {
+        display: flex;
+        flex: 1;
+        flex-direction: column;
+        gap: 2px;
+        font-size: 13px;
+    }
+    .rs-toggle-text small {
+        color: var(--muted);
+        font-size: 12px;
+    }
+    .rs-switch {
+        position: relative;
+        flex: none;
+        width: 40px;
+        height: 24px;
+        margin: 0;
+        border-radius: 12px;
+        background: #d4d5d9;
+        appearance: none;
+        cursor: pointer;
+        transition: background 0.18s;
+    }
+    .rs-switch::after {
+        position: absolute;
+        top: 2px;
+        left: 2px;
+        width: 20px;
+        height: 20px;
+        border-radius: 50%;
+        background: #fff;
+        box-shadow: 0 1px 3px rgba(0, 0, 0, 0.25);
+        content: '';
+        transition: transform 0.18s;
+    }
+    .rs-switch:checked {
+        background: var(--f-green);
+    }
+    .rs-switch:checked::after {
+        transform: translateX(16px);
+    }
+    .rs-foot {
+        display: flex;
+        flex: none;
+        align-items: center;
+        gap: 8px;
+        padding: 12px 14px;
+        border-top: 1px solid var(--f-line-soft);
+        background: #fff;
+    }
+    .grow {
+        flex: 1;
+        padding: 0;
+    }
+    .rs-btn {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        height: 36px;
+        padding: 0 16px;
+        border: 0;
+        border-radius: 10px;
+        background: var(--f-panel);
+        color: var(--f-ink);
+        font-size: 13px;
+        font-weight: 600;
+    }
+    .rs-btn:hover:not(:disabled) {
+        background: var(--f-panel-2);
+    }
+    .rs-btn.primary {
+        background: var(--f-ink);
+        color: #fff;
+    }
+    .rs-btn.primary:hover:not(:disabled) {
+        background: #2a2c31;
+    }
+    .rs-btn:disabled {
+        opacity: 0.5;
+    }
+    @media (max-width: 720px) {
+        .rs-root {
+            padding: 0;
+        }
+        .rs-body {
+            padding: 16px;
+        }
+        .rs-presets {
+            grid-template-columns: 1fr;
+        }
+        .rs-row-input,
+        .rs-input {
+            font-size: 16px;
+        }
+        .rs-btn {
+            flex: 1;
+            justify-content: center;
+            height: 44px;
+        }
+        .rs-foot {
+            padding-bottom: 14px;
+        }
+        .rs-foot .grow:empty {
+            display: none;
+        }
+    }
 </style>

@@ -102,7 +102,6 @@
         }
 
         const base: CommandAction[] = [
-            ...page_commands,
             ...(owner && name
                 ? [
                       {
@@ -169,6 +168,8 @@
                 hint: shortcut_label('mod+/'),
                 run: () => open_modal('shortcuts'),
             },
+            // After the built-in commands so "Go to Pull requests" stays first, and under their own heading.
+            ...page_commands,
         ];
 
         const needle = trimmed.toLowerCase();

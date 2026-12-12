@@ -1118,7 +1118,12 @@
 
     let pull_entries = $derived<MenuEntry[]>(
         tidy_menu([
-            { label: 'Description', icon: 'doc', hint: shortcut_label('mod+o'), run: () => (description_open = true) },
+            {
+                label: 'Description',
+                icon: 'doc',
+                hint: shortcut_label('mod+o'),
+                run: () => (ide_mode || compact ? (description_open = true) : set_show_overview(true)),
+            },
             stack_entry,
             ...view_entries,
             { kind: 'sep' },
@@ -2334,18 +2339,22 @@
                         role="tab"
                         class="view-tab"
                         aria-selected={show_overview}
+                        title="Overview ({shortcut_label('mod+o')})"
                         onclick={() => set_show_overview(true)}
                     >
                         Overview
+                        {#if !show_overview}<ShortcutHint combo="mod+o" placement="bottom" />{/if}
                     </button>
                     <button
                         type="button"
                         role="tab"
                         class="view-tab"
                         aria-selected={!show_overview}
+                        title="Files changed ({shortcut_label('mod+o')})"
                         onclick={() => set_show_overview(false)}
                     >
                         Files changed <span class="view-tab-count">{files.length}</span>
+                        {#if show_overview}<ShortcutHint combo="mod+o" placement="bottom" />{/if}
                     </button>
                 </div>
                 {#if flagged_count > 0}
@@ -2650,6 +2659,7 @@
     on_select_filter={(id) => choose_filter(id as PrFilter)}
     on_toggle_sidebar={toggle_sidebar}
     on_toggle_ide={toggle_ide_mode}
+    on_toggle_overview={ide_mode ? undefined : () => set_show_overview(!show_overview)}
     stack_navigation={Boolean(shown_stack)}
 >
     {#snippet overview()}
@@ -3005,6 +3015,7 @@
     }
     .view-tabs { display: flex; align-self: stretch; gap: 2px; }
     .view-tab {
+        position: relative;
         display: flex;
         align-items: center;
         gap: 6px;

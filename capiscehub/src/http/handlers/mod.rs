@@ -7,6 +7,7 @@ pub mod oauth_clients;
 pub mod oauth_metadata;
 pub mod oauth_tokens;
 pub mod pull_merges;
+pub mod pull_previews;
 pub mod pull_stack_merges;
 pub mod pull_states;
 pub mod repositories;

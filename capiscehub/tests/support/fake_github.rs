@@ -185,6 +185,12 @@ fn respond(state: &Mutex<State>, request: &Request) -> FakeResponse {
     let method = request.method().clone();
 
     match (method, segments.as_slice()) {
+        (Method::GET, [""]) => client::response().json(json!({
+            "default_branch": "main",
+            "description": null,
+            "private": false,
+            "html_url": format!("https://github.com/{OWNER}/{REPO}"),
+        })),
         (Method::GET, ["pulls"]) if state.list_pulls_fails => error(502, "Bad Gateway"),
         (Method::GET, ["pulls"]) => {
             let open: Vec<_> = state

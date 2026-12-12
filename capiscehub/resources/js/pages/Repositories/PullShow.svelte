@@ -1131,7 +1131,7 @@
             { label: 'Open on GitHub', icon: 'ext', href: pull.html_url, external: true },
             !compact &&
                 pull.state === 'open' &&
-                !pull.merged && { label: 'Merge…', icon: 'check', hint: shortcut_label('mod+m'), run: () => merge_button?.press_shortcut() },
+                !pull.merged && { label: shown_stack && shown_stack.position > 1 ? 'Merge stack…' : 'Merge…', icon: 'check', hint: shortcut_label('mod+m'), run: () => merge_button?.press_shortcut() },
             { label: 'All pull requests', icon: 'list', href: pulls_href },
             !compact && { label: 'Keyboard shortcuts', icon: 'kbd', hint: shortcut_label('mod+/'), run: () => overlays?.open_shortcuts() },
             can_change_state && { kind: 'sep' },
@@ -1999,8 +1999,10 @@
             <span class="state-chip closed big"><span class="dot"></span>Closed</span>
         {/if}
     {:else}
+        <!-- A stacked pull request merges with the ones below it: merging it alone would land it on its parent's branch. -->
         {#if shown_stack && shown_stack.position > 1 && !pull.merged}
             <StackMergeButton
+                bind:this={merge_button}
                 {repository}
                 {pull}
                 stack={shown_stack}
@@ -2010,15 +2012,16 @@
                 unavailable_reason={merge_unavailable_reason}
                 on_fresh_state={apply_fresh_state}
             />
+        {:else}
+            <MergeButton
+                bind:this={merge_button}
+                {repository}
+                pull={merge_pull}
+                {merge_methods}
+                unavailable_reason={merge_unavailable_reason}
+                on_fresh_state={apply_fresh_state}
+            />
         {/if}
-        <MergeButton
-            bind:this={merge_button}
-            {repository}
-            pull={merge_pull}
-            {merge_methods}
-            unavailable_reason={merge_unavailable_reason}
-            on_fresh_state={apply_fresh_state}
-        />
     {/if}
 {/snippet}
 

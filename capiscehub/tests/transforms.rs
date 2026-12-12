@@ -41,7 +41,7 @@ fn rust_preset_renders_lines_mapped_to_source_with_items_and_symbols() {
     let text = rendered.text();
 
     assert!(
-        text.contains("fn find(users: list[User], id: int) -> User | None:"),
+        text.contains("def find(users: list[User], id: int) -> User | None:"),
         "{text}"
     );
     assert!(text.contains("print(f\"hello {self.name}\")"), "{text}");
@@ -49,7 +49,7 @@ fn rust_preset_renders_lines_mapped_to_source_with_items_and_symbols() {
     let find_line = rendered
         .lines
         .iter()
-        .find(|line| line.text.contains("fn find"))
+        .find(|line| line.text.contains("def find"))
         .unwrap();
     assert_eq!(find_line.source_line, 4);
     assert!(
@@ -73,8 +73,8 @@ fn rust_preset_renders_lines_mapped_to_source_with_items_and_symbols() {
 fn rust_preset_options_change_the_rendering() {
     let plain = text_of(&preset(json!({})), SOURCE);
     let untyped = text_of(&preset(json!({ "parameter_types": false })), SOURCE);
-    assert!(plain.contains("fn find(users: list[User], id: int)"));
-    assert!(untyped.contains("fn find(users, id) -> User | None:"), "{untyped}");
+    assert!(plain.contains("def find(users: list[User], id: int)"));
+    assert!(untyped.contains("def find(users, id) -> User | None:"), "{untyped}");
 
     let call = "fn run() {\n    let names = users.to_vec();\n}\n";
     assert!(text_of(&preset(json!({})), call).contains("users.to_vec()"));
@@ -116,7 +116,7 @@ fn scripts_can_extend_the_rust_preset_and_override_node_handlers() {
     };
     let text = text_of(&spec, SOURCE);
 
-    assert!(text.contains("fn find(users, id) -> User | None:"), "{text}");
+    assert!(text.contains("def find(users, id) -> User | None:"), "{text}");
     assert!(text.contains("log(print(f\"hello {self.name}\"))"), "{text}");
     assert!(text.contains("# impl block\nimpl User:"), "{text}");
 }
@@ -129,7 +129,7 @@ fn config_options_override_plugin_options() {
         options: json!({ "parameter_types": true }).as_object().cloned().unwrap(),
         ..TransformSpec::default()
     };
-    assert!(text_of(&spec, SOURCE).contains("fn find(users: list[User], id: int)"));
+    assert!(text_of(&spec, SOURCE).contains("def find(users: list[User], id: int)"));
 }
 
 #[test]
@@ -241,7 +241,7 @@ fn snippets_render_fragments_that_do_not_parse_at_the_top_level() {
         .rendered
         .unwrap()
         .text();
-    assert!(text.starts_with("pub fn total(self) -> int:"), "{text}");
+    assert!(text.starts_with("pub def total(self) -> int:"), "{text}");
 }
 
 #[test]
@@ -289,7 +289,7 @@ pub fn routes(route: &mut Router) {
         "{text}"
     );
     assert!(
-        text.starts_with("pub fn routes"),
+        text.starts_with("pub def routes"),
         "a hidden item drops its cfg too: {text}"
     );
     assert!(text.contains("    @cfg(not(test))\n    limit = 10"), "{text}");

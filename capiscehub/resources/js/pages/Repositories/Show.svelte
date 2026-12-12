@@ -1,6 +1,8 @@
 <script lang="ts">
+    import { untrack } from 'svelte';
     import { inertia, router } from '@inertiajs/svelte';
     import CodeViewer from '@/components/CodeViewer.svelte';
+    import FlavorNotice from '@/components/FlavorNotice.svelte';
     import ImageLightbox from '@/components/ImageLightbox.svelte';
     import FileTree from '@/components/FileTree.svelte';
     import Dock from '@/components/focus/Dock.svelte';
@@ -10,7 +12,9 @@
     import IdeOverlays from '@/components/IdeOverlays.svelte';
     import RepositorySettingsModal from '@/components/RepositorySettingsModal.svelte';
     import ShortcutHint from '@/components/ShortcutHint.svelte';
+    import { flavor } from '@/lib/flavor.svelte';
     import { tidy_menu, type MenuEntry } from '@/lib/menu';
+    import { FLAVOR_BLURBS, FLAVOR_LABELS, FLAVORS, github_blob_api_url, has_pseudocode_extension } from '@/lib/pseudocode';
     import { viewport } from '@/lib/viewport.svelte';
     import type { TreeFileItem } from '@/lib/file_tree';
     import { xsrf_headers } from '@/lib/http';
@@ -18,7 +22,15 @@
     import { shortcut_label } from '@/lib/shortcut_hints.svelte';
     import { is_typing_target } from '@/lib/shortcuts';
     import { close_tab, open_tab, pin_tab, tab_labels, type OpenTabOptions, type TabState } from '@/lib/tabs';
-    import type { BlobResponse, Comment, ComprehensionSummary, FileComprehension, Repository, User } from '@/lib/types';
+    import type {
+        BlobResponse,
+        Comment,
+        ComprehensionSummary,
+        FileComprehension,
+        PseudocodeFlavor,
+        Repository,
+        User,
+    } from '@/lib/types';
     import { UNCONFIGURED_VIEWED_SETTINGS, type ViewedSettings } from '@/lib/viewed_globs';
 
     let {
@@ -30,6 +42,7 @@
         initial_path = null,
         user,
         github_connected = true,
+        pseudocode_flavor = null,
     }: {
         repository: Repository;
         branch: string;
@@ -39,7 +52,10 @@
         initial_path?: string | null;
         user?: User | null;
         github_connected?: boolean;
+        pseudocode_flavor?: PseudocodeFlavor | null;
     } = $props();
+
+    $effect.pre(() => flavor.init(pseudocode_flavor, Boolean(user)));
 
     let sidebar_open = $state(true);
     // Phones: the file tree slides over the file instead of sitting beside it.
@@ -52,6 +68,7 @@
     let flagged = $state<Record<string, boolean>>({});
     let tab_state = $state<TabState>({ tabs: [], active: undefined });
     let selected_lines = $state<LineRange | null>(null);
+    // `${flavor}:${path}` for files the server renders as pseudocode, the bare path for the rest.
     let blobs = $state<Record<string, BlobResponse>>({});
     let loading_path = $state<string | null>(null);
     let blob_error = $state<string | null>(null);
@@ -210,32 +227,84 @@
         if (response.ok) comments = (await response.json()) as Comment[];
     }
 
+    function blob_key(path: string, in_flavor: PseudocodeFlavor = flavor.current): string {
+        return has_pseudocode_extension(path) ? `${in_flavor}:${path}` : path;
+    }
+
+    // The current flavor's blob. While another flavor loads, the last one stays on screen; a file with
+    // no preset renders nothing in any flavor, so any flavor's copy of it will do.
+    function blob_for(path: string): BlobResponse | null {
+        const current = blobs[blob_key(path)];
+        if (current) return current;
+        for (const other of FLAVORS) {
+            const found = blobs[blob_key(path, other)];
+            if (found) return found;
+        }
+        return null;
+    }
+
+    function blob_settled(path: string): boolean {
+        const found = blob_for(path);
+        return Boolean(blobs[blob_key(path)] || (found && !found.rendered && !found.transform_error));
+    }
+
     async function load_blob(path: string, silent = false) {
-        if (blobs[path] || in_flight_blobs.has(path)) return;
-        in_flight_blobs.add(path);
+        const in_flavor = flavor.current;
+        const key = blob_key(path, in_flavor);
+        if (blob_settled(path) || in_flight_blobs.has(key)) return;
+        in_flight_blobs.add(key);
+        const showing = blob_for(path) !== null;
         if (!silent) {
-            loading_path = path;
+            if (!showing) loading_path = path;
             blob_error = null;
         }
         try {
             const git_ref = head_sha ?? branch;
-            const response = await fetch(
-                `/api/github/${encodeURIComponent(repository.owner)}/${encodeURIComponent(repository.name)}/blob?git_ref=${encodeURIComponent(git_ref)}&path=${encodeURIComponent(path)}`,
-            );
+            const response = await fetch(github_blob_api_url(repository.owner, repository.name, git_ref, path, in_flavor));
             if (!response.ok) throw new Error(`Could not load ${path}.`);
             const data = (await response.json()) as BlobResponse;
-            blobs = { ...blobs, [path]: data };
+            blobs = { ...blobs, [key]: data };
         } catch (caught) {
             if (!silent) {
                 blob_error = caught instanceof Error ? caught.message : String(caught);
             }
         } finally {
-            in_flight_blobs.delete(path);
+            in_flight_blobs.delete(key);
             if (!silent && loading_path === path) {
                 loading_path = null;
             }
         }
     }
+
+    // A flavor switch re-fetches the open file in the new flavor.
+    $effect(() => {
+        void flavor.current;
+        const active = tab_state.active;
+        if (active) untrack(() => void load_blob(active));
+    });
+
+    let flavor_entry = $derived<MenuEntry>({
+        label: 'Pseudocode flavor',
+        icon: 'type',
+        value: flavor.saving ? `${FLAVOR_LABELS[flavor.current]}…` : FLAVOR_LABELS[flavor.current],
+        choices_caption: user ? 'Saved to your account' : 'Saved in this browser',
+        choices: FLAVORS.map((choice) => ({
+            label: FLAVOR_LABELS[choice],
+            sub: FLAVOR_BLURBS[choice],
+            selected: flavor.current === choice,
+            run: () => void flavor.choose(choice),
+        })),
+    });
+
+    let page_commands = $derived(
+        FLAVORS.map((choice) => ({
+            id: `flavor-${choice}`,
+            label: `Pseudocode flavor: ${FLAVOR_LABELS[choice]}`,
+            hint: flavor.current === choice ? '✓' : undefined,
+            group: 'This repository',
+            run: () => void flavor.choose(choice),
+        })),
+    );
 
     let pulls_href = $derived(`/${repository.owner}/${repository.name}/pulls`);
     let repo_entries = $derived<MenuEntry[]>(
@@ -248,6 +317,7 @@
                 hint: shortcut_label('mod+b'),
                 run: () => (sidebar_open = !sidebar_open),
             },
+            flavor_entry,
             { kind: 'sep' },
             can_track && { label: 'Review settings…', icon: 'gear', run: () => (settings_open = true) },
             Boolean(repository.html_url) && { label: 'Open on GitHub', icon: 'ext', href: repository.html_url, external: true },
@@ -407,6 +477,7 @@
 </script>
 
 <ImageLightbox />
+<FlavorNotice />
 
 <svelte:window onkeydown={handle_window_keydown} />
 
@@ -542,7 +613,7 @@
                 <span class="file-path">{active_file.path}</span>
             </div>
             <CodeViewer
-                blob={blobs[active_file.path] ?? null}
+                blob={blob_for(active_file.path)}
                 loading={loading_path === active_file.path}
                 error={blob_error}
                 comments={active_comments}
@@ -552,6 +623,7 @@
                 on_select_lines={handle_select_lines}
                 on_add_comment={add_comment}
                 on_resolve_comment={resolve_comment}
+                on_choose_flavor={(choice) => void flavor.choose(choice)}
             />
         {:else}
             <p class="empty">Select a file from the sidebar or press <code>{shortcut_label('mod+p')}</code> to open one.</p>
@@ -561,6 +633,7 @@
 
 <IdeOverlays
     bind:this={overlays}
+    {page_commands}
     owner={repository.owner}
     name={repository.name}
     files={all_paths}

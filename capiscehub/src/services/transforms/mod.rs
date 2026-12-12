@@ -21,6 +21,47 @@ use syntax::SyntaxLanguage;
 const RESULT_TTL: Duration = Duration::from_secs(60 * 60 * 24 * 7);
 const ERROR_TTL: Duration = Duration::from_secs(30);
 
+/// The syntax pseudocode is written in. Every built-in preset renders every flavor; the reader
+/// picks one, so it is applied on top of whatever the repository configured.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Flavor {
+    #[default]
+    Python,
+    TypeScript,
+    Php,
+}
+
+impl Flavor {
+    pub const ALL: [Flavor; 3] = [Flavor::Python, Flavor::TypeScript, Flavor::Php];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Python => "python",
+            Self::TypeScript => "typescript",
+            Self::Php => "php",
+        }
+    }
+
+    pub fn from_name(name: &str) -> Option<Self> {
+        let name = name.trim().to_ascii_lowercase();
+        Self::ALL.into_iter().find(|flavor| flavor.name() == name)
+    }
+
+    /// The user's saved choice, or the default for someone who has not chosen yet.
+    pub fn for_user(user: Option<&crate::models::User>) -> Self {
+        user.and_then(|user| user.pseudocode_flavor.as_deref())
+            .and_then(Self::from_name)
+            .unwrap_or_default()
+    }
+}
+
+/// Presets for files that have no grammar of their own: a Svelte component's preset parses
+/// its `<script>` blocks with the TypeScript grammar.
+pub fn preset_without_grammar(path: &str) -> Option<&'static str> {
+    path.to_ascii_lowercase().ends_with(".svelte").then_some("svelte")
+}
+
 /// The transform that applies to one file after `.capisce/config.toml` lookup.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Transform {
@@ -41,7 +82,10 @@ pub enum Transform {
 impl Transform {
     /// Files without a configured rule get the built-in preset for their language, if any.
     pub fn default_for_path(path: &str) -> Self {
-        match SyntaxLanguage::for_path(path).and_then(SyntaxLanguage::default_preset) {
+        let preset = SyntaxLanguage::for_path(path)
+            .and_then(SyntaxLanguage::default_preset)
+            .or_else(|| preset_without_grammar(path));
+        match preset {
             Some(preset) => Self::Preset {
                 name: preset.to_string(),
                 options: Map::new(),
@@ -61,6 +105,26 @@ impl Transform {
             _ => Self::Preset {
                 name: name.to_string(),
                 options,
+            },
+        }
+    }
+
+    /// Renders with `flavor`. The reader's choice wins over a `flavor` the repository configured.
+    pub fn with_flavor(self, flavor: Flavor) -> Self {
+        let set = |mut options: Map<String, Value>| {
+            options.insert("flavor".to_string(), Value::String(flavor.name().to_string()));
+            options
+        };
+        match self {
+            Self::None => Self::None,
+            Self::Preset { name, options } => Self::Preset {
+                name,
+                options: set(options),
+            },
+            Self::Script { path, source, options } => Self::Script {
+                path,
+                source,
+                options: set(options),
             },
         }
     }

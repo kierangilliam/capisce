@@ -1,8 +1,27 @@
 # Transforms: pseudocode on the server
 
-Capisce Hub shows source files as readable pseudocode (Rust becomes Python-like code without
-lifetimes, borrows, clones and unwraps). The rendering runs on the server, and repositories
-can tune it, partly override it, or replace it.
+Capisce Hub shows source files as readable pseudocode: Rust, Go, TypeScript, JavaScript,
+TSX/JSX and Svelte become short code without lifetimes, borrows, clones, unwraps, error plumbing
+and type noise. The rendering runs on the server, and repositories can tune it, partly override
+it, or replace it.
+
+## Flavors
+
+The same pseudocode can be written in three syntaxes, and each reader picks one during
+onboarding (it is stored on the user, `users.pseudocode_flavor`, and can be changed later):
+
+| Flavor | Reads like |
+| --- | --- |
+| `python` | `if order.shipped and not user.is_staff:` / `raise Error.Forbidden` |
+| `typescript` | `if (order.shipped && !user.is_staff) {` / `throw Error.Forbidden` |
+| `php` | `if ($order->shipped && !$user->is_staff) {` / `throw Error::Forbidden;` |
+
+A flavor applies to every language. Presets describe what the code does (a call, a loop, an
+early return) and call the flavor module (`resources/transforms/flavor.ts`) to write it: `F.block`,
+`F.if_chain`, `F.declare`, `F.variable` (PHP adds `$`), `F.member` (`.` or `->`), `F.types.*` and
+so on. The flavor reaches a preset as the `flavor` option. The reader's flavor wins over one set in
+`.capisce/config.toml`, so a repository can't force one. Blob requests take `&flavor=`; without it
+the signed-in user's flavor applies, then `python`. Renders are cached per flavor.
 
 ## How it runs
 
@@ -27,8 +46,8 @@ A ~1,000-line Rust file renders in about 50 ms, including runtime startup.
 
 ## Configuring a repository
 
-Files that match no rule use the built-in preset for their language, so `.rs` files get
-pseudocode with no configuration.
+Files that match no rule use the built-in preset for their language, so `.rs`, `.go`, `.ts`,
+`.tsx`, `.js`, `.jsx` and `.svelte` files get pseudocode with no configuration.
 
 ```toml
 # .capisce/config.toml
@@ -51,6 +70,42 @@ options = { width = 100 }       # overrides the script's own options
 | `width` | `80` | Line width before calls, lists and signatures wrap. |
 | `parameter_types` | `true` | `false` shows `fn add(left, right)` instead of `fn add(left: int, right: int)`. |
 | `drop_methods` | `[]` | Extra zero-argument methods to hide as noise, on top of `clone`, `unwrap`, `into`, `as_ref`, ... |
+| `flavor` | the reader's | `python`, `typescript` or `php`. Set by Capisce Hub from the reader's choice. |
+
+### `go` preset
+
+`.go` files get the `go` preset. It takes `width`, `parameter_types` and `flavor` like the
+`rust` preset, and reads Go the way the `rust` preset reads Rust:
+
+- Error plumbing goes away. `x, err := f()` followed by `if err != nil { return ..., err }`
+  (a wrapped `fmt.Errorf("...: %w", err)`, `panic(err)` and `t.Fatal(err)` count too) reads as
+  `x = f()`. The same goes for `if err := f(); err != nil { return err }`. An error branch that
+  does anything else (logs, answers with a status, retries) stays as an `if`.
+- `return nil, ErrX` raises `ErrX`, `return value, nil` returns `value`, and a trailing `error`
+  leaves the signature (`(User, error)` shows as `User`).
+- Methods are grouped under their receiver type (`impl Service:`), with the receiver read as
+  `self`. Structs become classes (embedded fields as bases), interfaces become traits or
+  interfaces, and an `iota` block becomes an enum.
+- Imports are dropped from the output and listed in `uses` by package name, so `orders.Refund`
+  links. Package-qualified names use the flavor's module separator (`orders\Refund` in PHP).
+- Range loops guess from the key's name: `for i, v := range xs` iterates with an index
+  (`enumerate`), `for k, v := range m` iterates a map (`.items()`); PHP writes `$k => $v` either way.
+
+### `typescript` and `svelte` presets
+
+`.ts`, `.mts`, `.cts`, `.tsx`, `.jsx`, `.js`, `.mjs` and `.cjs` files get the `typescript` preset; each
+parses with its own grammar (JSX with the TSX grammar). Imports, casts (`as`, `satisfies`, `!`) and
+call-site type arguments are dropped; imports still fill `uses` (`'./config::load'`). `.map`/`.filter`
+chains read as comprehensions, `.some`/`.every` as `any`/`all`, `console.log` as `print`, and JSX
+stays as markup with its `{...}` expressions written in the flavor.
+
+`.svelte` files get the `svelte` preset: each `<script>` renders like a `.ts` file, the markup and
+`<style>` stay as written (with their own line numbers), and template tags (`{#if}`, `{#each}`,
+`{@const}`, `{expr}`) have their expressions written in the flavor.
+
+Both take `width` and `parameter_types` like the `rust` preset, and `flavor` (`python`, `typescript` or
+`php`). Handler overrides work the same way, keyed by tree-sitter-typescript node types
+(`statements.function_declaration`, `expressions.call_expression`, ...).
 
 ## Writing a script
 
@@ -135,13 +190,13 @@ output is shown as plain text, like before.
 
 The MCP endpoint (`POST /api/mcp`, OAuth sign-in) exposes the same pipeline to coding agents:
 
-- `transform_snippet`: `{ code, language? | path?, repository?, ref? }` renders a fragment (one
+- `transform_snippet`: `{ code, language? | path?, repository?, ref?, flavor? }` renders a fragment (one
   function, a few statements, an impl block, or a whole file). Fragments that do not parse at the
   top level are retried inside `fn __snippet() { ... }` and `impl __Snippet { ... }`. The parse
   with the fewest errors is kept, and the wrapper is stripped back out. With `repository`, that
   repository's rules, options and scripts apply. The result has `pseudocode` and a `line_map`
   (the source line of each pseudocode line).
-- `transform_file`: `{ repository, ref?, path }` returns the cached rendering of a repository
+- `transform_file`: `{ repository, ref?, path, flavor? }` returns the cached rendering of a repository
   file, with `line_map` and `items`.
 
 Both tools check repository access the same way the blob endpoint does.
@@ -153,7 +208,16 @@ The presets are TypeScript under `resources/transforms/`:
 - `tree.ts`: the `Node`/`Tree` view over the serialized tree (layout shared with `syntax.rs`).
 - `runtime.ts`: plugin resolution, option merging, snippet wrapping and result normalization.
 - `pretty_printer.ts`: the Doc printer.
+- `flavor.ts`: the three output syntaxes. A preset never writes flavor-specific text itself.
 - `rust/`: the Rust preset.
+- `go/`: the Go preset (tests in `tests/transforms_go.rs`).
+- `typescript/`: the TypeScript/JavaScript preset and the Svelte preset built on it (tests in
+  `tests/transforms_typescript.rs`).
+
+Work on a preset without rebuilding the server: `cargo build --example render` once, then
+`npm run build:transforms` and
+`CAPISCE_TRANSFORM_BUNDLE=$PWD/src/services/transforms/runtime.bundle.js target/debug/examples/render <file> [flavor] [preset]`
+(debug builds read the bundle from that path when it is set).
 
 After editing them, regenerate the bundle the server embeds and commit it:
 
@@ -166,12 +230,12 @@ The bundle's hash is part of every cache key, so deploying a new bundle invalida
 
 ## Adding a language
 
-1. Add the grammar crate to `Cargo.toml` (e.g. `tree-sitter-go`).
+1. Add the grammar crate to `Cargo.toml` (e.g. `tree-sitter-python`).
 2. Add a variant to `SyntaxLanguage` in `src/services/transforms/syntax.rs` with its name,
-   extension and grammar, and a `grammar_names` entry in `sandbox.rs`. Return `None` from
-   `default_preset` for now.
+   extensions and grammar. Return `None` from `default_preset` for now.
 3. Write a preset under `resources/transforms/<language>/` and export a `Preset`
-   (`name`, `language`, `defaults`, `transform`, optional `snippet_wrappers`).
+   (`name`, `language`, `defaults`, `transform`, optional `snippet_wrappers`). Call
+   `use_flavor(options.flavor)` first and write all output through `F`, so every flavor works.
 4. Register it in `resources/transforms/entry.ts`, return its name from `default_preset`, run
    `npm run build:transforms`, and add tests to `tests/transforms.rs`.
 

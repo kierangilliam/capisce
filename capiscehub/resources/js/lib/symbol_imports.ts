@@ -1,13 +1,14 @@
 // Finds where the names a Rust file imports are defined elsewhere in the repository, so a symbol popover can
 // show types and functions from files the pull request never touched. Only paths inside the same crate
-// (`crate::`, `super::`, `self::`) can be followed; anything from another crate stays unresolved.
+// (`crate::`, `super::`, `self::`) can be followed; anything from another crate stays unresolved. Other
+// languages yield no lookups, so their symbol links resolve within the changed files only.
 
-import type { RenderedFile, RustItem } from './rendered';
+import type { RenderedFile, RenderedItem } from './rendered';
 
 /** A name to look for, in the module at `root` + `modules` (a crate's `src/` directory and the module path under it). */
 export type ImportLookup = { root: string; modules: string[]; name: string };
 
-export type ResolvedImport = { path: string; rendered: RenderedFile; item: RustItem };
+export type ResolvedImport = { path: string; rendered: RenderedFile; item: RenderedItem };
 
 export type LoadRendered = (path: string) => Promise<RenderedFile | null>;
 

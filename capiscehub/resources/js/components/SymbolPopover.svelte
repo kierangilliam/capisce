@@ -67,7 +67,7 @@
                 {def.path}:{def.line}
             </button>
             <!-- eslint-disable-next-line svelte/no-at-html-tags -->
-            <pre class="symbol-code">{@html render_code(def.python)}</pre>
+            <pre class="symbol-code">{@html render_code(def.pseudocode)}</pre>
         </div>
     {/each}
 </div>

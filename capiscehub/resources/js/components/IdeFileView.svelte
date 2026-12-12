@@ -22,6 +22,7 @@
         private_threads_by_anchor,
         type CommentDestination,
     } from '@/lib/pr_comments';
+    import { source_language_label } from '@/lib/pseudocode';
     import { change_block_starts } from '@/lib/review_nav';
     import CommentChip from '@/components/CommentChip.svelte';
     import CommentComposer from '@/components/CommentComposer.svelte';
@@ -89,7 +90,7 @@
     } = $props();
 
     let hovered_item = $state<string | null>(null);
-    // Keyed by display line: several pseudocode lines can map to the same Rust line.
+    // Keyed by display line: several pseudocode lines can map to the same source line.
     let composing = $state<{ display_number: number; line: number } | null>(null);
     let can_start_comment = $derived(can_comment || can_comment_private);
     let chip = $state<CommentChipTarget | null>(null);
@@ -97,7 +98,8 @@
     let reply_text = $state('');
     let reply_saving = $state(false);
 
-    let using_pseudo = $derived(show_pseudocode && filename.endsWith('.rs') && new_rendered !== null);
+    let using_pseudo = $derived(show_pseudocode && new_rendered !== null);
+    let language = $derived(source_language_label(filename));
 
     let pinnable_items = $derived.by((): { map: Record<string, PinnableItem>; by_id: Map<number, string> } => {
         if (!using_pseudo || !new_rendered) return { map: {}, by_id: new Map() };
@@ -234,7 +236,7 @@
         return new Set(starts.map((index) => lines[index]!.display_number));
     });
 
-    // Threads on a Rust line show once, under the first (pseudocode) line that maps to it.
+    // Threads on a source line show once, under the first (pseudocode) line that maps to it.
     let thread_owner_lines = $derived(
         first_row_by_anchor(
             lines.map((line) => ({
@@ -311,7 +313,7 @@
         }
     }
 
-    function render_pin_rust(source: string): string {
+    function render_pin_source(source: string): string {
         return source
             .split('\n')
             .map((line) => highlight_line(line) || ' ')
@@ -395,7 +397,7 @@
                                         class="row-action pin-open"
                                         onclick={() => on_toggle_pin(line.starts!)}
                                     >
-                                        &lt;&gt; {is_pinned ? 'Hide Rust' : 'Show Rust'}
+                                        &lt;&gt; {is_pinned ? `Hide ${language}` : `Show ${language}`}
                                     </button>
                                 </span>
                             {/if}
@@ -475,7 +477,7 @@
                                     {/each}
                                     {#if show_composer && composing}
                                         <CommentComposer
-                                            label={composer_label({ side: 'RIGHT', line: composing.line }, using_pseudo)}
+                                            label={composer_label({ side: 'RIGHT', line: composing.line }, using_pseudo ? language : null)}
                                             can_agent={can_comment_private && Boolean(on_add_private_comment)}
                                             can_github={can_comment && Boolean(on_add_comment)}
                                             on_submit={submit_comment}
@@ -497,14 +499,14 @@
                 {@const pin_lines = item.source.split('\n')}
                 <div class="pin-panel">
                     <div class="pin-header">
-                        <span class="pin-label">Rust</span>
+                        <span class="pin-label">{language}</span>
                         <span class="pin-name">{item.kind} {item.name}</span>
                         <button type="button" class="pin-close" onclick={() => on_toggle_pin(item.key)}>×</button>
                     </div>
                     <div class="pin-source">
                         <pre class="pin-numbers">{pin_lines.map((_, i) => item.start_line + i).join('\n')}</pre>
                         <!-- eslint-disable-next-line svelte/no-at-html-tags -->
-                        <pre class="pin-code">{@html render_pin_rust(item.source)}</pre>
+                        <pre class="pin-code">{@html render_pin_source(item.source)}</pre>
                     </div>
                 </div>
             {/each}

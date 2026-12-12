@@ -8,6 +8,7 @@
     import MenuButton from '@/components/focus/MenuButton.svelte';
     import Spinner from '@/components/focus/Spinner.svelte';
     import IdeFileView from '@/components/IdeFileView.svelte';
+    import FlavorNotice from '@/components/FlavorNotice.svelte';
     import ImageLightbox from '@/components/ImageLightbox.svelte';
     import IdeOverlays from '@/components/IdeOverlays.svelte';
     import MergeButton from '@/components/MergeButton.svelte';
@@ -28,6 +29,7 @@
         type SymbolInfo,
     } from '@/lib/diff';
     import { build_file_tree, collect_dir_files, tree_file_order, type TreeFileItem } from '@/lib/file_tree';
+    import { flavor } from '@/lib/flavor.svelte';
     import { xsrf_headers } from '@/lib/http';
     import { zoomable_images } from '@/lib/lightbox.svelte';
     import { create_load_queue } from '@/lib/load_queue';
@@ -36,6 +38,18 @@
     import { render_github_html, render_markdown } from '@/lib/markdown';
     import { describe_staleness, fetch_merge_state, has_conflicts, same_stack, type Mergeability } from '@/lib/merge_state';
     import { line_snippet } from '@/lib/pr_comments';
+    import {
+        FLAVOR_BLURBS,
+        FLAVOR_LABELS,
+        FLAVORS,
+        github_blob_api_url,
+        has_pseudocode_extension,
+        offers_pseudocode,
+        parse_view_mode,
+        shared_language_label,
+        source_language_label,
+        type ViewMode,
+    } from '@/lib/pseudocode';
     import { empty_filter_message, load_pr_filter, save_pr_filter, type PrFilter } from '@/lib/pr_filter';
     import {
         adjacent_path,
@@ -65,6 +79,7 @@
         GitHubPullFile,
         MergeMethod,
         PullMergeState,
+        PseudocodeFlavor,
         PullStack,
         Repository,
         StackMerge,
@@ -88,6 +103,7 @@
         stack_merge = null,
         user,
         github_connected = true,
+        pseudocode_flavor = null,
     }: {
         repository: Repository;
         pull: GitHubPullDetail;
@@ -104,9 +120,11 @@
         stack_merge?: StackMerge | null;
         user?: User | null;
         github_connected?: boolean;
+        pseudocode_flavor?: PseudocodeFlavor | null;
     } = $props();
 
-    type Language = 'python' | 'rust';
+    $effect.pre(() => flavor.init(pseudocode_flavor, Boolean(user)));
+
     type SavedPosition = { path: string; offset: number; head_sha: string };
 
     const OVERVIEW_TAB = '__overview__';
@@ -162,7 +180,7 @@
     // Closing or reopening on GitHub: shown as a status pill until the page reloads with the new state.
     let state_change = $state<{ target: 'open' | 'closed'; error?: string } | null>(null);
     let ide_mode = $state(read_ls<boolean>('capisce:pr:ide-mode', false));
-    let global_language = $state<Language>(read_ls<Language>('capisce:pr:language', 'python'));
+    let global_mode = $state<ViewMode>(parse_view_mode(read_ls<unknown>('capisce:pr:language', null)) ?? 'pseudocode');
     let chosen_layout = $state<DiffLayout>(read_ls<DiffLayout>('capisce:pr:layout', 'split'));
     let sidebar_open = $state(read_ls<boolean>('capisce:pr:sidebar', true));
     let drawer_open = $state(false);
@@ -194,7 +212,7 @@
     let tab_state = $state<TabState>({ tabs: [OVERVIEW_TAB], active: OVERVIEW_TAB });
     let viewed = $state<Record<string, boolean>>({});
     let flagged = $state<Record<string, boolean>>({});
-    let file_languages = $state<Record<string, Language>>({});
+    let file_modes = $state<Record<string, ViewMode>>({});
     let manual_expanded = $state<Record<string, boolean>>({});
     let full_file_mode = $state<Record<string, boolean>>({});
     let all_changes_mode = $state<Record<string, boolean>>({});
@@ -232,9 +250,9 @@
 
     // Raw file cache: `${sha}:${path}` -> string
     let blob_cache = $state<Record<string, string>>({});
-    // Rendered pseudocode cache: `${sha}:${path}` -> RenderedFile
-    let rendered_cache = $state<Record<string, RenderedFile>>({});
-    // Why the server could not render pseudocode: `${sha}:${path}` -> first line of the error
+    // Rendered pseudocode cache: `${flavor}:${sha}:${path}` -> RenderedFile, or null when the server rendered none
+    let rendered_cache = $state<Record<string, RenderedFile | null>>({});
+    // Why the server could not render pseudocode: `${flavor}:${sha}:${path}` -> first line of the error
     let transform_errors = $state<Record<string, string>>({});
     let loading_files = $state<Record<string, boolean>>({});
     const in_flight_loads = new Set<string>();
@@ -255,33 +273,75 @@
     let folder_storage_key = $derived(`capisce:pr-folders:${pr_key}`);
 
     let all_paths = $derived(files.map((file) => file.filename));
-    let has_rust = $derived(files.some((file) => file.filename.endsWith('.rs')));
     let effective_layout = $derived<DiffLayout>(narrow ? 'unified' : chosen_layout);
+
+    function render_key(sha: string, path: string, in_flavor: PseudocodeFlavor = flavor.current): string {
+        return `${in_flavor}:${sha}:${path}`;
+    }
+
+    // Whether a file's render (or its absence) is known for the current flavor. A file with no preset
+    // renders nothing in any flavor, so one flavor's answer covers the others.
+    function render_known(sha: string, path: string): boolean {
+        if (!has_pseudocode_extension(path) || render_key(sha, path) in rendered_cache) return true;
+        return FLAVORS.some((other) => {
+            const key = render_key(sha, path, other);
+            return key in rendered_cache && rendered_cache[key] === null && !transform_errors[key];
+        });
+    }
+
+    // The current flavor's pseudocode; while it loads after a switch, the last flavor's stays on screen.
+    function rendered_for(sha: string, path: string): RenderedFile | null {
+        for (const candidate of [flavor.current, ...FLAVORS]) {
+            const key = render_key(sha, path, candidate);
+            if (key in rendered_cache) return rendered_cache[key] ?? null;
+        }
+        return null;
+    }
+
+    /** Whether the server renders this file as pseudocode, going by the extension until a blob says. */
+    function file_has_pseudocode(file: GitHubPullFile): boolean {
+        if (!has_pseudocode_extension(file.filename)) return false;
+        const [sha, path] =
+            file.status === 'removed' ? [pull.base_sha, file.previous_filename ?? file.filename] : [pull.head_sha, file.filename];
+        for (const candidate of [flavor.current, ...FLAVORS]) {
+            const key = render_key(sha, path, candidate);
+            if (key in rendered_cache) {
+                return offers_pseudocode(file.filename, { rendered: rendered_cache[key], transform_error: transform_errors[key] });
+            }
+        }
+        return true;
+    }
+
+    let pseudocode_files = $derived(files.filter(file_has_pseudocode));
+    let source_label = $derived(shared_language_label(pseudocode_files.map((file) => file.filename)));
 
     async function fetch_blob_raw(git_ref: string, path: string): Promise<string> {
         const key = `${git_ref}:${path}`;
-        if (blob_cache[key] !== undefined) return blob_cache[key]!;
-        const response = await fetch(
-            `/api/github/${encodeURIComponent(repository.owner)}/${encodeURIComponent(repository.name)}/blob?git_ref=${encodeURIComponent(git_ref)}&path=${encodeURIComponent(path)}`,
-        );
-        if (response.status === 404) blob_cache = { ...blob_cache, [key]: '' };
+        if (blob_cache[key] !== undefined && render_known(git_ref, path)) return blob_cache[key]!;
+        const in_flavor = flavor.current;
+        const response = await fetch(github_blob_api_url(repository.owner, repository.name, git_ref, path, in_flavor));
+        if (response.status === 404) {
+            blob_cache = { ...blob_cache, [key]: '' };
+            rendered_cache = { ...rendered_cache, [render_key(git_ref, path, in_flavor)]: null };
+        }
         if (!response.ok) return '';
         const data = (await response.json()) as BlobResponse;
+        const rendered = render_key(git_ref, path, in_flavor);
         blob_cache = { ...blob_cache, [key]: data.raw };
-        if (data.rendered) rendered_cache = { ...rendered_cache, [key]: data.rendered };
+        rendered_cache = { ...rendered_cache, [rendered]: data.rendered ?? null };
         if (data.transform_error) {
-            transform_errors = { ...transform_errors, [key]: data.transform_error.split('\n')[0]!.trim() };
+            transform_errors = { ...transform_errors, [rendered]: data.transform_error.split('\n')[0]!.trim() };
         }
         return data.raw;
     }
 
-    // A Rust file shown as pseudocode falls back to Rust when either side failed to render; say why.
+    // A file shown as pseudocode falls back to its source when either side failed to render; say why.
     function pseudocode_error(file: GitHubPullFile, base_sha = pull.base_sha): string | null {
-        if (!file.filename.endsWith('.rs') || file_language(file.filename) !== 'python') return null;
+        if (!has_pseudocode_extension(file.filename) || file_mode(file.filename) !== 'pseudocode') return null;
         const base_path = base_sha === pull.base_sha ? (file.previous_filename ?? file.filename) : file.filename;
-        const head_error = file.status === 'removed' ? undefined : transform_errors[`${pull.head_sha}:${file.filename}`];
+        const head_error = file.status === 'removed' ? undefined : transform_errors[render_key(pull.head_sha, file.filename)];
         const base_override = base_sha === pull.base_sha ? undefined : base_sha;
-        const base_error = !has_base(file, base_override) ? undefined : transform_errors[`${base_sha}:${base_path}`];
+        const base_error = !has_base(file, base_override) ? undefined : transform_errors[render_key(base_sha, base_path)];
         return head_error ?? base_error ?? null;
     }
 
@@ -318,12 +378,16 @@
     }
 
     function file_load_key(file: GitHubPullFile, base_override?: string): string {
-        return `${base_override ?? pull.base_sha}:${pull.head_sha}:${file.filename}`;
+        return `${flavor.current}:${base_override ?? pull.base_sha}:${pull.head_sha}:${file.filename}`;
+    }
+
+    function blob_loaded(sha: string, path: string): boolean {
+        return blob_cache[`${sha}:${path}`] !== undefined && render_known(sha, path);
     }
 
     function needs_load(file: GitHubPullFile, base_override?: string): boolean {
-        // The blob response carries the server-rendered pseudocode, so the raw blobs are all a file needs.
-        return file_blobs(file, base_override).some((blob) => blob_cache[`${blob.sha}:${blob.path}`] === undefined);
+        // The blob response carries the server-rendered pseudocode, so the blobs are all a file needs.
+        return file_blobs(file, base_override).some((blob) => !blob_loaded(blob.sha, blob.path));
     }
 
     async function ensure_file_loaded(file: GitHubPullFile, base_override?: string) {
@@ -343,8 +407,12 @@
         }
     }
 
-    function file_language(path: string): Language {
-        return file_languages[path] ?? global_language;
+    function file_mode(path: string): ViewMode {
+        return file_modes[path] ?? global_mode;
+    }
+
+    function toggle_file_mode(path: string) {
+        file_modes = { ...file_modes, [path]: file_mode(path) === 'pseudocode' ? 'source' : 'pseudocode' };
     }
 
     function is_file_expanded(path: string): boolean {
@@ -369,12 +437,11 @@
     function diff_side(sha: string, path: string, pseudocode: boolean): DiffSide | null {
         const raw = blob_cache[`${sha}:${path}`];
         if (raw === undefined) return null;
-        return { raw, rendered: pseudocode && raw ? (rendered_cache[`${sha}:${path}`] ?? null) : null };
+        return { raw, rendered: pseudocode && raw ? (rendered_cache[render_key(sha, path)] ?? null) : null };
     }
 
     function built_diff_for(file: GitHubPullFile): BuiltFileDiff {
-        const lang = file_language(file.filename);
-        const is_rs = file.filename.endsWith('.rs');
+        const wants_pseudocode = has_pseudocode_extension(file.filename) && file_mode(file.filename) === 'pseudocode';
         const full = Boolean(full_file_mode[file.filename]);
         const since_sha = since_viewed_sha(file.filename);
         const base_sha = since_sha ?? pull.base_sha;
@@ -384,30 +451,30 @@
         const head_raw = file.status === 'removed' ? '' : blob_cache[`${pull.head_sha}:${file.filename}`];
         const viewed_base_sha = since_viewed_base_sha(file);
         const pr_base_path = file.previous_filename ?? file.filename;
-        const old_base = viewed_base_sha ? diff_side(viewed_base_sha, pr_base_path, is_rs && lang === 'python') : null;
-        const new_base = viewed_base_sha ? diff_side(pull.base_sha, pr_base_path, is_rs && lang === 'python') : null;
+        const old_base = viewed_base_sha ? diff_side(viewed_base_sha, pr_base_path, wants_pseudocode) : null;
+        const new_base = viewed_base_sha ? diff_side(pull.base_sha, pr_base_path, wants_pseudocode) : null;
         const have_rebase_blobs = !viewed_base_sha || Boolean(old_base && new_base);
         const have_blobs = base_raw !== undefined && head_raw !== undefined && have_rebase_blobs;
 
-        if (have_blobs && (full || since_sha || (is_rs && lang === 'python'))) {
-            const old_rendered =
-                is_rs && lang === 'python' && base_raw
-                    ? (rendered_cache[`${base_sha}:${base_path}`] ?? null)
-                    : null;
-            const new_rendered =
-                is_rs && lang === 'python' && head_raw
-                    ? (rendered_cache[`${pull.head_sha}:${file.filename}`] ?? null)
-                    : null;
+        // Both sides in one flavor: while a new flavor loads, the last one both sides have stays on screen.
+        const old_key = wants_pseudocode && base_raw ? (shown: PseudocodeFlavor) => render_key(base_sha, base_path, shown) : null;
+        const new_key = wants_pseudocode && head_raw ? (shown: PseudocodeFlavor) => render_key(pull.head_sha, file.filename, shown) : null;
+        const shown = [flavor.current, ...FLAVORS].find(
+            (candidate) => (!old_key || old_key(candidate) in rendered_cache) && (!new_key || new_key(candidate) in rendered_cache),
+        );
+        const old_rendered = old_key && shown ? (rendered_cache[old_key(shown)] ?? null) : null;
+        const new_rendered = new_key && shown ? (rendered_cache[new_key(shown)] ?? null) : null;
+        if (have_blobs && (full || since_sha || old_rendered || new_rendered)) {
             const rebase = old_base?.raw && new_base?.raw ? { old_base, new_base } : null;
             const rich = build_rich_diff({ filename: file.filename, base_raw, head_raw, old_rendered, new_rendered, rebase, full });
-            // Changes the pseudocode omits (e.g. `mod`/`use` lines) leave its diff empty; show the Rust diff instead.
+            // Changes the pseudocode omits (e.g. `mod`/`use` lines) leave its diff empty; show the source diff instead.
             if (rich.pseudocode && rich.hunks.length === 0 && since_sha) {
-                const rust_rebase = rebase && {
+                const source_rebase = rebase && {
                     old_base: { raw: rebase.old_base.raw, rendered: null },
                     new_base: { raw: rebase.new_base.raw, rendered: null },
                 };
-                const rust = build_rich_diff({ filename: file.filename, base_raw, head_raw, rebase: rust_rebase, full });
-                return { ...rust, pseudocode_unchanged: rust.hunks.length > 0 };
+                const source = build_rich_diff({ filename: file.filename, base_raw, head_raw, rebase: source_rebase, full });
+                return { ...source, pseudocode_unchanged: source.hunks.length > 0 };
             }
             if (rich.pseudocode && rich.hunks.length === 0 && file.patch) {
                 return { hunks: parse_patch_to_hunks(file.patch), items: {}, pseudocode_unchanged: true };
@@ -422,21 +489,22 @@
     }
 
     let head_rendered_map = $derived.by(() => {
-        const prefix = `${pull.head_sha}:`;
+        const prefix = render_key(pull.head_sha, '');
         const map: Record<string, RenderedFile> = {};
         for (const [k, v] of Object.entries(rendered_cache)) {
-            if (k.startsWith(prefix)) map[k.slice(prefix.length)] = v;
+            if (v && k.startsWith(prefix)) map[k.slice(prefix.length)] = v;
         }
         return map;
     });
 
     // Definitions of names the changed files import from files the pull request leaves alone.
-    let imported_definitions = $state<{ sha: string; name: string; def: SymbolDefinition }[]>([]);
+    let imported_definitions = $state<{ key: string; name: string; def: SymbolDefinition }[]>([]);
 
     let symbols = $derived.by(() => {
         const index = build_symbol_index(head_rendered_map, repository.owner, repository.name, pull.head_sha);
-        for (const { sha, name, def } of imported_definitions) {
-            if (sha === pull.head_sha) add_symbol_definition(index, name, def);
+        const key = render_key(pull.head_sha, '');
+        for (const entry of imported_definitions) {
+            if (entry.key === key) add_symbol_definition(index, entry.name, entry.def);
         }
         return index;
     });
@@ -487,7 +555,7 @@
             if (!is_file_expanded(file.filename)) return;
             const since_sha = since_viewed_sha(file.filename);
             if (
-                (file.filename.endsWith('.rs') && file_language(file.filename) === 'python') ||
+                (has_pseudocode_extension(file.filename) && file_mode(file.filename) === 'pseudocode') ||
                 full_file_mode[file.filename] ||
                 since_sha
             ) {
@@ -501,6 +569,8 @@
     // arriving blobs don't re-run this...
     $effect(() => {
         const wanted = wanted_loads();
+        // A flavor switch re-queues the same files: their keys include the flavor.
+        void flavor.current;
         untrack(() => {
             for (const { file, base_override, index } of wanted) {
                 if (!needs_load(file, base_override)) continue;
@@ -517,15 +587,13 @@
     const import_renders = new Map<string, Promise<RenderedFile | null>>();
     const scanned_for_imports = new Set<string>();
 
-    function load_import_render(sha: string, path: string): Promise<RenderedFile | null> {
-        const key = `${sha}:${path}`;
+    function load_import_render(sha: string, path: string, in_flavor: PseudocodeFlavor): Promise<RenderedFile | null> {
+        const key = render_key(sha, path, in_flavor);
         const loaded = rendered_cache[key];
         if (loaded) return Promise.resolve(loaded);
         let pending = import_renders.get(key);
         if (!pending) {
-            pending = fetch(
-                `/api/github/${encodeURIComponent(repository.owner)}/${encodeURIComponent(repository.name)}/blob?git_ref=${encodeURIComponent(sha)}&path=${encodeURIComponent(path)}`,
-            )
+            pending = fetch(github_blob_api_url(repository.owner, repository.name, sha, path, in_flavor))
                 .then(async (response) => (response.ok ? ((await response.json()) as BlobResponse).rendered ?? null : null))
                 .catch(() => null);
             import_renders.set(key, pending);
@@ -533,21 +601,23 @@
         return pending;
     }
 
-    // Once a changed Rust file renders, look up the in-crate names it imports in the background, so hovering
-    // them shows their definitions too.
+    // Once a changed file renders, look up the names it imports from elsewhere in the repository in the
+    // background, so hovering them shows their definitions too (only Rust's in-crate paths resolve today).
     $effect(() => {
         const map = head_rendered_map;
         const sha = pull.head_sha;
+        const in_flavor = flavor.current;
+        const scope = render_key(sha, '', in_flavor);
         untrack(() => {
             for (const [path, rendered] of Object.entries(map)) {
-                if (scanned_for_imports.has(`${sha}:${path}`)) continue;
-                scanned_for_imports.add(`${sha}:${path}`);
+                if (scanned_for_imports.has(`${scope}${path}`)) continue;
+                scanned_for_imports.add(`${scope}${path}`);
                 for (const lookup of import_lookups(path, rendered)) {
-                    const key = `import:${sha}:${lookup_key(lookup)}`;
+                    const key = `import:${scope}${lookup_key(lookup)}`;
                     if (scanned_for_imports.has(key)) continue;
                     scanned_for_imports.add(key);
                     load_queue.want(key, LOAD_IDLE_TIER * LOAD_TIER_SPAN, async () => {
-                        const found = await resolve_import(lookup, (file) => load_import_render(sha, file));
+                        const found = await resolve_import(lookup, (file) => load_import_render(sha, file, in_flavor));
                         if (!found) return;
                         const def = symbol_definition(
                             found.path,
@@ -557,7 +627,7 @@
                             repository.name,
                             sha,
                         );
-                        if (def) imported_definitions = [...imported_definitions, { sha, name: lookup.name, def }];
+                        if (def) imported_definitions = [...imported_definitions, { key: scope, name: lookup.name, def }];
                     });
                 }
             }
@@ -1043,22 +1113,27 @@
         }
     }
 
-    function set_global_lang(lang: Language) {
-        global_language = lang;
-        file_languages = {};
-        write_ls('capisce:pr:language', lang);
+    function set_global_mode(mode: ViewMode) {
+        global_mode = mode;
+        file_modes = {};
+        write_ls('capisce:pr:language', mode);
     }
 
     function toggle_pseudocode(): boolean {
         if (ide_mode) {
-            if (!active_file?.filename.endsWith('.rs')) return false;
-            const path = active_file.filename;
-            file_languages = { ...file_languages, [path]: file_language(path) === 'python' ? 'rust' : 'python' };
+            if (!active_file || !file_has_pseudocode(active_file)) return false;
+            toggle_file_mode(active_file.filename);
             return true;
         }
-        if (!has_rust) return false;
-        set_global_lang(global_language === 'python' ? 'rust' : 'python');
+        if (pseudocode_files.length === 0) return false;
+        set_global_mode(global_mode === 'pseudocode' ? 'source' : 'pseudocode');
         return true;
+    }
+
+    // Picking a flavor means wanting to read pseudocode, so it leaves an all-source view.
+    function choose_flavor(next: PseudocodeFlavor) {
+        if (global_mode === 'source') set_global_mode('pseudocode');
+        void flavor.choose(next);
     }
 
     function set_layout_mode(layout: DiffLayout) {
@@ -1122,14 +1197,26 @@
                     { label: 'All files', sub: 'Every change in one scroll', selected: !ide_mode, run: () => ide_mode && toggle_ide_mode() },
                 ],
             },
-            has_rust && {
-                label: 'Show Rust as',
+            pseudocode_files.length > 0 && {
+                label: source_label === 'Source' ? 'Show code as' : `Show ${source_label} as`,
                 icon: 'code',
-                value: global_language === 'python' ? 'Pseudocode' : 'Rust',
+                value: global_mode === 'pseudocode' ? 'Pseudocode' : source_label,
                 choices: [
-                    { label: 'Pseudocode', selected: global_language === 'python', run: () => set_global_lang('python') },
-                    { label: 'Rust', selected: global_language === 'rust', run: () => set_global_lang('rust') },
+                    { label: 'Pseudocode', selected: global_mode === 'pseudocode', run: () => set_global_mode('pseudocode') },
+                    { label: source_label, selected: global_mode === 'source', run: () => set_global_mode('source') },
                 ],
+            },
+            pseudocode_files.length > 0 && {
+                label: 'Pseudocode flavor',
+                icon: 'type',
+                value: flavor.saving ? `${FLAVOR_LABELS[flavor.current]}…` : FLAVOR_LABELS[flavor.current],
+                choices_caption: user ? 'Saved to your account' : 'Saved in this browser',
+                choices: FLAVORS.map((choice) => ({
+                    label: FLAVOR_LABELS[choice],
+                    sub: FLAVOR_BLURBS[choice],
+                    selected: flavor.current === choice,
+                    run: () => choose_flavor(choice),
+                })),
             },
             !narrow &&
                 !ide_mode && {
@@ -1184,7 +1271,8 @@
     let current_file = $derived(current_path ? files.find((file) => file.filename === current_path) : undefined);
 
     function entries_for_file(file: (typeof files)[number], caption = true): MenuEntry[] {
-        const lang = file_language(file.filename);
+        const mode = file_mode(file.filename);
+        const language = source_language_label(file.filename);
         const file_pins = pins[file.filename] ?? [];
         return tidy_menu([
             caption && { kind: 'caption', label: 'This file' },
@@ -1195,14 +1283,14 @@
                 run: () => toggle_flag(file.filename),
             },
             { label: 'Copy path', icon: 'copy', run: () => void copy_file_path(file.filename) },
-            file.filename.endsWith('.rs') && {
+            file_has_pseudocode(file) && {
                 label: 'Show as',
                 icon: 'code',
                 hint: shortcut_label('mod+.'),
-                value: lang === 'python' ? 'Pseudocode' : 'Rust',
+                value: mode === 'pseudocode' ? 'Pseudocode' : language,
                 choices: [
-                    { label: 'Pseudocode', selected: lang === 'python', run: () => (file_languages = { ...file_languages, [file.filename]: 'python' }) },
-                    { label: 'Rust', selected: lang === 'rust', run: () => (file_languages = { ...file_languages, [file.filename]: 'rust' }) },
+                    { label: 'Pseudocode', selected: mode === 'pseudocode', run: () => (file_modes = { ...file_modes, [file.filename]: 'pseudocode' }) },
+                    { label: language, selected: mode === 'source', run: () => (file_modes = { ...file_modes, [file.filename]: 'source' }) },
                 ],
             },
             !ide_mode && {
@@ -1211,7 +1299,7 @@
                 run: () => toggle_full_file(file.filename),
             },
             file_pins.length > 0 && {
-                label: `Close pinned Rust (${file_pins.length})`,
+                label: `Close pinned ${language} (${file_pins.length})`,
                 icon: 'x',
                 run: () => clear_pins_for(file.filename),
             },
@@ -1583,7 +1671,7 @@
 
     // Keyboard navigation (All files and IDE): j/k next/prev file, Shift+J/K next/prev change block,
     // v (toggle the focused file viewed / mark the focused block's file viewed), Cmd/Ctrl+Z (undo viewed
-    // changes), Cmd/Ctrl+W or Alt+W (close active file tab in IDE mode), Cmd/Ctrl+. (Pseudocode / Rust).
+    // changes), Cmd/Ctrl+W or Alt+W (close active file tab in IDE mode), Cmd/Ctrl+. (pseudocode / source).
     function set_review_focus(next: typeof review_focus) {
         if (review_focus?.kind === 'block') review_focus.el.classList.remove('nav-focus');
         if (next?.kind === 'block') next.el.classList.add('nav-focus');
@@ -2235,11 +2323,12 @@
             {#if active_file}
                 {@const is_viewed = Boolean(viewed[active_file.filename])}
                 {@const is_context = active_file.status === CONTEXT_STATUS}
-                {@const lang = file_language(active_file.filename)}
+                {@const mode = file_mode(active_file.filename)}
+                {@const language = source_language_label(active_file.filename)}
                 {@const base_path = active_file.previous_filename ?? active_file.filename}
                 {@const head_raw = active_file.status === 'removed' ? '' : (blob_cache[`${pull.head_sha}:${active_file.filename}`] ?? '')}
                 {@const base_raw = is_context ? head_raw : active_file.status === 'added' ? '' : (blob_cache[`${pull.base_sha}:${base_path}`] ?? '')}
-                {@const new_rendered = rendered_cache[`${pull.head_sha}:${active_file.filename}`] ?? null}
+                {@const new_rendered = rendered_for(pull.head_sha, active_file.filename)}
                 <div class="file-header ide-file-header" class:compact>
                     {#if is_context}
                         <span class="context-badge" title="This file isn't part of the pull request">Not in this PR</span>
@@ -2264,18 +2353,14 @@
                     >
                         {copied_path === active_file.filename ? '✓' : '⧉'}
                     </button>
-                    {#if active_file.filename.endsWith('.rs')}
+                    {#if file_has_pseudocode(active_file)}
                         <button
                             type="button"
                             class="lang-chip"
-                            title="Switch Pseudocode / Rust ({shortcut_label('mod+.')})"
-                            onclick={() =>
-                                (file_languages = {
-                                    ...file_languages,
-                                    [active_file.filename]: lang === 'python' ? 'rust' : 'python',
-                                })}
+                            title="Switch Pseudocode / {language} ({shortcut_label('mod+.')})"
+                            onclick={() => toggle_file_mode(active_file.filename)}
                         >
-                            {lang === 'python' ? 'Pseudocode' : 'Rust'}
+                            {mode === 'pseudocode' ? 'Pseudocode' : language}
                             <ShortcutHint combo="mod+." placement="bottom" />
                         </button>
                     {/if}
@@ -2324,16 +2409,16 @@
                         {@const transform_error = pseudocode_error(active_file)}
                         {#if transform_error}
                             <p class="since-banner transform-error" title={transform_error}>
-                                Couldn't render pseudocode: {transform_error}. Showing Rust.
+                                Couldn't render pseudocode: {transform_error}. Showing {language}.
                             </p>
                         {/if}
                         <IdeFileView
                             filename={active_file.filename}
                             {base_raw}
                             {head_raw}
-                            old_rendered={is_context ? new_rendered : (rendered_cache[`${pull.base_sha}:${base_path}`] ?? null)}
+                            old_rendered={is_context ? new_rendered : rendered_for(pull.base_sha, base_path)}
                             {new_rendered}
-                            show_pseudocode={lang === 'python'}
+                            show_pseudocode={mode === 'pseudocode'}
                             {symbols}
                             pins={pins[active_file.filename] ?? []}
                             comments={comments_by_path.get(active_file.filename) ?? []}
@@ -2433,7 +2518,8 @@
                     {#each filtered_files as file (file.filename)}
                         {@const is_viewed = Boolean(viewed[file.filename])}
                         {@const expanded = is_file_expanded(file.filename)}
-                        {@const lang = file_language(file.filename)}
+                        {@const mode = file_mode(file.filename)}
+                        {@const language = source_language_label(file.filename)}
                         {@const full = Boolean(full_file_mode[file.filename])}
                         {@const since_sha = changed_since[file.filename]}
                         {@const since_active = Boolean(since_sha && !all_changes_mode[file.filename])}
@@ -2480,22 +2566,18 @@
                                 >
                                     {full ? '⇳' : '⇕'}
                                 </button>
-                                {#if file.filename.endsWith('.rs')}
+                                {#if file_has_pseudocode(file)}
                                     <button
                                         type="button"
                                         class="lang-chip"
-                                        title="Switch Pseudocode / Rust for this file"
-                                        onclick={() =>
-                                            (file_languages = {
-                                                ...file_languages,
-                                                [file.filename]: lang === 'python' ? 'rust' : 'python',
-                                            })}
+                                        title="Switch Pseudocode / {language} for this file"
+                                        onclick={() => toggle_file_mode(file.filename)}
                                     >
-                                        {loading_files[file.filename] && lang === 'python'
+                                        {loading_files[file.filename] && mode === 'pseudocode'
                                             ? 'Pseudocode…'
-                                            : lang === 'python'
+                                            : mode === 'pseudocode'
                                               ? 'Pseudocode'
-                                              : 'Rust'}
+                                              : language}
                                         {#if file.filename === active_scroll_file}
                                             <ShortcutHint combo="mod+." placement="bottom" />
                                         {/if}
@@ -2563,12 +2645,12 @@
                                     <div class="diff-body" data-pseudocode={built.pseudocode ? 'true' : undefined}>
                                         {#if transform_error}
                                             <p class="since-banner transform-error" title={transform_error}>
-                                                Couldn't render pseudocode: {transform_error}. Showing the Rust diff.
+                                                Couldn't render pseudocode: {transform_error}. Showing the {language} diff.
                                             </p>
                                         {/if}
                                         {#if built.pseudocode_unchanged}
                                             <p class="since-banner">
-                                                The pseudocode is unchanged; these changes only affect lines it leaves out. Showing the Rust diff.
+                                                The pseudocode is unchanged; these changes only affect lines it leaves out. Showing the {language} diff.
                                             </p>
                                         {/if}
                                         {#if since_active && since_sha && built.hunks.length === 0}
@@ -2668,6 +2750,7 @@
 {/if}
 
 <ImageLightbox />
+<FlavorNotice />
 
 {#if hovered_symbol}
     <SymbolPopover

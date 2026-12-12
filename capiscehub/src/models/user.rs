@@ -18,6 +18,8 @@ pub struct User {
     pub provider_id: Option<String>,
     pub github_login: Option<String>,
     pub avatar_url: Option<String>,
+    /// `python`, `typescript` or `php`; None until chosen during onboarding.
+    pub pseudocode_flavor: Option<String>,
     #[serde(skip)]
     pub github_token: Option<Encrypted<Token>>,
     #[serde(skip)]
@@ -38,7 +40,13 @@ impl UserFactory {
             provider: Some(Provider::GITHUB),
             provider_id: Some(fake.uuid().to_string()),
             github_login: Some(fake.user_name()),
+            pseudocode_flavor: Some("python".to_string()),
         })
+    }
+
+    /// A user who signed up but has not picked a pseudocode flavor yet.
+    pub fn not_onboarded(self) -> Self {
+        self.state(|user, _| user.pseudocode_flavor(None::<String>))
     }
 
     pub fn unverified(self) -> Self {

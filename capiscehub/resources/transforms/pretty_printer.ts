@@ -53,7 +53,7 @@ export function item_edge(id: number, edge: 'start' | 'end'): Doc {
 }
 
 export function type_ref(text: string, written_path: string, ref_kind: RefKind = 'type'): Doc {
-    const name = text.split('.').at(-1) ?? text;
+    const name = text.split(/\.|::|\\/).at(-1) ?? text;
     return { kind: 'type_ref', text, name, written_path, ref_kind };
 }
 

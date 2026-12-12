@@ -1,5 +1,5 @@
 import { createTwoFilesPatch, diffArrays, diffLines, diffWordsWithSpace } from 'diff';
-import type { PrintedLine, RefKind, RenderedFile, RustItem } from './rendered';
+import type { PrintedLine, RefKind, RenderedFile, RenderedItem } from './rendered';
 
 export type DiffLine = {
     kind: 'hunk' | 'add' | 'del' | 'context';
@@ -42,7 +42,7 @@ export type PinnableItem = {
 export type SymbolDefinition = {
     path: string;
     line: number;
-    python: string;
+    pseudocode: string;
     github_url: string;
 };
 
@@ -267,14 +267,14 @@ function line_changes(from: string[], changed: string[]): LineChange[] {
 function build_pinnable_items(
     prefix: 'old' | 'new',
     raw_source: string,
-    rust_items: RustItem[],
+    source_items: RenderedItem[],
 ): { map: Record<string, PinnableItem>; by_id: Map<number, string> } {
     const raw_lines = raw_source.split('\n');
     const by_id = new Map<number, string>();
     const map: Record<string, PinnableItem> = {};
     const counts = new Map<string, number>();
 
-    for (const item of rust_items) {
+    for (const item of source_items) {
         const base_key = `${prefix}:${item.kind} ${item.name}`;
         const n = counts.get(base_key) ?? 0;
         counts.set(base_key, n + 1);
@@ -282,7 +282,7 @@ function build_pinnable_items(
         by_id.set(item.id, key);
     }
 
-    for (const item of rust_items) {
+    for (const item of source_items) {
         const key = by_id.get(item.id)!;
         const parent = item.parent !== null ? (by_id.get(item.parent) ?? null) : null;
         const slice = raw_lines.slice(Math.max(0, item.start_line - 1), item.end_line).join('\n');
@@ -529,7 +529,7 @@ export function build_symbol_index(
 export function symbol_definition(
     path: string,
     rendered: RenderedFile,
-    item: RustItem,
+    item: RenderedItem,
     owner: string,
     name: string,
     head_sha: string,
@@ -542,7 +542,7 @@ export function symbol_definition(
     return {
         path,
         line: item.start_line,
-        python: snippet_lines.join('\n'),
+        pseudocode: snippet_lines.join('\n'),
         github_url: `https://github.com/${owner}/${name}/blob/${head_sha}/${path}#L${item.start_line}`,
     };
 }

@@ -3,7 +3,6 @@ import type { RenderedFile, RenderedItem } from '../types';
 import {
     bracketed,
     concat,
-    ends_with_brackets,
     type Doc,
     flat_text,
     flat,
@@ -20,6 +19,32 @@ import {
     suffix,
     type_ref,
 } from '../pretty_printer';
+import {
+    ADD,
+    AND,
+    argument_list,
+    type Arm,
+    ATOM,
+    atom,
+    BIT_AND,
+    BIT_OR,
+    BIT_XOR,
+    type Branch,
+    COMPARE,
+    type Expr as FlavorExpr,
+    DEFAULT_FLAVOR,
+    F,
+    type FlavorName,
+    type FormatPart,
+    LAMBDA,
+    MULTIPLY,
+    OR,
+    SHIFT,
+    TERNARY,
+    UNARY,
+    use_flavor,
+    wrap,
+} from '../flavor';
 import { collect_uses, is_type_name, path_doc, type_doc } from './rust_types';
 
 export type RustOptions = {
@@ -29,9 +54,16 @@ export type RustOptions = {
     drop_methods: string[];
     /** Show `name: type` for function parameters; `false` shows only the names. */
     parameter_types: boolean;
+    /** The syntax to write pseudocode in: `python`, `typescript` or `php`. */
+    flavor: FlavorName;
 };
 
-export const DEFAULT_RUST_OPTIONS: RustOptions = { width: 80, drop_methods: [], parameter_types: true };
+export const DEFAULT_RUST_OPTIONS: RustOptions = {
+    width: 80,
+    drop_methods: [],
+    parameter_types: true,
+    flavor: DEFAULT_FLAVOR,
+};
 
 /**
  * The helpers a handler override receives. `fallback()` renders the node with the built-in rule,
@@ -64,7 +96,7 @@ export type RustSettings = {
 type Mode = { kind: 'plain' } | { kind: 'return' } | { kind: 'assign'; target: Doc };
 type Statement = { doc: Doc; code: boolean };
 type Chain = { head: Doc; links: Doc[]; head_called: boolean };
-type Expr = { doc: Doc; precedence: number; chain?: Chain };
+type Expr = FlavorExpr & { chain?: Chain };
 
 const TERNARY_BRANCH_WIDTH = 40;
 const LITERAL_TYPES: Record<string, (type: string) => boolean> = {
@@ -77,33 +109,25 @@ const LITERAL_TYPES: Record<string, (type: string) => boolean> = {
 const PLAIN: Mode = { kind: 'plain' };
 const RETURN: Mode = { kind: 'return' };
 
-const LAMBDA = 0;
-const TERNARY = 1;
-const OR = 2;
-const AND = 3;
-const NOT = 4;
-const COMPARE = 5;
-const UNARY = 12;
-const ATOM = 16;
-const BINARY: Record<string, [string, number]> = {
-    '||': ['or', OR],
-    '&&': ['and', AND],
-    '==': ['==', COMPARE],
-    '!=': ['!=', COMPARE],
+const BINARY: Record<string, [string | (() => string), number]> = {
+    '||': [() => F.or, OR],
+    '&&': [() => F.and, AND],
+    '==': [() => F.equals, COMPARE],
+    '!=': [() => F.not_equals, COMPARE],
     '<': ['<', COMPARE],
     '>': ['>', COMPARE],
     '<=': ['<=', COMPARE],
     '>=': ['>=', COMPARE],
-    '|': ['|', 6],
-    '^': ['^', 7],
-    '&': ['&', 8],
-    '<<': ['<<', 9],
-    '>>': ['>>', 9],
-    '+': ['+', 10],
-    '-': ['-', 10],
-    '*': ['*', 11],
-    '/': ['/', 11],
-    '%': ['%', 11],
+    '|': ['|', BIT_OR],
+    '^': ['^', BIT_XOR],
+    '&': ['&', BIT_AND],
+    '<<': ['<<', SHIFT],
+    '>>': ['>>', SHIFT],
+    '+': ['+', ADD],
+    '-': ['-', ADD],
+    '*': ['*', MULTIPLY],
+    '/': ['/', MULTIPLY],
+    '%': ['%', MULTIPLY],
 };
 
 const DROPPED_METHODS = new Set([
@@ -180,6 +204,7 @@ const api: RustApi = {
 
 export function render_rust(root: Node, with_settings: RustSettings): RenderedFile {
     settings = with_settings;
+    use_flavor(settings.options.flavor);
     dropped_methods = new Set([...DROPPED_METHODS, ...settings.options.drop_methods]);
     items = [];
     const statements = block_statements(root.namedChildren, PLAIN);
@@ -254,44 +279,25 @@ function with_parents(all: RenderedItem[]): RenderedItem[] {
     });
 }
 
-function atom(doc: Doc): Expr {
-    return { doc, precedence: ATOM };
-}
-
-function wrap(expr: Expr, minimum: number): Doc {
-    return expr.precedence < minimum ? concat('(', expr.doc, ')') : expr.doc;
-}
-
 function code(node: Node, doc: Doc): Statement {
-    return { doc: concat(mark(node.startPosition.row + 1), doc), code: true };
+    return { doc: concat(mark(node.startPosition.row + 1), F.statement(doc)), code: true };
+}
+
+/** The docs of a body. One without code (only comments) gets an explicit empty statement in Python. */
+function docs_of(statements: Statement[]): Doc[] {
+    const docs = statements.map((statement) => statement.doc);
+    if (statements.length > 0 && !statements.some((statement) => statement.code) && F.name === 'python') {
+        return [...docs, 'pass'];
+    }
+    return docs;
 }
 
 function with_body(header: Doc, statements: Statement[]): Doc {
-    const lines = statements.some((statement) => statement.code)
-        ? statements
-        : [...statements, { doc: 'pass', code: true }];
-    return concat(
-        header,
-        indent(
-            hardline,
-            join(
-                hardline,
-                lines.map((statement) => statement.doc),
-            ),
-        ),
-    );
+    return F.block(header, docs_of(statements));
 }
 
 function call_doc(callee: Doc, args: Doc[]): Doc {
     return concat(callee, argument_list(args));
-}
-
-function argument_list(docs: Doc[]): Doc {
-    const [only] = docs;
-    if (docs.length !== 1 || only === undefined) return bracketed('(', docs, ')');
-    if (ends_with_brackets(only)) return concat('(', only, ')');
-    if (has_hardline(only)) return concat('(', only, hardline, ')');
-    return concat('(', flat(only), ')');
 }
 
 function arguments_doc(args: Node[]): Doc {
@@ -416,9 +422,10 @@ function builtin_item_statements(node: Node): Statement[] {
             return [
                 code(
                     node,
-                    with_body(
-                        `${visibility_prefix(node)}mod ${field_text(node, 'name')}:`,
-                        block_statements(body.namedChildren, PLAIN),
+                    F.module(
+                        field_text(node, 'name'),
+                        docs_of(block_statements(body.namedChildren, PLAIN)),
+                        visibility(node),
                     ),
                 ),
             ];
@@ -428,14 +435,15 @@ function builtin_item_statements(node: Node): Statement[] {
             return [code(node, function_doc(node))];
         case 'impl_item': {
             const trait = node.childForFieldName('trait');
-            const self_type = type_doc(node.childForFieldName('type'));
-            const header = trait
-                ? concat('impl ', type_doc(trait), ' for ', self_type, ':')
-                : concat('impl ', self_type, ':');
+            const body = block_statements(node.childForFieldName('body')?.namedChildren ?? [], PLAIN);
             return [
                 code(
                     node,
-                    with_body(header, block_statements(node.childForFieldName('body')?.namedChildren ?? [], PLAIN)),
+                    F.implementation(
+                        type_doc(node.childForFieldName('type')),
+                        trait ? type_doc(trait) : null,
+                        docs_of(body),
+                    ),
                 ),
             ];
         }
@@ -444,10 +452,7 @@ function builtin_item_statements(node: Node): Statement[] {
             return [
                 code(
                     node,
-                    with_body(
-                        `${visibility_prefix(node)}trait ${field_text(node, 'name')}:`,
-                        block_statements(body, PLAIN),
-                    ),
+                    F.interface(field_text(node, 'name'), docs_of(block_statements(body, PLAIN)), visibility(node)),
                 ),
             ];
         }
@@ -456,10 +461,9 @@ function builtin_item_statements(node: Node): Statement[] {
             return [
                 code(
                     node,
-                    with_body(
-                        `${visibility_prefix(node)}class ${field_text(node, 'name')}:`,
-                        field_statements(node.childForFieldName('body')),
-                    ),
+                    F.class(field_text(node, 'name'), docs_of(field_statements(node.childForFieldName('body'))), {
+                        visibility: visibility(node),
+                    }),
                 ),
             ];
         case 'enum_item':
@@ -468,21 +472,15 @@ function builtin_item_statements(node: Node): Statement[] {
         case 'static_item': {
             const value = node.childForFieldName('value');
             const type = node.childForFieldName('type');
-            const name = visibility_prefix(node) + field_text(node, 'name');
-            if (value && is_obvious_type(type, value)) return [code(node, concat(name, ' = ', expression(value).doc))];
-            const declared = concat(name, ': ', type_doc(type));
-            return [code(node, value ? concat(declared, ' = ', expression(value).doc) : declared)];
+            const name = field_text(node, 'name');
+            const shown_type = value && is_obvious_type(type, value) ? null : type_doc(type);
+            return [code(node, F.constant(name, shown_type, value ? expression(value).doc : null, visibility(node)))];
         }
         case 'type_item':
             return [
                 code(
                     node,
-                    concat(
-                        visibility_prefix(node),
-                        field_text(node, 'name'),
-                        ' = ',
-                        type_doc(node.childForFieldName('type')),
-                    ),
+                    F.type_alias(field_text(node, 'name'), type_doc(node.childForFieldName('type')), visibility(node)),
                 ),
             ];
         case 'let_declaration':
@@ -498,19 +496,18 @@ function builtin_item_statements(node: Node): Statement[] {
 }
 
 function comment_text(node: Node): string {
-    if (node.type === 'line_comment') return '# ' + node.text.trimEnd().replace(/^\/\/[/!]?\s?/, '');
+    if (node.type === 'line_comment') return F.comment(node.text.trimEnd().replace(/^\/\/[/!]?\s?/, ''));
     const body = node.text.replace(/^\/\*[*!]?/, '').replace(/\*\/$/, '');
     return body
         .split('\n')
         .map((text) => text.replace(/^\s*\*?\s?/, ''))
         .filter((text, index, all) => text !== '' || (index > 0 && index < all.length - 1))
-        .map((text) => '# ' + text)
+        .map((text) => F.comment(text))
         .join('\n');
 }
 
-function visibility_prefix(node: Node): string {
-    const visibility = node.namedChildren.find((child) => child.type === 'visibility_modifier');
-    return visibility ? `${visibility.text} ` : '';
+function visibility(node: Node): string {
+    return node.namedChildren.find((child) => child.type === 'visibility_modifier')?.text ?? '';
 }
 
 function decorator_doc(node: Node): Doc | undefined {
@@ -524,44 +521,50 @@ function decorator_doc(node: Node): Doc | undefined {
     const keep =
         name === 'test' || name.endsWith('::test') || name.startsWith('laravel::') || name === 'cfg' || keeps_message;
     if (!keep) return undefined;
-    const shown = name.replaceAll('::', '.');
-    const decorator: Doc = concat('@', type_ref(shown, name, 'attribute'));
-    if (!args) return decorator;
-    return call_doc(decorator, macro_arguments(args));
+    const shown = name.replaceAll('::', F.module_separator);
+    return F.decorator(type_ref(shown, name, 'attribute'), args ? macro_arguments(args) : null);
 }
 
 function function_doc(node: Node): Doc {
-    const visibility = visibility_prefix(node);
     const is_async = node.children.some((child) => child.type === 'function_modifiers' && child.text.includes('async'));
-    const parameters = (node.childForFieldName('parameters')?.namedChildren ?? [])
-        .filter((parameter) => parameter.type !== 'attribute_item' && !is_comment(parameter))
-        .map(parameter_doc);
-    const return_type = node.childForFieldName('return_type');
-    const header = group(
-        `${visibility}${is_async ? 'async fn ' : 'fn '}`,
-        field_text(node, 'name'),
-        bracketed('(', parameters, ')'),
-        return_type ? concat(' -> ', type_doc(return_type)) : '',
-        ':',
+    const all_parameters = (node.childForFieldName('parameters')?.namedChildren ?? []).filter(
+        (parameter) => parameter.type !== 'attribute_item' && !is_comment(parameter),
     );
+    const has_self = all_parameters.some((parameter) => parameter.type === 'self_parameter');
+    const parameters = all_parameters.flatMap((parameter) => {
+        const doc = parameter_doc(parameter);
+        return doc === null ? [] : [doc];
+    });
+    const return_type = node.childForFieldName('return_type');
+    const owner = node.parent?.parent?.type;
+    const is_method = node.parent?.type === 'declaration_list' && (owner === 'impl_item' || owner === 'trait_item');
+    const shape = {
+        name: field_text(node, 'name'),
+        params: parameters,
+        returns: return_type ? type_doc(return_type) : null,
+        is_async,
+        is_method,
+        is_static: is_method && !has_self,
+        visibility: visibility(node),
+    };
     const body = node.childForFieldName('body');
-    if (!body) return concat(header, ' ...');
-    return with_body(header, block_statements(body.namedChildren, return_type ? RETURN : PLAIN));
+    if (!body) return F.function(shape, null);
+    return F.function(shape, docs_of(block_statements(body.namedChildren, return_type ? RETURN : PLAIN)));
 }
 
-function parameter_doc(parameter: Node): Doc {
-    if (parameter.type === 'self_parameter') return 'self';
-    if (parameter.type === 'variadic_parameter') return '*args';
+function parameter_doc(parameter: Node): Doc | null {
+    if (parameter.type === 'self_parameter') return F.self_param;
+    if (parameter.type === 'variadic_parameter') return F.param({ name: F.variable('args'), type: null, rest: true });
     if (parameter.type !== 'parameter') return pattern_doc(parameter);
     const type = parameter.childForFieldName('type');
     const pattern = pattern_doc(parameter.childForFieldName('pattern'));
-    return type && settings.options.parameter_types ? concat(pattern, ': ', type_doc(type)) : pattern;
+    return F.param({ name: pattern, type: type && settings.options.parameter_types ? type_doc(type) : null });
 }
 
 function field_statements(body: Node | null): Statement[] {
     if (!body) return [];
     if (body.type === 'ordered_field_declaration_list') {
-        return tuple_field_types(body).map((type, index) => ({ doc: concat(`_${index}: `, type), code: true }));
+        return tuple_field_types(body).map((type, index) => ({ doc: F.field(`_${index}`, type), code: true }));
     }
     const statements: Statement[] = [];
     let previous: Node | undefined;
@@ -572,9 +575,7 @@ function field_statements(body: Node | null): Statement[] {
         } else if (is_comment(field)) {
             statements.push({ doc: comment_text(field), code: false });
         } else if (field.type === 'field_declaration') {
-            statements.push(
-                code(field, concat(field_text(field, 'name'), ': ', type_doc(field.childForFieldName('type')))),
-            );
+            statements.push(code(field, F.field(field_text(field, 'name'), type_doc(field.childForFieldName('type')))));
         }
         previous = field;
     }
@@ -599,23 +600,23 @@ function enum_doc(node: Node): Doc {
         if (is_comment(variant)) statements.push({ doc: comment_text(variant), code: false });
         if (variant.type === 'enum_variant') statements.push(code(variant, variant_doc(variant)));
     }
-    return with_body(`${visibility_prefix(node)}enum ${field_text(node, 'name')}:`, statements);
+    return F.enumeration(field_text(node, 'name'), docs_of(statements), visibility(node));
 }
 
 function variant_doc(variant: Node): Doc {
     const name = field_text(variant, 'name');
     const body = variant.childForFieldName('body');
     const value = variant.childForFieldName('value');
-    if (value) return concat(name, ' = ', expression(value).doc);
-    if (body?.type === 'ordered_field_declaration_list') return call_doc(name, tuple_field_types(body));
+    if (value) return F.variant(name, null, expression(value).doc);
+    if (body?.type === 'ordered_field_declaration_list') return F.variant(name, tuple_field_types(body));
     if (body?.type === 'field_declaration_list') {
         const fields = body.namedChildren.filter((field) => field.type === 'field_declaration');
-        return call_doc(
+        return F.variant(
             name,
             fields.map((field) => concat(field_text(field, 'name'), ': ', type_doc(field.childForFieldName('type')))),
         );
     }
-    return name;
+    return F.variant(name, null);
 }
 
 function let_statements(node: Node): Statement[] {
@@ -624,12 +625,18 @@ function let_statements(node: Node): Statement[] {
     const otherwise = node.childForFieldName('alternative');
     const type = node.childForFieldName('type');
     const target = pattern_doc(pattern);
-    const declared = type && !is_obvious_type(type, value) ? concat(target, ': ', type_doc(type)) : target;
-    if (!value) return [code(node, type ? declared : concat(target, ' = None'))];
+    const mutable = pattern?.type === 'mut_pattern';
+    const shown_type = type && !is_obvious_type(type, value) ? type_doc(type) : null;
+    if (!value) return [code(node, F.declare(target, type ? type_doc(type) : null, null, mutable))];
     if (otherwise) return let_else_statements(node, pattern, value, otherwise);
     const inline = inline_value(value);
-    if (BLOCK_LIKE.has(value.type) && !inline) return expression_statements(value, { kind: 'assign', target });
-    return [code(node, concat(declared, ' = ', (inline ?? expression(value)).doc))];
+    if (BLOCK_LIKE.has(value.type) && !inline) {
+        const assigned = expression_statements(value, { kind: 'assign', target });
+        // Only TypeScript must declare the name before the branches assign it.
+        if (F.name !== 'typescript') return assigned;
+        return [code(node, F.declare(target, shown_type, null, true)), ...assigned];
+    }
+    return [code(node, F.declare(target, shown_type, (inline ?? expression(value)).doc, mutable))];
 }
 
 function is_obvious_type(type: Node | null, value: Node | null): boolean {
@@ -642,16 +649,28 @@ function is_obvious_type(type: Node | null, value: Node | null): boolean {
     return LITERAL_TYPES[literal.type]?.(type_text) ?? false;
 }
 
-function guarded_binding(pattern: Node | null): { binding: string; test: string } | undefined {
+function guarded_binding(pattern: Node | null): { binding: Doc; test: Doc } | undefined {
     if (pattern?.type !== 'tuple_struct_pattern') return undefined;
     const variant = field_text(pattern, 'type');
     const inner = pattern.namedChildren.filter((child) => child.type !== 'identifier' || child.text !== variant);
     const [only] = inner;
     const name = only?.type === 'mut_pattern' ? only.namedChildren.at(-1) : only;
     if (inner.length !== 1 || name?.type !== 'identifier') return undefined;
-    const tests: Record<string, string> = { Some: ' is None:', Ok: ' is an error:', Err: ' is not an error:' };
+    const binding = F.variable(name.text);
+    const tests: Record<string, () => Doc> = {
+        Some: () => F.is_none(binding).doc,
+        Ok: () => error_test(binding, true),
+        Err: () => error_test(binding, false),
+    };
     const test = tests[variant];
-    return test ? { binding: name.text, test } : undefined;
+    return test ? { binding, test: test() } : undefined;
+}
+
+function error_test(binding: Doc, is_error: boolean): Doc {
+    if (F.name === 'python') return concat(binding, is_error ? ' is an error' : ' is not an error');
+    const type = F.name === 'php' ? 'Throwable' : 'Error';
+    const test = concat(binding, ' instanceof ', type);
+    return is_error ? test : F.not({ doc: test, precedence: COMPARE }).doc;
 }
 
 function let_else_statements(node: Node, pattern: Node | null, value: Node, otherwise: Node): Statement[] {
@@ -659,11 +678,11 @@ function let_else_statements(node: Node, pattern: Node | null, value: Node, othe
     if (guarded) {
         const body = block_statements(otherwise.namedChildren, PLAIN);
         const rhs = expression(value).doc;
-        const guard = code(otherwise, with_body(concat('if ', guarded.binding, guarded.test), body));
-        if (flat_text(rhs) === guarded.binding) return [guard];
-        return [code(node, concat(guarded.binding, ' = ', rhs)), guard];
+        const guard = code(otherwise, F.if_chain([{ condition: guarded.test, body: docs_of(body), at: 0 }]));
+        if (flat_text(rhs) === flat_text(guarded.binding)) return [guard];
+        return [code(node, F.declare(guarded.binding, null, rhs)), guard];
     }
-    const header = concat('let ', pattern_doc(pattern), ' = ', expression(value).doc, ' else:');
+    const header = concat('let ', pattern_doc(pattern), ' = ', expression(value).doc, ' else');
     return [code(node, with_body(header, block_statements(otherwise.namedChildren, PLAIN)))];
 }
 
@@ -678,17 +697,17 @@ function builtin_expression_statements(node: Node, mode: Mode): Statement[] {
     }
     switch (node.type) {
         case 'if_expression':
-            return if_statements(node, mode, 'if');
+            return if_statements(node, mode);
         case 'match_expression':
             return [code(node, match_doc(node, mode))];
         case 'for_expression':
             return [code(node, for_doc(node))];
         case 'while_expression': {
-            const header = concat('while ', flat(condition(node.childForFieldName('condition')).doc), ':');
-            return [code(node, with_body(header, body_of(node.childForFieldName('body'), PLAIN)))];
+            const test = flat(condition(node.childForFieldName('condition')).doc);
+            return [code(node, F.while_loop(test, docs_of(body_of(node.childForFieldName('body'), PLAIN))))];
         }
         case 'loop_expression':
-            return [code(node, with_body('while True:', body_of(node.childForFieldName('body'), PLAIN)))];
+            return [code(node, F.forever(docs_of(body_of(node.childForFieldName('body'), PLAIN))))];
         case 'block':
         case 'unsafe_block':
         case 'async_block':
@@ -704,13 +723,13 @@ function builtin_expression_statements(node: Node, mode: Mode): Statement[] {
     if (mode.kind !== 'plain' && wrapped && BLOCK_LIKE.has(wrapped.type)) return expression_statements(wrapped, mode);
     if (is_unit_value(node) && mode.kind !== 'assign') return [];
     const error = error_value(node);
-    if (mode.kind === 'return' && error) return [code(node, concat('raise ', expression(error).doc))];
+    if (mode.kind === 'return' && error) return [code(node, F.raise(expression(error).doc))];
     return [code(node, with_mode(mode, expression(node)))];
 }
 
 function with_mode(mode: Mode, expr: Expr): Doc {
-    if (mode.kind === 'return') return concat('return ', expr.doc);
-    if (mode.kind === 'assign') return concat(mode.target, ' = ', expr.doc);
+    if (mode.kind === 'return') return F.return_value(expr.doc);
+    if (mode.kind === 'assign') return F.assign(mode.target, expr.doc);
     return expr.doc;
 }
 
@@ -745,27 +764,51 @@ function arguments_of(node: Node): Node[] {
     return (node.childForFieldName('arguments')?.namedChildren ?? []).filter((arg) => !is_comment(arg));
 }
 
-function if_statements(node: Node, mode: Mode, keyword: string): Statement[] {
-    const header = concat(keyword, ' ', flat(condition(node.childForFieldName('condition')).doc), ':');
-    const statements = [code(node, with_body(header, body_of(node.childForFieldName('consequence'), mode)))];
-    const alternative = node.childForFieldName('alternative')?.namedChildren[0];
-    if (!alternative) return statements;
-    if (alternative.type === 'if_expression') return [...statements, ...if_statements(alternative, mode, 'elif')];
-    return [...statements, code(alternative, with_body('else:', body_of(alternative, mode)))];
+function if_statements(node: Node, mode: Mode): Statement[] {
+    const branches: Branch[] = [];
+    let current: Node | undefined = node;
+    while (current) {
+        const test = flat(condition(current.childForFieldName('condition')).doc);
+        const at = current === node ? 0 : current.startPosition.row + 1;
+        branches.push({ condition: test, body: docs_of(body_of(current.childForFieldName('consequence'), mode)), at });
+        const alternative: Node | undefined = current.childForFieldName('alternative')?.namedChildren[0];
+        if (alternative?.type === 'if_expression') {
+            current = alternative;
+            continue;
+        }
+        if (alternative) {
+            branches.push({
+                condition: null,
+                body: docs_of(body_of(alternative, mode)),
+                at: alternative.startPosition.row + 1,
+            });
+        }
+        current = undefined;
+    }
+    return [code(node, F.if_chain(branches))];
 }
 
 function match_doc(node: Node, mode: Mode): Doc {
-    const arms: Statement[] = [];
+    const arms: (Arm | { line: Doc })[] = [];
     for (const arm of node.childForFieldName('body')?.namedChildren ?? []) {
-        if (is_comment(arm)) arms.push({ doc: comment_text(arm), code: false });
+        if (is_comment(arm)) arms.push({ line: comment_text(arm) });
         if (arm.type !== 'match_arm') continue;
         const { pattern, guard } = arm_parts(arm);
-        const guard_doc = guard ? concat(' if ', condition(guard).doc) : '';
         const value = arm.childForFieldName('value');
-        const header = group('case ', pattern_doc(pattern), guard_doc, ':');
-        arms.push(code(arm, with_body(header, value ? expression_statements(value, mode) : [])));
+        arms.push({
+            pattern: arm_pattern(pattern, guard),
+            guard: guard ? condition(guard).doc : null,
+            body: docs_of(value ? expression_statements(value, mode) : []),
+            at: arm.startPosition.row + 1,
+        });
     }
-    return with_body(group('match ', expression_or_raw(node.childForFieldName('value')).doc, ':'), arms);
+    return F.match(expression_or_raw(node.childForFieldName('value')).doc, arms);
+}
+
+function arm_pattern(pattern: Node | null, guard: Node | null): Doc | Doc[] | null {
+    if (pattern?.type === '_' && !guard && F.name !== 'python') return null;
+    if (pattern?.type === 'or_pattern') return pattern.namedChildren.map(pattern_doc);
+    return pattern_doc(pattern);
 }
 
 function arm_parts(arm: Node): { pattern: Node | null; guard: Node | null } {
@@ -777,17 +820,20 @@ function arm_parts(arm: Node): { pattern: Node | null; guard: Node | null } {
 
 function for_doc(node: Node): Doc {
     const value = node.childForFieldName('value');
-    const iterable = value?.type === 'range_expression' ? range_call(value) : expression_or_raw(value).doc;
-    const header = group('for ', pattern_doc(node.childForFieldName('pattern')), ' in ', iterable, ':');
-    return with_body(header, body_of(node.childForFieldName('body'), PLAIN));
+    const binding = pattern_doc(node.childForFieldName('pattern'));
+    const body = docs_of(body_of(node.childForFieldName('body'), PLAIN));
+    const bounds = value?.type === 'range_expression' ? range_bounds(value) : undefined;
+    if (bounds) return F.for_range(binding, bounds.start, bounds.end, body);
+    const iterable = value?.type === 'range_expression' ? raw(value) : expression_or_raw(value).doc;
+    return F.for_each(binding, iterable, body);
 }
 
-function range_call(node: Node): Doc {
+function range_bounds(node: Node): { start: Doc; end: Doc } | undefined {
     const [start, end] = node.namedChildren;
-    if (!start || !end) return raw(node);
+    if (!start || !end) return undefined;
     const inclusive = node.children.some((child) => child.type === '..=');
     const end_doc = inclusive ? concat(expression(end).doc, ' + 1') : expression(end).doc;
-    return call_doc('range', [expression(start).doc, end_doc]);
+    return { start: expression(start).doc, end: end_doc };
 }
 
 function condition(node: Node | null): Expr {
@@ -795,7 +841,7 @@ function condition(node: Node | null): Expr {
     if (node.type === 'let_chain') {
         return {
             doc: join(
-                ' and ',
+                ` ${F.and} `,
                 node.namedChildren.map((part) => wrap(condition(part), AND + 1)),
             ),
             precedence: AND,
@@ -809,18 +855,13 @@ function condition(node: Node | null): Expr {
 
 function pattern_test(subject: Doc, pattern: Node | null): Expr | undefined {
     if (!pattern || !is_binding_free(pattern)) return undefined;
-    if (pattern.text === 'None') return { doc: concat(subject, ' is None'), precedence: COMPARE };
-    if (pattern.text === 'Some(_)') return { doc: concat(subject, ' is not None'), precedence: COMPARE };
+    if (pattern.text === 'None') return F.is_none(subject);
+    if (pattern.text === 'Some(_)') return F.is_not_none(subject);
     if (pattern.text === 'true') return { doc: subject, precedence: ATOM };
-    if (pattern.text === 'false') return { doc: concat('not ', subject), precedence: NOT };
+    if (pattern.text === 'false') return F.not(atom(subject));
     if (pattern.type === 'tuple_struct_pattern' || pattern.type === '_') return undefined;
-    if (pattern.type === 'or_pattern') {
-        return {
-            doc: concat(subject, ' in (', join(', ', pattern.namedChildren.map(pattern_doc)), ')'),
-            precedence: COMPARE,
-        };
-    }
-    return { doc: concat(subject, ' == ', pattern_doc(pattern)), precedence: COMPARE };
+    if (pattern.type === 'or_pattern') return F.one_of(subject, pattern.namedChildren.map(pattern_doc));
+    return { doc: concat(subject, ` ${F.equals} `, pattern_doc(pattern)), precedence: COMPARE };
 }
 
 function is_binding_free(pattern: Node): boolean {
@@ -848,7 +889,8 @@ function pattern_doc(node: Node | null | undefined): Doc {
     if (!node) return '_';
     switch (node.type) {
         case 'identifier':
-            return is_type_name(node.text) ? type_ref(node.text, node.text) : node.text;
+            if (node.text === 'None') return F.none;
+            return is_type_name(node.text) ? type_ref(node.text, node.text) : F.variable(node.text);
         case '_':
             return '_';
         case 'mut_pattern':
@@ -856,7 +898,7 @@ function pattern_doc(node: Node | null | undefined): Doc {
         case 'reference_pattern':
             return pattern_doc(node.namedChildren.at(-1));
         case 'boolean_literal':
-            return node.text === 'true' ? 'True' : 'False';
+            return F.bool(node.text === 'true');
         case 'scoped_identifier':
         case 'scoped_type_identifier':
             return path_doc(node);
@@ -872,11 +914,7 @@ function pattern_doc(node: Node | null | undefined): Doc {
             return call_doc(path_doc(node.childForFieldName('type')), fields);
         }
         case 'tuple_pattern':
-            return bracketed(
-                '(',
-                node.children.filter((child) => !['(', ')', ','].includes(child.type)).map(pattern_doc),
-                ')',
-            );
+            return F.tuple(node.children.filter((child) => !['(', ')', ','].includes(child.type)).map(pattern_doc));
         case 'slice_pattern':
             return bracketed('[', node.namedChildren.map(pattern_doc), ']');
         case 'or_pattern':
@@ -895,7 +933,7 @@ function pattern_doc(node: Node | null | undefined): Doc {
 function field_pattern_doc(node: Node): Doc {
     const name = node.childForFieldName('name')?.text ?? '';
     const pattern = node.childForFieldName('pattern');
-    return concat(name, '=', pattern ? pattern_doc(pattern) : name);
+    return F.named_argument(name, pattern ? pattern_doc(pattern) : F.variable(name));
 }
 
 function expression_or_raw(node: Node | null): Expr {
@@ -915,9 +953,11 @@ function expression(node: Node): Expr {
 function builtin_expression(node: Node): Expr {
     switch (node.type) {
         case 'identifier':
-            return atom(is_type_name(node.text) ? type_ref(node.text, node.text) : node.text);
-        case 'field_identifier':
+            if (node.text === 'None') return atom(F.none);
+            return atom(is_type_name(node.text) ? type_ref(node.text, node.text) : F.variable(node.text));
         case 'self':
+            return atom(F.self);
+        case 'field_identifier':
         case 'string_literal':
         case 'raw_string_literal':
         case 'char_literal':
@@ -929,9 +969,9 @@ function builtin_expression(node: Node): Expr {
         case 'integer_literal':
             return atom(node.text.replace(/(?<=\d)(u8|u16|u32|u64|u128|usize|i8|i16|i32|i64|i128|isize)$/, ''));
         case 'boolean_literal':
-            return atom(node.text === 'true' ? 'True' : 'False');
+            return atom(F.bool(node.text === 'true'));
         case 'unit_expression':
-            return atom('None');
+            return atom(F.none);
         case 'scoped_identifier':
         case 'scoped_type_identifier':
             return atom(path_doc(node));
@@ -972,7 +1012,9 @@ function builtin_expression(node: Node): Expr {
         case 'field_expression': {
             const value_node = node.childForFieldName('value');
             if (!value_node) return atom(raw(node));
-            return chained(value_node, expression(value_node), '.' + field_text(node, 'field'), false);
+            const field = field_text(node, 'field');
+            if (/^\d+$/.test(field)) return atom(F.tuple_index(wrap(expression(value_node), ATOM), field));
+            return chained(value_node, expression(value_node), F.member + field, false);
         }
         case 'call_expression':
             return call_expression(node);
@@ -982,16 +1024,19 @@ function builtin_expression(node: Node): Expr {
             const items = node.namedChildren
                 .filter((child) => !is_comment(child))
                 .map((child) => expression(child).doc);
-            if (items.length === 1 && items[0] !== undefined) return atom(concat('(', items[0], ',)'));
-            return atom(bracketed('(', items, ')'));
+            return atom(F.tuple(items));
         }
         case 'array_expression':
             return array_expression(node);
         case 'index_expression': {
             const [value, index] = node.namedChildren;
             if (!value || !index) return atom(raw(node));
-            const index_doc = index.type === 'range_expression' ? slice_doc(index, ':') : expression(index).doc;
-            return atom(concat(wrap(expression(value), ATOM), '[', index_doc, ']'));
+            const object = wrap(expression(value), ATOM);
+            if (index.type === 'range_expression') {
+                const { start, end } = range_parts(index);
+                return atom(F.slice(object, start, end));
+            }
+            return atom(concat(object, '[', expression(index).doc, ']'));
         }
         case 'range_expression':
             return atom(slice_doc(node, '..'));
@@ -1030,19 +1075,20 @@ function unary_expression(node: Node): Expr {
         const receiver = callee?.childForFieldName('value');
         const method = callee?.type === 'field_expression' ? field_text(callee, 'field') : '';
         if (receiver && (method === 'is_some' || method === 'is_none')) {
-            const test = method === 'is_some' ? ' is None' : ' is not None';
-            return { doc: concat(wrap(expression(receiver), ATOM), test), precedence: COMPARE };
+            const subject = wrap(expression(receiver), ATOM);
+            return method === 'is_some' ? F.is_none(subject) : F.is_not_none(subject);
         }
     }
     const operand = expression_or_raw(operand_node);
-    if (operator === '!') return { doc: concat('not ', wrap(operand, NOT)), precedence: NOT };
+    if (operator === '!') return F.not(operand);
     if (operator === '*') return operand;
     return { doc: concat(operator ?? '', wrap(operand, UNARY)), precedence: UNARY };
 }
 
 function binary_expression(node: Node): Expr {
     const source_operator = node.childForFieldName('operator')?.text ?? '';
-    const [operator, precedence] = BINARY[source_operator] ?? [source_operator, COMPARE];
+    const [written, precedence] = BINARY[source_operator] ?? [source_operator, COMPARE];
+    const operator = typeof written === 'function' ? written() : written;
     if (precedence === OR || precedence === AND) {
         const operands = flatten_operands(node, source_operator).map((operand) =>
             wrap(expression(operand), precedence + 1),
@@ -1068,10 +1114,10 @@ function flatten_operands(node: Node, operator: string): Node[] {
 
 function return_doc(node: Node): Doc {
     const value = node.namedChildren[0];
-    if (!value || is_unit_value(value)) return 'return';
+    if (!value || is_unit_value(value)) return F.return_value(null);
     const error = error_value(value);
-    if (error) return concat('raise ', expression(error).doc);
-    return concat('return ', (inline_value(value) ?? expression(value)).doc);
+    if (error) return F.raise(expression(error).doc);
+    return F.return_value((inline_value(value) ?? expression(value)).doc);
 }
 
 function chained(receiver_node: Node, receiver: Expr, link: Doc, is_call: boolean): Expr {
@@ -1120,6 +1166,8 @@ function call_expression(node: Node): Expr {
     if (!callee) return atom(raw(node));
     const wrapped = wrapped_value(node);
     if (wrapped) return expression(wrapped);
+    const empty = args.length === 0 ? empty_collection(callee.text) : undefined;
+    if (empty) return atom(empty);
     if (callee.type !== 'field_expression') {
         const callee_doc =
             callee.type === 'identifier' && !is_type_name(callee.text)
@@ -1133,6 +1181,16 @@ function call_expression(node: Node): Expr {
     return method_call(node, receiver, method, args, generics);
 }
 
+/** `Vec::new()` and friends read as the empty literal. */
+function empty_collection(callee: string): Doc | undefined {
+    const [type = '', constructor = ''] = callee.split('::').slice(-2);
+    if (constructor !== 'new' && constructor !== 'default') return undefined;
+    if (type === 'Vec' || type === 'VecDeque') return F.list([]);
+    if (type === 'HashMap' || type === 'BTreeMap' || type === 'IndexMap') return F.dict([]);
+    if (type === 'String') return '""';
+    return undefined;
+}
+
 function method_call(node: Node, receiver: Node, method: string, args: Node[], generics: Doc): Expr {
     const [first, second] = args;
     if (args.length === 0 && dropped_methods.has(method)) return expression(receiver);
@@ -1140,8 +1198,8 @@ function method_call(node: Node, receiver: Node, method: string, args: Node[], g
     if (method === 'to_string' && receiver.type === 'string_literal') return atom(receiver.text);
     if (ITERATOR_METHODS.has(method) && args.length === 0 && is_iterated(node)) return expression(receiver);
     if (method === 'is_some' || method === 'is_none') {
-        const test = method === 'is_some' ? ' is not None' : ' is None';
-        return { doc: concat(wrap(expression(receiver), ATOM), test), precedence: COMPARE };
+        const subject = wrap(expression(receiver), ATOM);
+        return method === 'is_some' ? F.is_not_none(subject) : F.is_none(subject);
     }
     if (method === 'unwrap_or' && first) return or_expression(expression(receiver), expression(first));
     if (method === 'unwrap_or_else' && first) {
@@ -1158,11 +1216,18 @@ function method_call(node: Node, receiver: Node, method: string, args: Node[], g
         if (comprehension) return comprehension;
     }
     if ((method === 'any' || method === 'all') && first) {
-        const generator = generator_parts(receiver, first);
-        if (generator) return atom(concat(method, '(', generator, ')'));
+        const closure = single_parameter_closure(first);
+        if (closure) {
+            return F.any_all(method, {
+                value: wrap(closure.value, TERNARY),
+                parameter: closure.parameter,
+                source: expression(receiver),
+                test: null,
+            });
+        }
     }
     const method_generics = method === 'collect' ? '' : generics;
-    const link = concat('.', method, method_generics, arguments_doc(args));
+    const link = concat(F.member, method, method_generics, arguments_doc(args));
     return chained(receiver, expression(receiver), link, true);
 }
 
@@ -1175,21 +1240,17 @@ function is_iterated(node: Node): boolean {
 
 function argument_doc(arg: Node): Doc {
     if (arg.type !== 'assignment_expression') return expression(arg).doc;
-    return concat(
-        expression_or_raw(arg.childForFieldName('left')).doc,
-        '=',
-        expression_or_raw(arg.childForFieldName('right')).doc,
-    );
+    return F.named_argument(field_text(arg, 'left'), expression_or_raw(arg.childForFieldName('right')).doc);
 }
 
 function type_arguments(node: Node): Doc {
     const types = node.childForFieldName('type_arguments')?.namedChildren ?? [];
     if (types.length === 0) return '';
-    return concat('[', join(', ', types.map(type_doc)), ']');
+    return F.types.generic('', types.map(type_doc));
 }
 
 function or_expression(left: Expr, right: Expr): Expr {
-    return { doc: group(wrap(left, OR), indent(line, 'or ', wrap(right, AND))), precedence: OR };
+    return F.otherwise(left, right);
 }
 
 function try_expression(node: Node): Expr {
@@ -1200,11 +1261,7 @@ function try_expression(node: Node): Expr {
     const [error] = inner ? arguments_of(inner) : [];
     if (receiver && error && (method === 'ok_or' || method === 'ok_or_else')) {
         const raised = method === 'ok_or' ? expression(error) : zero_argument_value(error);
-        if (raised)
-            return {
-                doc: group(wrap(expression(receiver), OR), indent(line, 'or raise ', wrap(raised, AND))),
-                precedence: OR,
-            };
+        if (raised) return F.otherwise_raise(expression(receiver), raised);
     }
     return expression_or_raw(inner ?? null);
 }
@@ -1216,16 +1273,6 @@ function closure_parameters(node: Node): Node[] {
 function closure_parameter_doc(parameter: Node): Doc {
     if (parameter.type === 'parameter') return pattern_doc(parameter.childForFieldName('pattern'));
     return pattern_doc(parameter);
-}
-
-function closure_parameter_name(parameter: Node): string | undefined {
-    const pattern = parameter.type === 'parameter' ? parameter.childForFieldName('pattern') : parameter;
-    const inner =
-        pattern?.type === 'mut_pattern' || pattern?.type === 'reference_pattern'
-            ? pattern.namedChildren.at(-1)
-            : pattern;
-    if (inner?.type === 'identifier' || inner?.type === 'tuple_pattern') return inner.text;
-    return undefined;
 }
 
 function zero_argument_value(node: Node): Expr | undefined {
@@ -1257,9 +1304,9 @@ function map_or_expression(receiver: Node, mapper: Node, fallback: Expr | undefi
     const subject = expression(receiver);
     const test =
         flat_text(subject.doc) === closure.parameter_text
-            ? concat(closure.parameter, ' is not None')
-            : concat('(', closure.parameter, ' := ', subject.doc, ') is not None');
-    return ternary(closure.value, { doc: test, precedence: COMPARE }, fallback);
+            ? F.is_not_none(closure.parameter)
+            : F.is_not_none(F.bind(closure.parameter, subject.doc));
+    return ternary(closure.value, test, fallback);
 }
 
 function short_ternary(yes: Expr, test: Expr, no: Expr): Expr | undefined {
@@ -1268,10 +1315,7 @@ function short_ternary(yes: Expr, test: Expr, no: Expr): Expr | undefined {
 }
 
 function ternary(yes: Expr, test: Expr, no: Expr): Expr {
-    return {
-        doc: group(wrap(yes, OR), indent(line, 'if ', wrap(test, OR), line, 'else ', wrap(no, TERNARY))),
-        precedence: TERNARY,
-    };
+    return F.ternary(yes, test, no);
 }
 
 function iterator_step(node: Node, method: string): { receiver: Node; argument: Node } | undefined {
@@ -1288,8 +1332,7 @@ function comprehension_expression(node: Node): Expr | undefined {
     const map_step = iterator_step(node, 'map');
     const filter_step = iterator_step(node, 'filter');
     if (map_step && map_step.argument.type !== 'closure_expression') {
-        const function_doc_value = expression(map_step.argument).doc;
-        return atom(call_doc('list', [call_doc('map', [function_doc_value, expression(map_step.receiver).doc])]));
+        return F.map_function(expression(map_step.argument).doc, expression(map_step.receiver));
     }
     const step = map_step ?? filter_step;
     if (!step) return undefined;
@@ -1306,31 +1349,12 @@ function comprehension_expression(node: Node): Expr | undefined {
     }
     if (!map_step) filter_test = closure.value;
     const value = map_step ? closure.value : atom(closure.parameter);
-    const condition_doc = filter_test ? concat(line, 'if ', wrap(filter_test, OR)) : '';
-    const body = concat(
-        wrap(value, TERNARY),
-        line,
-        'for ',
-        closure.parameter,
-        ' in ',
-        wrap(expression(source), OR),
-        condition_doc,
-    );
-    return atom(group('[', indent(softline, body), softline, ']'));
-}
-
-function generator_parts(receiver: Node, predicate: Node): Doc | undefined {
-    const closure = single_parameter_closure(predicate);
-    if (!closure) return undefined;
-    const body = concat(
-        wrap(closure.value, TERNARY),
-        line,
-        'for ',
-        closure.parameter,
-        ' in ',
-        wrap(expression(receiver), OR),
-    );
-    return group(indent(softline, body), softline);
+    return F.comprehension({
+        value: wrap(value, TERNARY),
+        parameter: closure.parameter,
+        source: expression(source),
+        test: filter_test ?? null,
+    });
 }
 
 function struct_expression(node: Node): Expr {
@@ -1338,7 +1362,8 @@ function struct_expression(node: Node): Expr {
     const fields: { name: string; value: Doc }[] = [];
     let base: Node | undefined;
     for (const field of node.childForFieldName('body')?.namedChildren ?? []) {
-        if (field.type === 'shorthand_field_initializer') fields.push({ name: field.text, value: field.text });
+        if (field.type === 'shorthand_field_initializer')
+            fields.push({ name: field.text, value: F.variable(field.text) });
         if (field.type === 'field_initializer') {
             fields.push({
                 name: field_text(field, 'field'),
@@ -1350,13 +1375,13 @@ function struct_expression(node: Node): Expr {
     const base_is_default =
         base?.type === 'call_expression' && (base.childForFieldName('function')?.text ?? '').endsWith('default');
     if (base && !base_is_default) {
-        const entries = fields.map((field) => concat(field.name, ': ', field.value));
-        return atom(bracketed('{', [concat('**', wrap(expression(base), ATOM)), ...entries], '}'));
+        const entries: [Doc, Doc][] = fields.map((field) => [field.name, field.value]);
+        return atom(F.dict(entries, [wrap(expression(base), ATOM)]));
     }
     return atom(
-        call_doc(
+        F.construct(
             name,
-            fields.map((field) => concat(field.name, '=', field.value)),
+            fields.map((field) => [field.name, field.value]),
         ),
     );
 }
@@ -1365,52 +1390,37 @@ function array_expression(node: Node): Expr {
     const items = node.namedChildren.filter((child) => !is_comment(child));
     const [item, count] = items;
     if (node.children.some((child) => child.type === ';') && item && count) {
-        return { doc: concat('[', expression(item).doc, '] * ', wrap(expression(count), 12)), precedence: 11 };
+        return F.repeat(expression(item).doc, expression(count));
     }
-    return atom(
-        bracketed(
-            '[',
-            items.map((child) => expression(child).doc),
-            ']',
-        ),
-    );
+    return atom(F.list(items.map((child) => expression(child).doc)));
 }
 
-function slice_doc(node: Node, separator: string): Doc {
+function range_parts(node: Node): { start: Doc | null; end: Doc | null } {
     const children = node.children;
     const operator_index = children.findIndex((child) => child.type === '..' || child.type === '..=');
     const start = children.slice(0, operator_index).find((child) => child.isNamed);
     const end = children.slice(operator_index + 1).find((child) => child.isNamed);
     const inclusive = children[operator_index]?.type === '..=';
-    const end_doc = end ? concat(expression(end).doc, inclusive ? ' + 1' : '') : '';
-    return concat(start ? expression(start).doc : '', separator, end_doc);
+    return {
+        start: start ? expression(start).doc : null,
+        end: end ? concat(expression(end).doc, inclusive ? ' + 1' : '') : null,
+    };
+}
+
+function slice_doc(node: Node, separator: string): Doc {
+    const { start, end } = range_parts(node);
+    return concat(start ?? '', separator, end ?? '');
 }
 
 function closure_expression(node: Node): Expr {
     const parameter_nodes = closure_parameters(node);
-    const parameters = join(', ', parameter_nodes.map(closure_parameter_doc));
-    const [only] = parameter_nodes;
-    const bare = parameter_nodes.length === 1 && only !== undefined && closure_parameter_name(only) !== undefined;
+    const parameters = parameter_nodes.map(closure_parameter_doc);
     const body = node.childForFieldName('body');
     if (!body) return atom(raw(node));
     const is_async = node.children.some((child) => child.type === 'async');
-    const head = concat(is_async ? 'async ' : '', bare ? parameters : concat('(', parameters, ')'), ' =>');
     const value = simple_value(body);
-    if (value) return { doc: concat(head, ' ', wrap(value, LAMBDA)), precedence: LAMBDA };
-    const statements = expression_statements(body, RETURN);
-    return {
-        doc: concat(
-            head,
-            indent(
-                hardline,
-                join(
-                    hardline,
-                    statements.map((statement) => statement.doc),
-                ),
-            ),
-        ),
-        precedence: LAMBDA,
-    };
+    if (value) return F.lambda(parameters, wrap(value, LAMBDA), is_async);
+    return F.lambda(parameters, docs_of(expression_statements(body, RETURN)), is_async);
 }
 
 function single_expression(node: Node): Node | undefined {
@@ -1488,7 +1498,7 @@ function macro_short_name(node: Node): string {
 function macro_expression(node: Node): Expr {
     const name = node.childForFieldName('macro')?.text ?? '';
     const short_name = macro_short_name(node);
-    const name_doc = name.replaceAll('::', '.');
+    const name_doc = name.replaceAll('::', F.module_separator);
     const token_tree = node.namedChildren.find((child) => child.type === 'token_tree');
     if (!token_tree) return atom(raw(node));
     if (short_name === 'json') return atom(json_value(token_tree.children.slice(1, -1)));
@@ -1499,43 +1509,33 @@ function macro_expression(node: Node): Expr {
     if (parsed.kind === 'fields') return atom(call_doc(name_doc, parsed.docs));
     if (short_name === 'vec') {
         const [item, count] = parsed.nodes;
-        if (parsed.repeat && item && count)
-            return { doc: concat('[', expression(item).doc, '] * ', expression(count).doc), precedence: 11 };
-        return atom(
-            bracketed(
-                '[',
-                parsed.nodes.map((arg) => expression(arg).doc),
-                ']',
-            ),
-        );
+        if (parsed.repeat && item && count) return F.repeat(expression(item).doc, expression(count));
+        return atom(F.list(parsed.nodes.map((arg) => expression(arg).doc)));
     }
     const args = with_format_string(parsed.nodes, FORMAT_STRING_POSITION[short_name]);
     if ((short_name === 'format' || short_name === 'format_args') && args[0] !== undefined) return atom(args[0]);
     if (short_name === 'assert' && args[0] !== undefined)
-        return { doc: concat('assert ', join(', ', args)), precedence: LAMBDA };
+        return { doc: F.assert(args[0], args.length > 1 ? join(', ', args.slice(1)) : null), precedence: LAMBDA };
     if ((short_name === 'assert_eq' || short_name === 'assert_ne') && args[0] !== undefined && args[1] !== undefined) {
-        const operator = short_name === 'assert_eq' ? ' == ' : ' != ';
-        return {
-            doc: concat('assert ', join(', ', [concat(args[0], operator, args[1]), ...args.slice(2)])),
-            precedence: LAMBDA,
-        };
+        const operator = short_name === 'assert_eq' ? F.equals : F.not_equals;
+        const message = args.length > 2 ? join(', ', args.slice(2)) : null;
+        return { doc: F.assert(concat(args[0], ` ${operator} `, args[1]), message), precedence: LAMBDA };
     }
-    if (PRINTING_MACROS.has(short_name)) return atom(call_doc('print', args));
-    if (RAISING_MACROS.has(short_name))
-        return { doc: concat('raise ', call_doc(short_name, args)), precedence: LAMBDA };
+    if (PRINTING_MACROS.has(short_name)) return atom(F.print(args));
+    if (RAISING_MACROS.has(short_name)) return { doc: F.raise(call_doc(short_name, args)), precedence: LAMBDA };
     return atom(call_doc(name_doc, args));
 }
 
 function props_expression(token_tree: Node): Expr | undefined {
     const parts = split_tokens(token_tree.children.slice(1, -1), ',');
-    const entries: Doc[] = [];
+    const entries: [Doc, Doc][] = [];
     for (const part of parts) {
         if (part.length === 0) continue;
         const arrow = part.findIndex((token) => token.type === '=>');
         if (arrow < 0) {
             const name = tokens_text(part).trim();
             if (!/^[a-zA-Z_][a-zA-Z0-9_]*$/.test(name)) return undefined;
-            entries.push(concat(`"${name}": `, name));
+            entries.push([`"${name}"`, F.variable(name)]);
             continue;
         }
         const key = tokens_text(part.slice(0, arrow)).trim();
@@ -1544,10 +1544,9 @@ function props_expression(token_tree: Node): Expr | undefined {
         const paren = parsed.descendantsOfType('parenthesized_expression')[0];
         const value = paren?.namedChildren.find((child) => !is_comment(child));
         if (parsed.hasError || !value) return undefined;
-        const quoted_key = key.startsWith('"') ? key : `"${key}"`;
-        entries.push(concat(quoted_key, ': ', expression(value).doc));
+        entries.push([key.startsWith('"') ? key : `"${key}"`, expression(value).doc]);
     }
-    return atom(bracketed('{', entries, '}'));
+    return atom(F.dict(entries));
 }
 
 function matches_expression(token_tree: Node): Expr | undefined {
@@ -1558,7 +1557,7 @@ function matches_expression(token_tree: Node): Expr | undefined {
     const arm = parsed.descendantsOfType('match_arm')[0];
     if (parsed.hasError || !match || !arm) return undefined;
     const parts = arm_parts(arm);
-    const guard = parts.guard ? concat(' if ', condition(parts.guard).doc) : '';
+    const guard = parts.guard ? concat(F.name === 'python' ? ' if ' : ' && ', condition(parts.guard).doc) : '';
     const subject = wrap(expression_or_raw(match.childForFieldName('value')), ATOM);
     return { doc: concat(subject, ' matches ', pattern_doc(parts.pattern), guard), precedence: COMPARE };
 }
@@ -1597,9 +1596,9 @@ function parse_macro_arguments(token_tree: Node): ParsedArguments | undefined {
     const struct = as_struct.descendantsOfType('struct_expression')[0];
     if (as_struct.hasError || !struct) return undefined;
     const docs = (struct.childForFieldName('body')?.namedChildren ?? []).flatMap((field) => {
-        if (field.type === 'shorthand_field_initializer') return [concat(field.text, '=', field.text)];
+        if (field.type === 'shorthand_field_initializer') return [F.named_argument(field.text, F.variable(field.text))];
         if (field.type !== 'field_initializer') return [];
-        return [concat(field_text(field, 'field'), '=', expression_or_raw(field.childForFieldName('value')).doc)];
+        return [F.named_argument(field_text(field, 'field'), expression_or_raw(field.childForFieldName('value')).doc)];
     });
     return { kind: 'fields', docs };
 }
@@ -1635,41 +1634,49 @@ function with_format_string(args: Node[], position: number | undefined): Doc[] {
     return [...args.slice(0, position).map(argument_doc), format_string(format.text, positional, named)];
 }
 
-function format_string(literal: string, positional: Node[], named: Map<string, Node>): string {
+function format_string(literal: string, positional: Node[], named: Map<string, Node>): Doc {
     let next_positional = 0;
-    const flat = (node: Node | undefined) => (node ? flat_text(expression(node).doc) : '?');
-    const converted = literal
-        .slice(1, -1)
-        .replace(/\{\{|\}\}|\{([^{}]*)\}/g, (match, placeholder: string | undefined) => {
-            if (placeholder === undefined) return match;
-            const [argument = '', spec] = placeholder.split(/:(.*)/s);
-            let value: string;
-            if (argument === '') value = flat(positional[next_positional++]);
-            else if (/^\d+$/.test(argument)) value = flat(positional[Number(argument)]);
-            else value = named.has(argument) ? flat(named.get(argument)) : argument;
-            if (spec === undefined || spec === '') return `{${value}}`;
-            if (spec === '?' || spec === '#?') return `{${value}!r}`;
-            return `{${value}:${spec}}`;
-        });
-    return `f"${converted}"`;
+    const value_of = (node: Node | undefined): Doc => (node ? expression(node).doc : '?');
+    const parts: FormatPart[] = [];
+    const body = literal.slice(1, -1);
+    let last = 0;
+    for (const match of body.matchAll(/\{\{|\}\}|\{([^{}]*)\}/g)) {
+        const index = match.index ?? 0;
+        if (index > last) parts.push({ text: body.slice(last, index) });
+        last = index + match[0].length;
+        const placeholder = match[1];
+        if (placeholder === undefined) {
+            parts.push({ text: match[0][0] as string });
+            continue;
+        }
+        const [argument = '', spec] = placeholder.split(/:(.*)/s);
+        let value: Doc;
+        if (argument === '') value = value_of(positional[next_positional++]);
+        else if (/^\d+$/.test(argument)) value = value_of(positional[Number(argument)]);
+        else value = named.has(argument) ? value_of(named.get(argument)) : F.variable(argument);
+        const debug = spec === '?' || spec === '#?';
+        parts.push({ value, spec: debug || spec === '' ? undefined : spec, debug });
+    }
+    if (last < body.length) parts.push({ text: body.slice(last) });
+    return F.format_string(parts);
 }
 
 function json_value(tokens: Node[]): Doc {
     const [first] = tokens;
-    if (!first) return 'None';
+    if (!first) return F.none;
     if (tokens.length === 1 && first.type === 'token_tree') {
         const open = first.children[0]?.type;
         const parts = split_tokens(first.children.slice(1, -1), ',');
         if (open === '{') {
-            const entries = parts.map((part) => {
+            const entries = parts.map((part): [Doc, Doc] => {
                 const [key, value] = split_tokens(part, ':', 2);
-                return concat(tokens_text(key ?? []), ': ', json_value(value ?? []));
+                return [tokens_text(key ?? []), json_value(value ?? [])];
             });
-            return bracketed('{', entries, '}');
+            return F.dict(entries);
         }
-        if (open === '[') return bracketed('[', parts.map(json_value), ']');
+        if (open === '[') return F.list(parts.map(json_value));
     }
-    if (tokens.length === 1 && first.type === 'identifier' && first.text === 'null') return 'None';
+    if (tokens.length === 1 && first.type === 'identifier' && first.text === 'null') return F.none;
     const text = tokens_text(tokens);
     const parsed = settings.parse(`fn __m() { __m(${text}); }`);
     const arg = parsed.descendantsOfType('arguments')[0]?.namedChildren[0];

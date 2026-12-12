@@ -123,6 +123,9 @@ code {
 .tok-operator {
     color: #0550ae;
 }
+.tok-variable {
+    color: #116329;
+}
 .tok-path-sep {
     color: var(--muted);
     opacity: 0.45;

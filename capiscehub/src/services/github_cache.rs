@@ -8,7 +8,7 @@ use crate::services::github_client::{
     self, GitHubApiError, GitHubPullDetail, GitHubPullFile, GitHubPullRequest, GitHubRepository,
     GitHubUserRepository, TreeEntry,
 };
-use crate::services::transforms::{self, Transform, rendered::RenderedFile};
+use crate::services::transforms::{self, Flavor, Transform, rendered::RenderedFile};
 
 const METADATA_TTL: Duration = Duration::from_secs(60);
 const IMMUTABLE_TTL: Duration = Duration::from_secs(60 * 60 * 24);
@@ -99,14 +99,16 @@ pub fn key_for_rendered_blob(
     name: &str,
     git_ref: &str,
     path: &str,
+    flavor: Flavor,
 ) -> String {
     let path_hash = &github_client::sha256_hex(path)[..24];
     // The blob carries rendered pseudocode, so a new transform bundle must not reuse older renders.
     format!(
-        "v5:gh:{}:blob:{}:{}:{git_ref}:{path_hash}",
+        "v6:gh:{}:blob:{}:{}:{}:{git_ref}:{path_hash}",
         scope.key_segment(),
         repo_hash(owner, name),
-        transforms::runtime_version()
+        transforms::runtime_version(),
+        flavor.name(),
     )
 }
 
@@ -337,8 +339,9 @@ pub async fn read_rendered_blob(
     name: &str,
     git_ref: &str,
     path: &str,
+    flavor: Flavor,
 ) -> Result<Option<CachedBlob>, GitHubApiError> {
-    let key = key_for_rendered_blob(scope, owner, name, git_ref, path);
+    let key = key_for_rendered_blob(scope, owner, name, git_ref, path, flavor);
     if let Ok(Some(cached)) = cache::get::<CachedBlob>(&key).await {
         return Ok(Some(cached));
     }
@@ -353,7 +356,7 @@ pub async fn read_rendered_blob(
 
     let (transform, lookup_failed) =
         find_transform(scope, token, owner, name, git_ref, path, config_paths.as_deref()).await;
-    let result = transforms::render_cached(&raw, path, &transform).await;
+    let result = transforms::render_cached(&raw, path, &transform.with_flavor(flavor)).await;
 
     let blob = CachedBlob {
         path: path.to_string(),

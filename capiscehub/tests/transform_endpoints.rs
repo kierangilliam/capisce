@@ -78,10 +78,64 @@ async fn blob_endpoint_returns_structured_pseudocode_for_rust_files(app: Applica
     assert_eq!(body["transformed"], Value::Null);
     assert_eq!(body["transform_error"], Value::Null);
     let text = rendered_text(&body);
-    assert!(text.starts_with("pub fn add(left: int, right: int) -> int:"), "{text}");
+    assert!(text.starts_with("pub def add(left: int, right: int) -> int:"), "{text}");
     assert!(text.contains("return left + right"), "{text}");
     assert_eq!(body["rendered"]["lines"][0]["source_line"].as_u64(), Some(1));
     assert_eq!(body["rendered"]["items"][0]["name"].as_str(), Some("add"));
+}
+
+#[laravel::test]
+async fn blob_endpoint_renders_the_requested_flavor(app: Application) {
+    seed_source_with_config(None).await;
+
+    let php = app
+        .get(format!(
+            "/api/github/acme/demo/blob?git_ref={SHA}&path=lib.rs&flavor=php"
+        ))
+        .await
+        .assert_ok()
+        .json();
+    let text = rendered_text(&php);
+    assert!(text.starts_with("function add(int $left, int $right): int {"), "{text}");
+    assert!(text.contains("return $left + $right;"), "{text}");
+
+    let typescript = app
+        .get(format!(
+            "/api/github/acme/demo/blob?git_ref={SHA}&path=lib.rs&flavor=typescript"
+        ))
+        .await
+        .assert_ok()
+        .json();
+    let text = rendered_text(&typescript);
+    assert!(
+        text.starts_with("export function add(left: number, right: number): number {"),
+        "{text}"
+    );
+    assert!(text.contains("console.log(\"adding\")"), "{text}");
+
+    // The same file in another flavor is cached separately.
+    let python = rendered_text(&fetch_blob(&app).await);
+    assert!(python.starts_with("pub def add("), "{python}");
+}
+
+#[laravel::test]
+async fn blob_endpoint_uses_the_signed_in_users_flavor(app: Application) -> laravel::Result<()> {
+    seed_source_with_config(None).await;
+    let user = User::factory().create().await?;
+    let mut user = user;
+    laravel::model::update!(user {
+        pseudocode_flavor: Some("php".to_string())
+    })
+    .await?;
+
+    let body = app
+        .get(format!("/api/github/acme/demo/blob?git_ref={SHA}&path=lib.rs"))
+        .acting_as(&user)
+        .await
+        .assert_ok()
+        .json();
+    assert!(rendered_text(&body).contains("$left + $right"));
+    Ok(())
 }
 
 #[laravel::test]
@@ -96,7 +150,7 @@ options = { parameter_types = false }
     .await;
 
     let text = rendered_text(&fetch_blob(&app).await);
-    assert!(text.starts_with("pub fn add(left, right) -> int:"), "{text}");
+    assert!(text.starts_with("pub def add(left, right) -> int:"), "{text}");
 }
 
 #[laravel::test]
@@ -193,7 +247,7 @@ async fn transform_results_are_cached_by_content_and_transform(app: Application)
         transforms::key_for_result(SOURCE, "lib.rs", &with_options, false)
     );
     let rendered = transforms::render_cached(SOURCE, "lib.rs", &with_options).await;
-    assert!(rendered.rendered.unwrap().text().starts_with("pub fn add(left, right)"));
+    assert!(rendered.rendered.unwrap().text().starts_with("pub def add(left, right)"));
 }
 
 async fn mcp_call(app: &Application, tool: &str, arguments: Value) -> Value {
@@ -302,7 +356,7 @@ async fn mcp_transform_snippet_applies_repository_configuration(app: Application
 
     assert_eq!(
         payload["pseudocode"].as_str(),
-        Some("fn double(value) -> int:\n    return value * 2")
+        Some("def double(value) -> int:\n    return value * 2")
     );
 }
 
@@ -319,7 +373,7 @@ async fn mcp_transform_file_returns_the_cached_rendering(app: Application) {
 
     let pseudocode = payload["pseudocode"].as_str().unwrap();
     assert!(
-        pseudocode.starts_with("pub fn add(left: int, right: int) -> int:"),
+        pseudocode.starts_with("pub def add(left: int, right: int) -> int:"),
         "{pseudocode}"
     );
     assert_eq!(payload["line_map"][0].as_u64(), Some(1));

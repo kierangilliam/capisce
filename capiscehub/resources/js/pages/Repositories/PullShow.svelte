@@ -23,6 +23,7 @@
         parse_patch_to_hunks,
         symbol_definition,
         type BuiltFileDiff,
+        type DiffSide,
         type SymbolDefinition,
         type SymbolInfo,
     } from '@/lib/diff';
@@ -79,6 +80,7 @@
         viewed_settings = UNCONFIGURED_VIEWED_SETTINGS,
         viewed_paths = [],
         changed_since_viewed_shas = {},
+        changed_since_viewed_base_shas = {},
         pull_node_id = null,
         stack = null,
         merge_methods = ['merge', 'squash', 'rebase'],
@@ -94,6 +96,7 @@
         viewed_settings?: ViewedSettings;
         viewed_paths?: string[];
         changed_since_viewed_shas?: Record<string, string>;
+        changed_since_viewed_base_shas?: Record<string, string>;
         pull_node_id?: string | null;
         stack?: PullStack | null;
         merge_methods?: MergeMethod[];
@@ -261,6 +264,7 @@
         const response = await fetch(
             `/api/github/${encodeURIComponent(repository.owner)}/${encodeURIComponent(repository.name)}/blob?git_ref=${encodeURIComponent(git_ref)}&path=${encodeURIComponent(path)}`,
         );
+        if (response.status === 404) blob_cache = { ...blob_cache, [key]: '' };
         if (!response.ok) return '';
         const data = (await response.json()) as BlobResponse;
         blob_cache = { ...blob_cache, [key]: data.raw };
@@ -293,33 +297,44 @@
         return all_changes_mode[path] ? undefined : changed_since[path];
     }
 
+    // The pull request's base when the user viewed a file it has since changed, when that base has moved on since.
+    function since_viewed_base_sha(file: GitHubPullFile): string | undefined {
+        if (!since_viewed_sha(file.filename) || !has_base(file)) return undefined;
+        return changed_since_viewed_base_shas[file.filename];
+    }
+
+    function file_blobs(file: GitHubPullFile, base_override?: string): { sha: string; path: string }[] {
+        const pr_base_path = file.previous_filename ?? file.filename;
+        const blobs: { sha: string; path: string }[] = [];
+        if (has_base(file, base_override)) {
+            blobs.push(base_override ? { sha: base_override, path: file.filename } : { sha: pull.base_sha, path: pr_base_path });
+        }
+        if (file.status !== 'removed') blobs.push({ sha: pull.head_sha, path: file.filename });
+        const viewed_base_sha = base_override ? since_viewed_base_sha(file) : undefined;
+        if (viewed_base_sha) {
+            blobs.push({ sha: viewed_base_sha, path: pr_base_path }, { sha: pull.base_sha, path: pr_base_path });
+        }
+        return blobs;
+    }
+
     function file_load_key(file: GitHubPullFile, base_override?: string): string {
         return `${base_override ?? pull.base_sha}:${pull.head_sha}:${file.filename}`;
     }
 
     function needs_load(file: GitHubPullFile, base_override?: string): boolean {
-        const base_sha = base_override ?? pull.base_sha;
-        const base_path = base_override ? file.filename : (file.previous_filename ?? file.filename);
-        const need_base = has_base(file, base_override) && blob_cache[`${base_sha}:${base_path}`] === undefined;
-        const need_head = file.status !== 'removed' && blob_cache[`${pull.head_sha}:${file.filename}`] === undefined;
         // The blob response carries the server-rendered pseudocode, so the raw blobs are all a file needs.
-        return need_base || need_head;
+        return file_blobs(file, base_override).some((blob) => blob_cache[`${blob.sha}:${blob.path}`] === undefined);
     }
 
     async function ensure_file_loaded(file: GitHubPullFile, base_override?: string) {
-        const base_sha = base_override ?? pull.base_sha;
         const load_key = file_load_key(file, base_override);
         if (in_flight_loads.has(load_key) || !needs_load(file, base_override)) return;
-        const base_path = base_override ? file.filename : (file.previous_filename ?? file.filename);
 
         in_flight_loads.add(load_key);
         loading_files = { ...loading_files, [file.filename]: true };
         try {
             // The blob response carries the server-rendered pseudocode, cached alongside the raw text.
-            await Promise.all([
-                has_base(file, base_override) ? fetch_blob_raw(base_sha, base_path) : Promise.resolve(''),
-                file.status === 'removed' ? Promise.resolve('') : fetch_blob_raw(pull.head_sha, file.filename),
-            ]);
+            await Promise.all(file_blobs(file, base_override).map((blob) => fetch_blob_raw(blob.sha, blob.path)));
         } catch {
             // Fall back to GitHub patch if the fetch fails
         } finally {
@@ -351,6 +366,12 @@
         return last < head_raw.replace(/\n$/, '').split('\n').length;
     }
 
+    function diff_side(sha: string, path: string, pseudocode: boolean): DiffSide | null {
+        const raw = blob_cache[`${sha}:${path}`];
+        if (raw === undefined) return null;
+        return { raw, rendered: pseudocode && raw ? (rendered_cache[`${sha}:${path}`] ?? null) : null };
+    }
+
     function built_diff_for(file: GitHubPullFile): BuiltFileDiff {
         const lang = file_language(file.filename);
         const is_rs = file.filename.endsWith('.rs');
@@ -361,7 +382,12 @@
 
         const base_raw = has_base(file, since_sha) ? blob_cache[`${base_sha}:${base_path}`] : '';
         const head_raw = file.status === 'removed' ? '' : blob_cache[`${pull.head_sha}:${file.filename}`];
-        const have_blobs = base_raw !== undefined && head_raw !== undefined;
+        const viewed_base_sha = since_viewed_base_sha(file);
+        const pr_base_path = file.previous_filename ?? file.filename;
+        const old_base = viewed_base_sha ? diff_side(viewed_base_sha, pr_base_path, is_rs && lang === 'python') : null;
+        const new_base = viewed_base_sha ? diff_side(pull.base_sha, pr_base_path, is_rs && lang === 'python') : null;
+        const have_rebase_blobs = !viewed_base_sha || Boolean(old_base && new_base);
+        const have_blobs = base_raw !== undefined && head_raw !== undefined && have_rebase_blobs;
 
         if (have_blobs && (full || since_sha || (is_rs && lang === 'python'))) {
             const old_rendered =
@@ -372,15 +398,17 @@
                 is_rs && lang === 'python' && head_raw
                     ? (rendered_cache[`${pull.head_sha}:${file.filename}`] ?? null)
                     : null;
-            const rich = build_rich_diff({
-                filename: file.filename,
-                base_raw,
-                head_raw,
-                old_rendered,
-                new_rendered,
-                full,
-            });
-            // Changes the pseudocode omits (e.g. `mod`/`use` lines) leave its diff empty; show the Rust patch instead.
+            const rebase = old_base?.raw && new_base?.raw ? { old_base, new_base } : null;
+            const rich = build_rich_diff({ filename: file.filename, base_raw, head_raw, old_rendered, new_rendered, rebase, full });
+            // Changes the pseudocode omits (e.g. `mod`/`use` lines) leave its diff empty; show the Rust diff instead.
+            if (rich.pseudocode && rich.hunks.length === 0 && since_sha) {
+                const rust_rebase = rebase && {
+                    old_base: { raw: rebase.old_base.raw, rendered: null },
+                    new_base: { raw: rebase.new_base.raw, rendered: null },
+                };
+                const rust = build_rich_diff({ filename: file.filename, base_raw, head_raw, rebase: rust_rebase, full });
+                return { ...rust, pseudocode_unchanged: rust.hunks.length > 0 };
+            }
             if (rich.pseudocode && rich.hunks.length === 0 && file.patch) {
                 return { hunks: parse_patch_to_hunks(file.patch), items: {}, pseudocode_unchanged: true };
             }
@@ -1272,6 +1300,7 @@
                     paths,
                     viewed: mark_viewed,
                     head_sha: pull.head_sha,
+                    base_sha: pull.base_sha,
                     pull_node_id,
                 }),
             },
@@ -2542,7 +2571,11 @@
                                                 The pseudocode is unchanged; these changes only affect lines it leaves out. Showing the Rust diff.
                                             </p>
                                         {/if}
-                                        {#if since_active && since_sha}
+                                        {#if since_active && since_sha && built.hunks.length === 0}
+                                            <p class="since-banner">
+                                                Nothing changed here since you last marked this viewed (<code>{since_sha.slice(0, 7)}</code>).
+                                            </p>
+                                        {:else if since_active && since_sha}
                                             <p class="since-banner">
                                                 Showing changes since you last marked this viewed (<code>{since_sha.slice(0, 7)}</code>).
                                             </p>

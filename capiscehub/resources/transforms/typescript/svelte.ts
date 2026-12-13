@@ -8,6 +8,7 @@ import type { PrintedLine, RenderedFile, RenderedItem } from '../types';
 import {
     type Names,
     names_in,
+    render_expression_statement,
     render_expression_text,
     render_pattern_text,
     render_typescript,
@@ -16,7 +17,13 @@ import {
 
 type Parse = (source: string) => Node;
 /** What template expressions are rendered with; `scope` holds the names the scripts declare. */
-type Template = { settings: TypeScriptSettings; parse: Parse; scope: Names };
+type Template = {
+    settings: TypeScriptSettings;
+    parse: Parse;
+    scope: Names;
+    expr_cache: Map<string, string | null>;
+    pattern_cache: Map<string, string>;
+};
 type Block = {
     kind: 'script' | 'style';
     start: number;
@@ -41,16 +48,49 @@ export function render_svelte(source: string, settings: TypeScriptSettings, pars
 
     use_flavor(settings.options.flavor);
     const found = blocks(source);
-    const scripts = new Map(
-        found.filter((block) => block.kind === 'script').map((block) => [block, parse_script(source, block, parse)]),
-    );
+    const scripts = new Map<Block, Node>();
+    const script_names = new Map<Block, Names>();
     const scope: Names = { values: new Set(), functions: new Set() };
-    for (const root of scripts.values()) {
+    for (const block of found) {
+        if (block.kind !== 'script') continue;
+        const root = parse_script(source, block, parse);
+        scripts.set(block, root);
         const names = names_in(root);
+        script_names.set(block, names);
         for (const name of names.values) scope.values.add(name);
         for (const name of names.functions) scope.functions.add(name);
     }
-    const template: Template = { settings, parse, scope };
+
+    // Collect markup segments once so we can batch-parse all unique template expressions in a single tree-sitter call.
+    const markup_ranges: [number, number][] = [];
+    let scan_cursor = 0;
+    for (const block of found) {
+        markup_ranges.push([scan_cursor, block.start]);
+        scan_cursor = block.end;
+    }
+    markup_ranges.push([scan_cursor, source.length]);
+
+    const expr_codes = new Set<string>();
+    const pattern_codes = new Set<string>();
+    for (const [from, to] of markup_ranges) {
+        collect_markup_codes(source, from, to, expr_codes, pattern_codes);
+    }
+
+    const template: Template = {
+        settings,
+        parse,
+        scope,
+        expr_cache: new Map(),
+        pattern_cache: new Map(),
+    };
+    if (expr_codes.size > 0) {
+        batch_render_expressions(Array.from(expr_codes), template);
+    }
+    if (pattern_codes.size > 0) {
+        batch_render_patterns(Array.from(pattern_codes), template);
+    }
+    // Restore flavor in case any fallback touched it.
+    use_flavor(settings.options.flavor);
 
     let cursor = 0;
     for (const block of found) {
@@ -59,7 +99,7 @@ export function render_svelte(source: string, settings: TypeScriptSettings, pars
         if (!root) {
             push_section(verbatim_lines(source, block.start, block.end));
         } else {
-            const rendered = render_typescript(root, settings);
+            const rendered = render_typescript(root, settings, script_names.get(block));
             const offset = items.length;
             items.push(
                 ...rendered.items.map((item) => ({
@@ -109,17 +149,22 @@ function blocks(source: string): Block[] {
     return found;
 }
 
-/** Parses the script with everything else blanked out, so rows and columns match the .svelte file. */
+/**
+ * Parses the script with leading newlines and spaces matching `block.content_start`'s row and column,
+ * so every node's row and column matches the `.svelte` file without feeding trailing markup/styles to tree-sitter.
+ */
 function parse_script(source: string, block: Block, parse: Parse): Node {
-    const blanked =
-        blank_out(source.slice(0, block.content_start)) +
-        source.slice(block.content_start, block.content_end) +
-        blank_out(source.slice(block.content_end));
-    return parse(blanked);
-}
-
-function blank_out(text: string): string {
-    return text.replace(/[^\n]/g, ' ');
+    let newlines = 0;
+    let last_nl = -1;
+    for (let i = 0; i < block.content_start; i++) {
+        if (source.charCodeAt(i) === 10) {
+            newlines++;
+            last_nl = i;
+        }
+    }
+    const col = block.content_start - (last_nl + 1);
+    const prefix = '\n'.repeat(newlines) + ' '.repeat(col);
+    return parse(prefix + source.slice(block.content_start, block.content_end));
 }
 
 function line_of(source: string, offset: number): number {
@@ -138,9 +183,11 @@ function trim_blank(lines: PrintedLine[]): PrintedLine[] {
     while (start < end && lines[start]?.text.trim() === '') start++;
     while (end > start && lines[end - 1]?.text.trim() === '') end--;
     const kept: PrintedLine[] = [];
-    for (const printed of lines.slice(start, end)) {
-        if (printed.text.trim() === '' && kept.at(-1)?.text.trim() === '') continue;
-        kept.push(printed.text.trim() === '' ? { ...printed, text: '' } : printed);
+    for (let i = start; i < end; i++) {
+        const printed = lines[i] as PrintedLine;
+        const is_empty = printed.text.trim() === '';
+        if (is_empty && kept.length > 0 && (kept[kept.length - 1] as PrintedLine).text.trim() === '') continue;
+        kept.push(is_empty ? { ...printed, text: '' } : printed);
     }
     return kept;
 }
@@ -168,15 +215,171 @@ function markup_lines(source: string, from: number, to: number, template: Templa
 
 const TAG = /^([#:/@]?)(\w*)(\s*)([\s\S]*)$/;
 
+function collect_markup_codes(
+    source: string,
+    from: number,
+    to: number,
+    exprs: Set<string>,
+    patterns: Set<string>,
+): void {
+    const chunk = source.slice(from, to);
+    if (chunk.indexOf('{') === -1) return;
+    const raw_lines = chunk.split('\n');
+    for (let i = 0; i < raw_lines.length; i++) {
+        const text = (raw_lines[i] as string).trimEnd();
+        if (text.indexOf('{') === -1) continue;
+        for (const [start, end] of brace_groups(text)) {
+            collect_tag_codes(text.slice(start + 1, end), exprs, patterns);
+        }
+    }
+}
+
+function collect_tag_codes(inner: string, exprs: Set<string>, patterns: Set<string>): void {
+    const [, sigil = '', keyword = '', , rest = ''] = TAG.exec(inner) ?? [];
+    if (sigil === '') {
+        if (inner.trim() === '' || inner.trimStart().startsWith('...')) return;
+        exprs.add(inner);
+        return;
+    }
+    switch (`${sigil}${keyword}`) {
+        case '#if':
+        case '#key':
+        case '#await':
+        case '@html':
+        case '@render':
+            exprs.add(rest);
+            return;
+        case ':else':
+            if (rest.startsWith('if ')) exprs.add(rest.slice(3));
+            return;
+        case ':then':
+        case ':catch':
+            if (rest) patterns.add(rest);
+            return;
+        case '#each':
+            collect_each_codes(rest, exprs, patterns);
+            return;
+        case '@const': {
+            const equals = rest.indexOf('=');
+            if (equals < 0) return;
+            patterns.add(rest.slice(0, equals).trim());
+            exprs.add(rest.slice(equals + 1).trim());
+            return;
+        }
+    }
+}
+
+function collect_each_codes(rest: string, exprs: Set<string>, patterns: Set<string>): void {
+    const as_index = rest.lastIndexOf(' as ');
+    if (as_index < 0) {
+        exprs.add(rest);
+        return;
+    }
+    exprs.add(rest.slice(0, as_index).trim());
+    let binding = rest.slice(as_index + 4).trim();
+    const key_match = /\s*\(([\s\S]*)\)$/.exec(binding);
+    if (key_match && !/^[[{]/.test(binding.slice(key_match.index).trim()) && key_match.index > 0) {
+        exprs.add(key_match[1] ?? '');
+        binding = binding.slice(0, key_match.index).trim();
+    }
+    const comma = top_level_comma(binding);
+    const item = comma < 0 ? binding : binding.slice(0, comma).trim();
+    patterns.add(item);
+}
+
+function batch_render_expressions(codes: string[], template: Template): void {
+    if (codes.length === 0) return;
+    if (codes.length === 1) {
+        const code = codes[0] as string;
+        template.expr_cache.set(
+            code,
+            render_expression_text(template.parse(`(${code});`), template.settings, template.scope),
+        );
+        return;
+    }
+    const parts: string[] = [];
+    for (let i = 0; i < codes.length; i++) parts.push(`(${codes[i]});`);
+    const root = template.parse(parts.join('\n'));
+    if (!root.hasError) {
+        const children = root.namedChildren;
+        if (children.length === codes.length) {
+            let all_expr = true;
+            for (let i = 0; i < children.length; i++) {
+                if ((children[i] as Node).type !== 'expression_statement') {
+                    all_expr = false;
+                    break;
+                }
+            }
+            if (all_expr) {
+                for (let i = 0; i < children.length; i++) {
+                    const rendered = render_expression_statement(
+                        children[i] as Node,
+                        template.settings,
+                        template.scope,
+                    );
+                    template.expr_cache.set(codes[i] as string, rendered);
+                }
+                return;
+            }
+        }
+    }
+    const mid = codes.length >> 1;
+    batch_render_expressions(codes.slice(0, mid), template);
+    batch_render_expressions(codes.slice(mid), template);
+}
+
+function batch_render_patterns(codes: string[], template: Template): void {
+    if (codes.length === 0) return;
+    if (codes.length === 1) {
+        const code = codes[0] as string;
+        template.pattern_cache.set(code, render_single_pattern(code, template));
+        return;
+    }
+    const parts: string[] = [];
+    for (let i = 0; i < codes.length; i++) parts.push(`for (const ${codes[i]} of __items) {}`);
+    const root = template.parse(parts.join('\n'));
+    if (!root.hasError) {
+        const children = root.namedChildren;
+        if (children.length === codes.length) {
+            let all_ok = true;
+            for (let i = 0; i < children.length; i++) {
+                if ((children[i] as Node).type !== 'for_in_statement') {
+                    all_ok = false;
+                    break;
+                }
+            }
+            if (all_ok) {
+                for (let i = 0; i < children.length; i++) {
+                    const left = (children[i] as Node).childForFieldName('left');
+                    const code = codes[i] as string;
+                    template.pattern_cache.set(code, left ? render_pattern_text(left, template.settings) : code);
+                }
+                return;
+            }
+        }
+    }
+    const mid = codes.length >> 1;
+    batch_render_patterns(codes.slice(0, mid), template);
+    batch_render_patterns(codes.slice(mid), template);
+}
+
+function render_single_pattern(code: string, template: Template): string {
+    const root = template.parse(`for (const ${code} of __items) {}`);
+    const left = root.firstDescendantOfType('for_in_statement')?.childForFieldName('left');
+    if (root.hasError || !left) return code;
+    return render_pattern_text(left, template.settings);
+}
+
 /** Every `{...}` that opens and closes on the line has its expression written in the flavor. */
 function template_line(text: string, template: Template): string {
+    if (text.indexOf('{') === -1) return text;
     let result = '';
     let cursor = 0;
     for (const [start, end] of brace_groups(text)) {
         result += text.slice(cursor, start) + template_tag(text.slice(start + 1, end), template);
         cursor = end + 1;
     }
-    return result + text.slice(cursor);
+    return cursor === 0 ? text : result + text.slice(cursor);
 }
 
 function template_tag(inner: string, template: Template): string {
@@ -238,7 +441,10 @@ function brace_groups(text: string): [number, number][] {
 }
 
 function expression_text(code: string, template: Template): string | null {
-    return render_expression_text(template.parse(`(${code});`), template.settings, template.scope);
+    if (template.expr_cache.has(code)) return template.expr_cache.get(code) ?? null;
+    const rendered = render_expression_text(template.parse(`(${code});`), template.settings, template.scope);
+    template.expr_cache.set(code, rendered);
+    return rendered;
 }
 
 function each_body(rest: string, template: Template, expression: (code: string) => string): string {
@@ -259,10 +465,11 @@ function each_body(rest: string, template: Template, expression: (code: string) 
 }
 
 function pattern(code: string, template: Template): string {
-    const root = template.parse(`for (const ${code} of __items) {}`);
-    const left = root.descendantsOfType('for_in_statement')[0]?.childForFieldName('left');
-    if (root.hasError || !left) return code;
-    return render_pattern_text(left, template.settings);
+    const cached = template.pattern_cache.get(code);
+    if (cached !== undefined) return cached;
+    const rendered = render_single_pattern(code, template);
+    template.pattern_cache.set(code, rendered);
+    return rendered;
 }
 
 function top_level_comma(text: string): number {

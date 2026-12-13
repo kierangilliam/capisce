@@ -13,6 +13,8 @@ pub struct Repository {
     #[default]
     pub auto_view_removed_files: bool,
     #[default]
+    pub auto_view_style_blocks: bool,
+    #[default]
     pub viewed_settings_configured: bool,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,

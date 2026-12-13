@@ -4,6 +4,7 @@
 export type ViewedSettings = {
     viewed_globs: string[];
     auto_view_removed_files: boolean;
+    auto_view_style_blocks: boolean;
     configured: boolean;
 };
 
@@ -11,6 +12,7 @@ export type ViewedSettings = {
 export const UNCONFIGURED_VIEWED_SETTINGS: ViewedSettings = {
     viewed_globs: ['*.lock', 'package-lock.json', 'pnpm-lock.yaml', 'Cargo.lock'],
     auto_view_removed_files: false,
+    auto_view_style_blocks: false,
     configured: false,
 };
 

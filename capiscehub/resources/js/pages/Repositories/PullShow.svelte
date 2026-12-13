@@ -38,6 +38,7 @@
     import { render_github_html, render_markdown } from '@/lib/markdown';
     import { describe_staleness, fetch_merge_state, has_conflicts, same_stack, type Mergeability } from '@/lib/merge_state';
     import { line_snippet } from '@/lib/pr_comments';
+    import { has_style_blocks, style_only_hunks } from '@/lib/style_hunks';
     import {
         FLAVOR_BLURBS,
         FLAVOR_LABELS,
@@ -222,6 +223,8 @@
     let copied_path = $state<string | null>(null);
     let pins = $state<Record<string, string[]>>({});
     let reviewed_items = $state<Record<string, string[]>>({});
+    // Style-only hunks the repository marks reviewed that the reader unmarked.
+    let unmarked_style_hunks = $state<Record<string, string[]>>({});
     let hidden_items = $state<Record<string, string[]>>({});
     let comments = $state<GitHubPullComment[]>([]);
     let viewed_undo = $state.raw<ViewedUndoEntry[]>([]);
@@ -269,6 +272,7 @@
     let tabs_storage_key = $derived(`capisce:pr-tabs:${pr_key}`);
     let pins_storage_key = $derived(`capisce:pr-pins:${pr_key}`);
     let reviewed_items_key = $derived(`capisce:pr-reviewed-items:${pr_key}`);
+    let unmarked_style_hunks_key = $derived(`capisce:pr-unmarked-style-hunks:${pr_key}`);
     let hidden_items_key = $derived(`capisce:pr-hidden-items:${pr_key}`);
     let folder_storage_key = $derived(`capisce:pr-folders:${pr_key}`);
 
@@ -450,6 +454,18 @@
     }
 
     function built_diff_for(file: GitHubPullFile): BuiltFileDiff {
+        const built = build_diff_for(file);
+        if (!viewed_settings.auto_view_style_blocks || !has_style_blocks(file.filename)) return built;
+        const since_sha = since_viewed_sha(file.filename);
+        const base_raw = has_base(file, since_sha)
+            ? blob_cache[`${since_sha ?? pull.base_sha}:${since_sha ? file.filename : (file.previous_filename ?? file.filename)}`]
+            : '';
+        const head_raw = file.status === 'removed' ? '' : blob_cache[`${pull.head_sha}:${file.filename}`];
+        const sides = base_raw !== undefined && head_raw !== undefined ? { base_raw, head_raw } : null;
+        return { ...built, style_hunks: style_only_hunks(built.hunks, sides) };
+    }
+
+    function build_diff_for(file: GitHubPullFile): BuiltFileDiff {
         const wants_pseudocode = has_pseudocode_extension(file.filename) && file_mode(file.filename) === 'pseudocode';
         const full = Boolean(full_file_mode[file.filename]);
         const since_sha = since_viewed_sha(file.filename);
@@ -699,6 +715,7 @@
         flagged = read_ls<Record<string, boolean>>(flag_storage_key, {});
         pins = read_ls<Record<string, string[]>>(pins_storage_key, {});
         reviewed_items = read_ls<Record<string, string[]>>(reviewed_items_key, {});
+        unmarked_style_hunks = read_ls<Record<string, string[]>>(unmarked_style_hunks_key, {});
         hidden_items = read_ls<Record<string, string[]>>(hidden_items_key, {});
 
         const valid_paths = new Set(files.map((f) => f.filename));
@@ -1470,7 +1487,32 @@
         write_ls(pins_storage_key, next);
     }
 
-    function toggle_reviewed_item(path: string, key: string) {
+    // What a file shows as reviewed: the reader's marks, plus style-only hunks the repository marks unless unmarked.
+    function reviewed_for(path: string, built: BuiltFileDiff): string[] {
+        const marked = reviewed_items[path] ?? [];
+        const unmarked = unmarked_style_hunks[path] ?? [];
+        const auto = (built.style_hunks ?? []).filter((key) => !unmarked.includes(key) && !marked.includes(key));
+        return auto.length ? [...marked, ...auto] : marked;
+    }
+
+    function set_style_hunk_unmarked(path: string, key: string, unmarked: boolean) {
+        const list = (unmarked_style_hunks[path] ?? []).filter((k) => k !== key);
+        const next = { ...unmarked_style_hunks, [path]: unmarked ? [...list, key] : list };
+        unmarked_style_hunks = next;
+        write_ls(unmarked_style_hunks_key, next);
+    }
+
+    function toggle_reviewed_item(path: string, key: string, style_hunks: string[] = []) {
+        if (style_hunks.includes(key) && !(reviewed_items[path] ?? []).includes(key)) {
+            const was_reviewed = !(unmarked_style_hunks[path] ?? []).includes(key);
+            set_style_hunk_unmarked(path, key, was_reviewed);
+            if (was_reviewed) {
+                const next_hid = { ...hidden_items, [path]: (hidden_items[path] ?? []).filter((k) => k !== key) };
+                hidden_items = next_hid;
+                write_ls(hidden_items_key, next_hid);
+            }
+            return;
+        }
         const was_reviewed = (reviewed_items[path] ?? []).includes(key);
         const next_rev = { ...reviewed_items, [path]: toggled_list(reviewed_items[path] ?? [], key) };
         reviewed_items = next_rev;
@@ -1482,9 +1524,11 @@
         }
     }
 
-    function hide_reviewed_item(path: string, key: string) {
+    function hide_reviewed_item(path: string, key: string, style_hunks: string[] = []) {
         const rev_list = reviewed_items[path] ?? [];
-        if (!rev_list.includes(key)) {
+        if (style_hunks.includes(key)) {
+            set_style_hunk_unmarked(path, key, false);
+        } else if (!rev_list.includes(key)) {
             const next_rev = { ...reviewed_items, [path]: [...rev_list, key] };
             reviewed_items = next_rev;
             write_ls(reviewed_items_key, next_rev);
@@ -2696,7 +2740,8 @@
                                             {symbols}
                                             items={built.items}
                                             pins={file_pins}
-                                            reviewed_items={reviewed_items[file.filename] ?? []}
+                                            reviewed_items={reviewed_for(file.filename, built)}
+                                            style_hunks={built.style_hunks}
                                             hidden_items={hidden_items[file.filename] ?? []}
                                             comments={comments_by_path.get(file.filename) ?? []}
                                             private_comments={private_comments_for(file)}
@@ -2706,8 +2751,8 @@
                                             on_add_private_comment={(input) => add_private_comment(file, input)}
                                             on_resolve_private_comment={resolve_private_comment}
                                             on_toggle_pin={(key) => toggle_pin_item(file.filename, key)}
-                                            on_toggle_reviewed_item={(key) => toggle_reviewed_item(file.filename, key)}
-                                            on_hide_reviewed_item={(key) => hide_reviewed_item(file.filename, key)}
+                                            on_toggle_reviewed_item={(key) => toggle_reviewed_item(file.filename, key, built.style_hunks)}
+                                            on_hide_reviewed_item={(key) => hide_reviewed_item(file.filename, key, built.style_hunks)}
                                             on_expand_reviewed_item={(key) => expand_reviewed_item(file.filename, key)}
                                             more_below={has_lines_below(file, built)}
                                             on_expand={full

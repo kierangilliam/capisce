@@ -18,6 +18,8 @@ pub struct ViewedSettings {
     /// The globs in effect: the saved ones, or the built-in defaults while unconfigured.
     pub viewed_globs: Vec<String>,
     pub auto_view_removed_files: bool,
+    /// Hunks that only touch Svelte `<style>` blocks start reviewed (the frontend decides which hunks those are).
+    pub auto_view_style_blocks: bool,
     /// Whether anyone has saved these settings yet (drives the "review faster" prompt).
     pub configured: bool,
 }
@@ -27,6 +29,7 @@ impl ViewedSettings {
         Self {
             viewed_globs: DEFAULT_VIEWED_GLOBS.iter().map(|glob| (*glob).to_string()).collect(),
             auto_view_removed_files: false,
+            auto_view_style_blocks: false,
             configured: false,
         }
     }
@@ -55,6 +58,7 @@ impl ViewedSettings {
         Ok(Self {
             viewed_globs: globs,
             auto_view_removed_files: repository.auto_view_removed_files,
+            auto_view_style_blocks: repository.auto_view_style_blocks,
             configured,
         })
     }

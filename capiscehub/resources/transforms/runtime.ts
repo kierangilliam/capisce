@@ -2,7 +2,7 @@
 // repository scripts share one contract; see docs/transforms.md.
 
 import * as doc from './pretty_printer';
-import { type SerializedTree, Tree } from './tree';
+import { build_grammar_index, type GrammarIndex, type SerializedTree, Tree } from './tree';
 import type { PrintedLine, RenderedFile, RenderedItem } from './types';
 
 export type Options = Record<string, unknown>;
@@ -74,17 +74,69 @@ export function register_preset(preset: Preset): void {
     presets[preset.name] = preset;
 }
 
+const grammar_cache: Record<string, GrammarIndex> = Object.create(null);
+let active_trees: Tree[] | null = null;
+
+function grammar_for(language: string): GrammarIndex {
+    let cached = grammar_cache[language];
+    if (cached) return cached;
+    const raw = __host.languages[language];
+    if (!raw) throw new Error(`no grammar for language "${language}"`);
+    cached = build_grammar_index(raw.kinds, raw.fields);
+    grammar_cache[language] = cached;
+    return cached;
+}
+
 export function parse(language: string, source: string): Tree {
-    const grammar = __host.languages[language];
-    if (!grammar) throw new Error(`no grammar for language "${language}"`);
-    const serialized: SerializedTree = { nodes: __host.parse(language, source), ...grammar };
-    return new Tree(source, serialized);
+    const grammar = grammar_for(language);
+    const serialized: SerializedTree = {
+        nodes: __host.parse(language, source),
+        kinds: grammar.kinds,
+        fields: grammar.fields,
+        grammar,
+    };
+    const tree = new Tree(source, serialized);
+    if (active_trees !== null) active_trees.push(tree);
+    return tree;
 }
 
 /** Entry point the host calls after evaluating the optional repository script. */
 export function run(request_json: string): string {
     const request = JSON.parse(request_json) as Request;
-    return JSON.stringify(execute(request));
+    const trees: Tree[] = [];
+    active_trees = trees;
+    try {
+        const response = execute(request);
+        if (response.rendered) {
+            // Strip default-valued fields (`refs: []`, `item: null`) for smaller/faster JSON wire encoding;
+            // Rust's `#[serde(default)]` restores them identically.
+            const lines = response.rendered.lines;
+            const compact: unknown[] = [];
+            compact.length = lines.length;
+            for (let i = 0; i < lines.length; i++) {
+                const line = lines[i] as PrintedLine;
+                const has_refs = !Array.isArray(line.refs) || line.refs.length > 0;
+                const has_item = line.item !== null && line.item !== undefined;
+                if (!has_refs && !has_item) {
+                    compact[i] = { text: line.text, source_line: line.source_line };
+                } else if (!has_refs) {
+                    compact[i] = { text: line.text, source_line: line.source_line, item: line.item };
+                } else if (!has_item) {
+                    compact[i] = { text: line.text, source_line: line.source_line, refs: line.refs };
+                } else {
+                    compact[i] = line;
+                }
+            }
+            return JSON.stringify({
+                rendered: { lines: compact, items: response.rendered.items, uses: response.rendered.uses },
+                text: null,
+            });
+        }
+        return JSON.stringify(response);
+    } finally {
+        active_trees = null;
+        for (let i = 0; i < trees.length; i++) (trees[i] as Tree).dispose();
+    }
 }
 
 function execute(request: Request): Response {
@@ -123,7 +175,12 @@ function execute(request: Request): Response {
     if (request.snippet && language && base?.snippet_wrappers) {
         return render_snippet(request.source, language, base.snippet_wrappers, render);
     }
-    return normalize(render(request.source));
+    const result = render(request.source);
+    // Built-in presets already return normalized `RenderedFile` objects.
+    if (!request.has_script && typeof result === 'object' && result !== null && 'lines' in result) {
+        return { rendered: result as RenderedFile, text: null };
+    }
+    return normalize(result);
 }
 
 function normalize(result: TransformResult): Response {

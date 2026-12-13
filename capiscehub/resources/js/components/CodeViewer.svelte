@@ -8,16 +8,15 @@
         source_line_for_display_line,
         type LineRange,
     } from '@/lib/line_links';
-    import { flavor } from '@/lib/flavor.svelte';
     import { zoomable_images } from '@/lib/lightbox.svelte';
     import { is_markdown_path, render_markdown, type MarkdownAssetContext } from '@/lib/markdown';
-    import { FLAVOR_BLURBS, FLAVOR_LABELS, FLAVORS, source_language_label } from '@/lib/pseudocode';
+    import { source_language_label } from '@/lib/pseudocode';
     import { highlight_code, peek_highlight } from '@/lib/syntax/highlighter';
     import { detect_language } from '@/lib/syntax/language';
     import { slice_html, type TokenLine } from '@/lib/syntax/tokens';
     import { shortcut_label } from '@/lib/shortcut_hints.svelte';
     import { is_typing_target } from '@/lib/shortcuts';
-    import type { BlobResponse, Comment, PseudocodeFlavor } from '@/lib/types';
+    import type { BlobResponse, Comment } from '@/lib/types';
     import { autofocus, comment_chip, type CommentChipTarget } from '@/lib/comment_chip';
     import AgentCommentHelp from '@/components/AgentCommentHelp.svelte';
     import CommentChip from '@/components/CommentChip.svelte';
@@ -33,7 +32,6 @@
         on_select_lines,
         on_add_comment,
         on_resolve_comment,
-        on_choose_flavor,
     }: {
         blob: BlobResponse | null;
         loading: boolean;
@@ -45,8 +43,6 @@
         on_select_lines?: (range: LineRange | null) => void;
         on_add_comment: (line: number, body: string, parent_id?: number) => Promise<void>;
         on_resolve_comment: (comment_id: number) => Promise<void>;
-        /** Given, the pseudocode bar offers the flavors. */
-        on_choose_flavor?: (next: PseudocodeFlavor) => void;
     } = $props();
 
     let show_raw = $state(false);
@@ -227,22 +223,6 @@
         <div class="transform-bar">
             <span>{blob.transformed ? 'Rendered via .capisce/hub transform' : 'Pseudocode'}</span>
             <span class="bar-actions">
-                {#if server_rendered && !blob.transformed && !show_raw && on_choose_flavor}
-                    <span class="flavor-switch" role="radiogroup" aria-label="Pseudocode flavor">
-                        {#each FLAVORS as choice (choice)}
-                            <button
-                                type="button"
-                                role="radio"
-                                aria-checked={flavor.current === choice}
-                                class:on={flavor.current === choice}
-                                title={FLAVOR_BLURBS[choice]}
-                                onclick={() => on_choose_flavor(choice)}
-                            >
-                                {FLAVOR_LABELS[choice]}
-                            </button>
-                        {/each}
-                    </span>
-                {/if}
                 <button
                     type="button"
                     class="toggle-raw"
@@ -402,29 +382,6 @@
         display: flex;
         align-items: center;
         gap: 8px;
-    }
-    .flavor-switch {
-        display: inline-flex;
-        padding: 2px;
-        border-radius: 2em;
-        background: var(--f-panel-2);
-    }
-    .flavor-switch button {
-        padding: 1px 9px;
-        border: 0;
-        border-radius: 2em;
-        background: none;
-        color: var(--muted);
-        font-size: 12px;
-    }
-    .flavor-switch button:hover {
-        color: var(--text);
-    }
-    .flavor-switch button.on {
-        background: var(--surface);
-        color: var(--text);
-        font-weight: 600;
-        box-shadow: 0 1px 2px #0b0c0e1a;
     }
     .toggle-raw {
         padding: 2px 8px;

@@ -43,6 +43,39 @@ async fn saves_globs_and_the_deleted_files_option(app: Application) {
 }
 
 #[laravel::test]
+async fn saves_the_style_blocks_option_and_keeps_it_when_left_out(app: Application) {
+    let user = User::factory().create().await.unwrap();
+    let repository = Repository::factory().create().await.unwrap();
+
+    let body = app
+        .put(format!("/api/repositories/{}/settings", repository.id))
+        .acting_as(&user)
+        .json(json!({ "default_branch": "main", "viewed_globs": [], "auto_view_style_blocks": true }))
+        .await
+        .assert_ok()
+        .json();
+    assert_eq!(body["auto_view_style_blocks"], json!(true));
+    assert!(
+        ViewedSettings::load(Some(repository.id))
+            .await
+            .unwrap()
+            .auto_view_style_blocks
+    );
+
+    app.put(format!("/api/repositories/{}/settings", repository.id))
+        .acting_as(&user)
+        .json(json!({ "default_branch": "main", "viewed_globs": ["*.lock"] }))
+        .await
+        .assert_ok();
+    assert!(
+        ViewedSettings::load(Some(repository.id))
+            .await
+            .unwrap()
+            .auto_view_style_blocks
+    );
+}
+
+#[laravel::test]
 async fn saving_no_globs_turns_the_defaults_off(app: Application) {
     let user = User::factory().create().await.unwrap();
     let repository = Repository::factory().create().await.unwrap();
@@ -123,6 +156,7 @@ fn auto_viewed_paths_include_deleted_files_only_when_enabled() {
     let mut settings = ViewedSettings {
         viewed_globs: vec!["**/*.test.ts".to_string(), "*.lock".to_string()],
         auto_view_removed_files: false,
+        auto_view_style_blocks: false,
         configured: true,
     };
 

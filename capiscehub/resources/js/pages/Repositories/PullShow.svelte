@@ -29,7 +29,7 @@
         type SymbolInfo,
     } from '@/lib/diff';
     import { build_file_tree, collect_dir_files, tree_file_order, type TreeFileItem } from '@/lib/file_tree';
-    import { flavor } from '@/lib/flavor.svelte';
+    import { flavor, flavor_commands, flavor_menu_entry } from '@/lib/flavor.svelte';
     import { xsrf_headers } from '@/lib/http';
     import { zoomable_images } from '@/lib/lightbox.svelte';
     import { create_load_queue } from '@/lib/load_queue';
@@ -39,8 +39,6 @@
     import { describe_staleness, fetch_merge_state, has_conflicts, same_stack, type Mergeability } from '@/lib/merge_state';
     import { line_snippet } from '@/lib/pr_comments';
     import {
-        FLAVOR_BLURBS,
-        FLAVOR_LABELS,
         FLAVORS,
         github_blob_api_url,
         has_pseudocode_extension,
@@ -394,6 +392,11 @@
     // past its memory limit and crash the tab, so those wait until the reader asks for them.
     const LARGE_DIFF_LINES = 1000;
     let large_diffs_shown = $state<Record<string, boolean>>({});
+
+    // A guess at a diff's height before it's first laid out; the browser remembers the real one afterwards.
+    function estimated_diff_height(file: GitHubPullFile): number {
+        return Math.min(40_000, (file.additions + file.deletions + 12) * 20);
+    }
 
     function is_large_diff_hidden(file: GitHubPullFile): boolean {
         return file.additions + file.deletions > LARGE_DIFF_LINES && !large_diffs_shown[file.filename];
@@ -1215,18 +1218,10 @@
                     { label: source_label, selected: global_mode === 'source', run: () => set_global_mode('source') },
                 ],
             },
-            pseudocode_files.length > 0 && {
-                label: 'Pseudocode flavor',
-                icon: 'type',
-                value: flavor.saving ? `${FLAVOR_LABELS[flavor.current]}…` : FLAVOR_LABELS[flavor.current],
-                choices_caption: user ? 'Saved to your account' : 'Saved in this browser',
-                choices: FLAVORS.map((choice) => ({
-                    label: FLAVOR_LABELS[choice],
-                    sub: FLAVOR_BLURBS[choice],
-                    selected: flavor.current === choice,
-                    run: () => choose_flavor(choice),
-                })),
-            },
+            // Signed in on a wide screen, the flavor is in the account menu instead.
+            (compact || !user) &&
+                pseudocode_files.length > 0 &&
+                flavor_menu_entry(Boolean(user), choose_flavor),
             !narrow &&
                 !ide_mode && {
                     label: 'Diff layout',
@@ -1369,7 +1364,8 @@
                               },
                           },
                       ],
-            ),
+            )
+            .concat(compact || !user ? [] : flavor_commands()),
     );
 
     function toggle_current_viewed() {
@@ -2667,7 +2663,11 @@
                                     </div>
                                 {:else if built && built.hunks.length > 0}
                                     {@const transform_error = pseudocode_error(file, since_active ? since_sha : undefined)}
-                                    <div class="diff-body" data-pseudocode={built.pseudocode ? 'true' : undefined}>
+                                    <div
+                                        class="diff-body"
+                                        data-pseudocode={built.pseudocode ? 'true' : undefined}
+                                        style:--estimated-height="{estimated_diff_height(file)}px"
+                                    >
                                         {#if transform_error}
                                             <p class="since-banner transform-error" title={transform_error}>
                                                 Couldn't render pseudocode: {transform_error}. Showing the {language} diff.
@@ -3430,7 +3430,13 @@
         padding: 0;
     }
     .link-btn:hover { text-decoration: underline; }
-    .diff-body { overflow-x: auto; border-radius: 0 0 8px 8px; }
+    .diff-body {
+        overflow-x: auto;
+        border-radius: 0 0 8px 8px;
+        /* Off-screen diffs skip layout and paint but stay in the page, so find-in-page and selection still work. */
+        content-visibility: auto;
+        contain-intrinsic-block-size: auto var(--estimated-height, 600px);
+    }
     .filter-empty { padding: 16px 20px; color: var(--muted); font-size: 13px; }
     .filter-empty p { margin: 0 0 8px; }
     .filter-empty-btn {

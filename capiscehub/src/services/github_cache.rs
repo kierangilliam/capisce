@@ -124,6 +124,20 @@ pub fn key_for_pull(scope: CacheScope, owner: &str, name: &str, number: u64) -> 
     format!("v1:gh:{}:pull:{}:{number}", scope.key_segment(), repo_hash(owner, name))
 }
 
+pub fn key_for_merge_base(
+    scope: CacheScope,
+    owner: &str,
+    name: &str,
+    base_sha: &str,
+    head_sha: &str,
+) -> String {
+    format!(
+        "v1:gh:{}:mergebase:{}:{base_sha}:{head_sha}",
+        scope.key_segment(),
+        repo_hash(owner, name)
+    )
+}
+
 pub fn key_for_pull_files(
     scope: CacheScope,
     owner: &str,
@@ -274,6 +288,25 @@ pub async fn get_pull(
         let _ = cache::put(&key, detail, METADATA_TTL).await;
     }
     Ok(pull)
+}
+
+/// Two commits always have the same merge base, so it is cached for as long as any immutable read.
+pub async fn get_merge_base(
+    scope: CacheScope,
+    token: Option<&str>,
+    owner: &str,
+    name: &str,
+    base_sha: &str,
+    head_sha: &str,
+) -> Result<String, GitHubApiError> {
+    let key = key_for_merge_base(scope, owner, name, base_sha, head_sha);
+    if let Ok(Some(sha)) = cache::get::<String>(&key).await {
+        return Ok(sha);
+    }
+
+    let sha = github_client::get_merge_base(token, owner, name, base_sha, head_sha).await?;
+    let _ = cache::put(&key, &sha, IMMUTABLE_TTL).await;
+    Ok(sha)
 }
 
 /// Merging changes a pull's state everywhere it is listed, so drop it from every scope...

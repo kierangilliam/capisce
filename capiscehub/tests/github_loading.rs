@@ -444,3 +444,32 @@ async fn tree_lists_file_paths_once_per_commit(app: Application) {
         1
     );
 }
+
+#[laravel::test]
+async fn a_pull_is_diffed_against_its_merge_base_not_the_base_branch_tip(app: Application) -> laravel::Result<()> {
+    const MERGE_BASE: &str = "4444444444444444444444444444444444444444";
+    let user = signed_in_user().await?;
+    let _http = client::fake()
+        .with("api.github.com/repos/acme/demo/pulls/42/files*", two_files_json())
+        .with(
+            "api.github.com/repos/acme/demo/pulls/42",
+            pull_at(42, "feature", "main", NEW_HEAD),
+        )
+        .with(
+            &format!("api.github.com/repos/acme/demo/compare/{HEAD}...{NEW_HEAD}*"),
+            json!({ "merge_base_commit": { "sha": MERGE_BASE } }),
+        )
+        .with("api.github.com/repos/acme/demo/pulls?*", json!([]))
+        .with("api.github.com/repos/acme/demo", repo_json())
+        .with("api.github.com/graphql", viewed_at(NEW_HEAD, &[], &[]));
+
+    app.get("/acme/demo/pull/42")
+        .acting_as(&user)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .equals("pull.base_sha", MERGE_BASE)
+        .equals("pull.head_sha", NEW_HEAD);
+
+    Ok(())
+}

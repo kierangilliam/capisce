@@ -20,7 +20,7 @@
     import { xsrf_headers } from '@/lib/http';
     import { build_blob_url, parse_line_hash, type LineRange } from '@/lib/line_links';
     import { shortcut_label } from '@/lib/shortcut_hints.svelte';
-    import { is_typing_target } from '@/lib/shortcuts';
+    import { is_typing_target, matches_browser_safe_letter } from '@/lib/shortcuts';
     import { close_tab, open_tab, pin_tab, tab_labels, type OpenTabOptions, type TabState } from '@/lib/tabs';
     import type {
         BlobResponse,
@@ -365,11 +365,7 @@
 
     // Cmd/Ctrl+W only reaches the page in installed-app windows; Alt+W (by physical key) works in a normal tab.
     function handle_window_keydown(event: KeyboardEvent) {
-        const mod = event.metaKey || event.ctrlKey;
-        const close_combo =
-            (mod && !event.shiftKey && !event.altKey && event.key.toLowerCase() === 'w') ||
-            (event.altKey && !mod && !event.shiftKey && event.code === 'KeyW' && !is_typing_target(event.target));
-        if (close_combo && tab_state.active) {
+        if (matches_browser_safe_letter(event, 'w', is_typing_target(event.target)) && tab_state.active) {
             event.preventDefault();
             handle_close_tab(tab_state.active);
         }

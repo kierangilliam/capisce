@@ -59,7 +59,7 @@
     let button_title = $derived.by(() => {
         if (disabled_reason) return disabled_reason;
         if (pull.mergeable_state === 'blocked') return 'Branch protection may block this merge';
-        return `${METHOD_LABELS[method]} into ${pull.base_ref} (${shortcut_label('mod+m')}, twice)`;
+        return `${METHOD_LABELS[method]} into ${pull.base_ref} (${shortcut_label('alt+m')}, twice)`;
     });
 
     function choose_method(next: MergeMethod): void {
@@ -68,8 +68,9 @@
     }
 
     /**
-     * The merge shortcut (⌘M): the first press opens the popover and checks GitHub, the second merges,
-     * the same two steps as clicking Merge and then the confirm button. Returns whether it acted.
+     * The merge shortcut (⌥M / Alt+M, or Cmd/Ctrl+M where not reserved): the first press opens
+     * the popover and checks GitHub, the second merges, the same two steps as clicking Merge and
+     * then the confirm button. Returns whether it acted.
      */
     export function press_shortcut(): boolean {
         if (merged || github_status || disabled_reason) return false;
@@ -178,7 +179,7 @@
         {:else}
             Merge <Icon name="down" size={15} />
         {/if}
-        {#if !confirming}<ShortcutHint combo="mod+m" placement="bottom" />{/if}
+        {#if !confirming}<ShortcutHint combo="alt+m" placement="bottom" />{/if}
     </button>
     <Popover {anchor} bind:open={confirming} label="Merge pull request">
         <div class="mp">
@@ -224,7 +225,7 @@
                         {elapsed < 3 ? `Merging into ${pull.base_ref}…` : `Still merging… ${elapsed}s`}
                     {:else}
                         {METHOD_LABELS[method]}
-                        <kbd class="mp-kbd">{shortcut_label('mod+m')}</kbd>
+                        <kbd class="mp-kbd">{shortcut_label('alt+m')}</kbd>
                     {/if}
                 </button>
             </div>
@@ -234,7 +235,7 @@
                 {:else if checking}
                     <Spinner size={10} /> Checking GitHub for changes…
                 {:else}
-                    Checked against GitHub just now. Press {shortcut_label('mod+m')} again to merge.
+                    Checked against GitHub just now. Press {shortcut_label('alt+m')} again to merge.
                 {/if}
             </p>
         </div>

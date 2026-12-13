@@ -224,7 +224,7 @@
     class:open={panel_open}
     class:running={running || starting}
     disabled={Boolean(disabled_reason) && !run}
-    title={disabled_reason ?? `Merge stack up to here: ${summary} (${shortcut_label('mod+m')}, twice)`}
+    title={disabled_reason ?? `Merge stack up to here: ${summary} (${shortcut_label('alt+m')}, twice)`}
     aria-haspopup="dialog"
     aria-expanded={panel_open}
     onclick={handle_click}
@@ -238,7 +238,7 @@
     {:else}
         <Icon name="layers" size={15} /> Merge stack
     {/if}
-    {#if !panel_open && !running && !starting}<ShortcutHint combo="mod+m" placement="bottom" />{/if}
+    {#if !panel_open && !running && !starting}<ShortcutHint combo="alt+m" placement="bottom" />{/if}
 </button>
 
 <Popover {anchor} bind:open={panel_open} label={run ? 'Stack merge progress' : 'Merge stack'} width={380}>
@@ -345,7 +345,7 @@
             {:else}
                 <button type="button" class="sp-confirm" disabled={!confirming || Boolean(disabled_reason)} onclick={() => void start()}>
                     Merge {chain.length} PRs
-                    <kbd class="sp-kbd">{shortcut_label('mod+m')}</kbd>
+                    <kbd class="sp-kbd">{shortcut_label('alt+m')}</kbd>
                 </button>
             {/if}
         </div>

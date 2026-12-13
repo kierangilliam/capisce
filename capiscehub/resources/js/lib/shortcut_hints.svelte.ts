@@ -28,7 +28,7 @@ function on_keydown(event: KeyboardEvent) {
 }
 
 function on_keyup(event: KeyboardEvent) {
-    if (is_hint_modifier_key(event.key, mac) || !(event.metaKey || event.ctrlKey)) hide();
+    if (is_hint_modifier_key(event.key, mac) || !(event.metaKey || event.ctrlKey || event.altKey)) hide();
 }
 
 function on_visibility() {

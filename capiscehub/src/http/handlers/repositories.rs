@@ -744,31 +744,38 @@ async fn load_pull_and_files(
         }
     };
 
-    let files = match session
+    let (files, merge_base) = match session
         .call_scoped(scope, |scope, token| {
             let owner = owner.to_string();
             let name = name.to_string();
             let head_sha = pull.head_sha.clone();
+            let base_sha = pull.base_sha.clone();
             async move {
-                github_cache::list_pull_files(
-                    scope,
-                    token.as_deref(),
-                    &owner,
-                    &name,
-                    number,
-                    &head_sha,
-                )
-                .await
+                let token = token.as_deref();
+                let (files, merge_base) = tokio::join!(
+                    github_cache::list_pull_files(scope, token, &owner, &name, number, &head_sha),
+                    github_cache::get_merge_base(scope, token, &owner, &name, &base_sha, &head_sha),
+                );
+                if let Err(err) = &merge_base {
+                    tracing::warn!(owner = %owner, name = %name, number, error = %err, "Failed to resolve pull request merge base from GitHub");
+                }
+                Ok((files?, merge_base.ok()))
             }
         })
         .await
     {
-        Ok(files) => files,
+        Ok(loaded) => loaded,
         Err(err) => {
             tracing::warn!(owner = %owner, name = %name, number, error = %err, "Failed to list pull request files from GitHub");
-            Vec::new()
+            (Vec::new(), None)
         }
     };
+    // GitHub diffs a pull against the merge base, not the base branch tip it reports as `base.sha`,
+    // and the page reads every "before" blob at `base_sha`.
+    let mut pull = pull;
+    if let Some(sha) = merge_base {
+        pull.base_sha = sha;
+    }
     Ok((pull, files))
 }
 

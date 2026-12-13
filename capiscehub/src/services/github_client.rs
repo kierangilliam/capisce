@@ -152,6 +152,11 @@ struct PullCommentUser {
 }
 
 #[derive(Deserialize)]
+struct CompareResponse {
+    merge_base_commit: GitRefObject,
+}
+
+#[derive(Deserialize)]
 struct GitRefResponse {
     object: GitRefObject,
 }
@@ -316,6 +321,33 @@ pub async fn resolve_branch_sha(
         .map_err(|error| GitHubApiError::Request(error.to_string()))?;
 
     Ok(parsed.object.sha)
+}
+
+/// The commit a pull request's diff is taken against: the merge base of its base and head commits.
+/// A pull's `base.sha` is the base branch tip, so diffing against it would show everything merged
+/// into the base branch since the pull branched off as reverted by the pull.
+pub async fn get_merge_base(
+    token: Option<&str>,
+    owner: &str,
+    name: &str,
+    base_sha: &str,
+    head_sha: &str,
+) -> Result<String, GitHubApiError> {
+    // `per_page=1` keeps GitHub from listing every commit in the range; only the merge base is read.
+    let url =
+        format!("{GITHUB_API}/repos/{owner}/{name}/compare/{base_sha}...{head_sha}?per_page=1");
+    let response = send_get(&url, token, "application/vnd.github+json").await?;
+
+    let status = response.status().as_u16();
+    if !response.successful() {
+        return Err(GitHubApiError::Status(status));
+    }
+
+    let parsed: CompareResponse = response
+        .json()
+        .map_err(|error| GitHubApiError::Request(error.to_string()))?;
+
+    Ok(parsed.merge_base_commit.sha)
 }
 
 pub async fn list_tree(

@@ -12,7 +12,7 @@
     import { tidy_menu, type MenuEntry } from '@/lib/menu';
     import { viewport } from '@/lib/viewport.svelte';
     import { shortcut_label } from '@/lib/shortcut_hints.svelte';
-    import { is_typing_target } from '@/lib/shortcuts';
+    import { is_typing_target, match_browser_safe_digit } from '@/lib/shortcuts';
     import type { GitHubPullRequest, Repository, User } from '@/lib/types';
     import { UNCONFIGURED_VIEWED_SETTINGS, type ViewedSettings } from '@/lib/viewed_globs';
 
@@ -60,12 +60,14 @@
     let overlays = $state<{ open_command: () => void; open_shortcuts: () => void } | null>(null);
     let repo_href = $derived(`/${repository.owner}/${repository.name}`);
 
-    // Cmd/Ctrl+O jumps to Open; Cmd/Ctrl+1-9 open the first nine pull requests on screen; bare 1-4
-    // pick a state tab (mirrors the file filters on a PR); / focuses the filter; j/k move through the
-    // list, Enter opens (Cmd/Ctrl+Enter or Shift+Enter in a new tab), l/h open and close a stack.
+    // Cmd/Ctrl+O jumps to Open; Alt+1-9 (or Cmd/Ctrl+1-9 in an app window) open the first nine
+    // pull requests on screen; bare 1-4 pick a state tab (mirrors the file filters on a PR);
+    // / focuses the filter; j/k move through the list, Enter opens (Cmd/Ctrl+Enter or Shift+Enter
+    // in a new tab), l/h open and close a stack.
     function handle_keydown(event: KeyboardEvent) {
         const mod = event.metaKey || event.ctrlKey;
-        if (event.key === 'Enter' && !event.altKey && focused && !is_typing_target(event.target) && !is_control(event.target)) {
+        const typing = is_typing_target(event.target);
+        if (event.key === 'Enter' && !event.altKey && focused && !typing && !is_control(event.target)) {
             event.preventDefault();
             open_target(focused, mod || event.shiftKey);
             return;
@@ -75,15 +77,16 @@
             show_state('open');
             return;
         }
-        if (mod && !event.shiftKey && !event.altKey && /^Digit[1-9]$/.test(event.code)) {
-            const target = jump_targets[Number(event.code.slice(5)) - 1];
+        const jump_digit = match_browser_safe_digit(event, typing);
+        if (jump_digit !== null) {
+            const target = jump_targets[jump_digit - 1];
             if (target) {
                 event.preventDefault();
                 router.visit(pull_href(target.number));
             }
             return;
         }
-        if (mod || event.altKey || is_typing_target(event.target)) return;
+        if (mod || event.altKey || typing) return;
         if (event.key === '/') {
             event.preventDefault();
             filter_el?.focus();
@@ -394,7 +397,7 @@
                                                     </svg>
                                                     {row.pulls.length}
                                                 </span>
-                                                {#if slot}<ShortcutHint combo="mod+{slot}" />{/if}
+                                                {#if slot}<ShortcutHint combo="alt+{slot}" />{/if}
                                             </span>
                                             <span class="pr-title">{row.pulls[0].title}</span>
                                             <span class="pr-spacer"></span>
@@ -453,13 +456,13 @@
     <div class="pr-main">
         <span class="badge-anchor">
             <span class="state-badge {badge.toLowerCase()}">{badge}</span>
-            {#if slot}<ShortcutHint combo="mod+{slot}" />{/if}
+            {#if slot}<ShortcutHint combo="alt+{slot}" />{/if}
         </span>
         <a
             use:inertia={{ prefetch: 'hover' }}
             href={pull_href(pull.number)}
             class="pr-title"
-            title={slot ? `Open (${shortcut_label(`mod+${slot}`)})` : undefined}
+            title={slot ? `Open (${shortcut_label(`alt+${slot}`)})` : undefined}
         >
             {pull.title}
         </a>

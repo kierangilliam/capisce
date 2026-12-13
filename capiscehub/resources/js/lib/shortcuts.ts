@@ -19,9 +19,44 @@ export function format_shortcut(combo: string, mac: boolean): string {
     return [...parts.map((part) => OTHER_NAMES[part] ?? part), key_label].join('+');
 }
 
-/** The key whose hold reveals shortcut hints: Meta on macOS, Control elsewhere (Meta is accepted too). */
+/** The key whose hold reveals shortcut hints: Meta or Alt on macOS, Control, Meta, or Alt elsewhere. */
 export function is_hint_modifier_key(key: string, mac: boolean): boolean {
-    return key === 'Meta' || (!mac && key === 'Control');
+    return key === 'Meta' || key === 'Alt' || (!mac && key === 'Control');
+}
+
+type ShortcutKeyEvent = Pick<KeyboardEvent, 'key' | 'code' | 'metaKey' | 'ctrlKey' | 'altKey' | 'shiftKey'>;
+
+/**
+ * Matches a browser- or OS-reserved letter shortcut (such as W or M) via either Mod+<letter>
+ * (where the browser passes it through, e.g. installed-app windows) or Alt+<physical letter>
+ * when not typing (matched by `code`, since Option+letter produces a character on macOS).
+ */
+export function matches_browser_safe_letter(
+    event: ShortcutKeyEvent,
+    letter: string,
+    typing: boolean,
+): boolean {
+    if (event.shiftKey) return false;
+    const mod = event.metaKey || event.ctrlKey;
+    const lower = letter.toLowerCase();
+    if (mod && !event.altKey) return event.key.toLowerCase() === lower;
+    if (event.altKey && !mod && !typing) return event.code === `Key${lower.toUpperCase()}`;
+    return false;
+}
+
+/**
+ * Matches Mod+1..9 or Alt+1..9 (by physical Digit1..Digit9 key, since Option+1..9 produces
+ * symbols on macOS). Returns the 1-based digit (1..9), or null if the event does not match.
+ */
+export function match_browser_safe_digit(event: ShortcutKeyEvent, typing: boolean): number | null {
+    if (event.shiftKey) return null;
+    const mod = event.metaKey || event.ctrlKey;
+    if (!(mod && !event.altKey) && !(event.altKey && !mod && !typing)) return null;
+    if (/^Digit[1-9]$/.test(event.code)) return Number(event.code.slice(5));
+    if (mod && !event.altKey && event.key >= '1' && event.key <= '9' && event.key.length === 1) {
+        return Number(event.key);
+    }
+    return null;
 }
 
 // Inputs that don't take typed text; focus left on these (e.g. after clicking a Viewed checkbox) must not swallow shortcuts.

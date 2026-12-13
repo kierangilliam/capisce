@@ -71,7 +71,7 @@
     } from '@/lib/review_nav';
     import { is_scroll_pinned, pin_container_scroll, pin_file_offset } from '@/lib/scroll';
     import { shortcut_label } from '@/lib/shortcut_hints.svelte';
-    import { is_typing_target } from '@/lib/shortcuts';
+    import { is_typing_target, matches_browser_safe_letter } from '@/lib/shortcuts';
     import { close_tab, open_tab, pin_tab, tab_labels, type OpenTabOptions, type TabState } from '@/lib/tabs';
     import { tidy_menu, type MenuEntry } from '@/lib/menu';
     import { viewport } from '@/lib/viewport.svelte';
@@ -1270,7 +1270,7 @@
             { label: 'Open on GitHub', icon: 'ext', href: pull.html_url, external: true },
             !compact &&
                 pull.state === 'open' &&
-                !pull.merged && { label: shown_stack && shown_stack.position > 1 ? 'Merge stack…' : 'Merge…', icon: 'check', hint: shortcut_label('mod+m'), run: () => merge_button?.press_shortcut() },
+                !pull.merged && { label: shown_stack && shown_stack.position > 1 ? 'Merge stack…' : 'Merge…', icon: 'check', hint: shortcut_label('alt+m'), run: () => merge_button?.press_shortcut() },
             { label: 'All pull requests', icon: 'list', href: pulls_href },
             !compact && { label: 'Keyboard shortcuts', icon: 'kbd', hint: shortcut_label('mod+/'), run: () => overlays?.open_shortcuts() },
             can_change_state && { kind: 'sep' },
@@ -1915,10 +1915,7 @@
 
         // Browsers only hand Cmd/Ctrl+W to the page in installed-app windows, so Alt+W (matched by
         // physical key, since Option+W types a character on macOS) is the fallback in a normal tab.
-        const close_combo =
-            (mod && !event.shiftKey && !event.altKey && event.key.toLowerCase() === 'w') ||
-            (event.altKey && !mod && !event.shiftKey && event.code === 'KeyW' && !typing);
-        if (ide_mode && close_combo) {
+        if (ide_mode && matches_browser_safe_letter(event, 'w', typing)) {
             if (tab_state.active && tab_state.active !== OVERVIEW_TAB) {
                 event.preventDefault();
                 tab_state = close_tab(tab_state, tab_state.active);
@@ -1928,12 +1925,9 @@
 
         if (typing) return;
 
-        // Merge: press twice, like clicking Merge and then confirming. Alt+M (by physical key) is the
-        // fallback where the browser or OS keeps Cmd+M (macOS minimizes the window).
-        const merge_combo =
-            (mod && !event.shiftKey && !event.altKey && event.key.toLowerCase() === 'm') ||
-            (event.altKey && !mod && !event.shiftKey && event.code === 'KeyM');
-        if (merge_combo) {
+        // Merge: press twice, like clicking Merge and then confirming. Alt+M (by physical key) works
+        // where the browser or OS keeps Cmd+M (macOS minimizes the window).
+        if (matches_browser_safe_letter(event, 'm', typing)) {
             if (merge_button?.press_shortcut()) event.preventDefault();
             return;
         }

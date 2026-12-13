@@ -17,6 +17,7 @@
     import { rank_files, type FuzzyMatch } from '@/lib/fuzzy';
     import { github_shortcuts, matches_command } from '@/lib/github_shortcuts';
     import { shortcut_label } from '@/lib/shortcut_hints.svelte';
+    import { is_typing_target, match_browser_safe_digit } from '@/lib/shortcuts';
 
 
     let {
@@ -253,12 +254,6 @@
         peek_hover = false;
     }
 
-    function is_typing_target(target: EventTarget | null): boolean {
-        if (!(target instanceof HTMLElement)) return false;
-        const tag = target.tagName;
-        return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target.isContentEditable;
-    }
-
     function handle_keydown(event: KeyboardEvent) {
         if (event.key === 'Escape') {
             if (modal !== 'none' || peek_open) {
@@ -266,6 +261,17 @@
                 close_all();
             }
             return;
+        }
+
+        const typing = is_typing_target(event.target);
+
+        if (on_select_tab_index) {
+            const tab_digit = match_browser_safe_digit(event, typing);
+            if (tab_digit !== null) {
+                event.preventDefault();
+                on_select_tab_index(tab_digit - 1);
+                return;
+            }
         }
 
         const mod = event.metaKey || event.ctrlKey;
@@ -276,7 +282,7 @@
                 !event.shiftKey &&
                 on_select_filter &&
                 filters.length > 0 &&
-                !is_typing_target(event.target) &&
+                !typing &&
                 event.key >= '1' &&
                 event.key <= '9'
             ) {
@@ -290,12 +296,6 @@
         }
 
         const key = event.key.toLowerCase();
-
-        if (!event.shiftKey && key >= '1' && key <= '9' && on_select_tab_index) {
-            event.preventDefault();
-            on_select_tab_index(Number(key) - 1);
-            return;
-        }
 
         if (key === 'b' && !event.shiftKey && on_toggle_sidebar) {
             event.preventDefault();
@@ -490,7 +490,7 @@
                     <button type="button" class="peek-close" onclick={() => (modal = 'none')}>×</button>
                 </div>
                 <dl class="shortcuts-grid">
-                    <dt><kbd>{shortcut_label('mod+1')}</kbd>–<kbd>{shortcut_label('mod+9')}</kbd></dt><dd>Switch to tab 1–9</dd>
+                    <dt><kbd>{shortcut_label('alt+1')}</kbd>–<kbd>{shortcut_label('alt+9')}</kbd></dt><dd>Switch to tab 1–9 (<kbd>{shortcut_label('mod+1')}</kbd>–<kbd>{shortcut_label('mod+9')}</kbd> in an app window)</dd>
                     <dt><kbd>{shortcut_label('mod+b')}</kbd></dt><dd>Toggle sidebar</dd>
                     <dt><kbd>{shortcut_label('mod+p')}</kbd></dt><dd>Quick open file</dd>
                     <dt><kbd>{shortcut_label('mod+k')}</kbd> / <kbd>{shortcut_label('mod+shift+p')}</kbd></dt><dd>Command bar: actions, files, <code>#123</code> for pull requests</dd>
@@ -510,10 +510,10 @@
                         <dt><kbd>{shortcut_label('shift+j')}</kbd> / <kbd>{shortcut_label('shift+k')}</kbd></dt><dd>Next / previous change block (continues into the next file in IDE mode)</dd>
                         <dt><kbd>v</kbd></dt><dd>Toggle the focused file viewed, or mark the focused change block's file viewed (also while Shift is still held)</dd>
                         <dt><kbd>{shortcut_label('mod+z')}</kbd></dt><dd>Undo viewed changes</dd>
-                        <dt><kbd>{shortcut_label('mod+w')}</kbd> / <kbd>{shortcut_label('alt+w')}</kbd></dt><dd>Close active file tab in IDE mode (<kbd>{shortcut_label('alt+w')}</kbd> works in a normal browser tab, where the browser keeps <kbd>{shortcut_label('mod+w')}</kbd>)</dd>
+                        <dt><kbd>{shortcut_label('alt+w')}</kbd> / <kbd>{shortcut_label('mod+w')}</kbd></dt><dd>Close active file tab in IDE mode (<kbd>{shortcut_label('alt+w')}</kbd> works in a normal browser tab, where the browser keeps <kbd>{shortcut_label('mod+w')}</kbd>)</dd>
                     {/if}
                     {#if can_toggle_ide}
-                        <dt><kbd>{shortcut_label('mod+m')}</kbd> twice</dt><dd>Merge the pull request: the first press opens Merge and checks GitHub, the second merges (<kbd>{shortcut_label('alt+m')}</kbd> where the browser keeps <kbd>{shortcut_label('mod+m')}</kbd>)</dd>
+                        <dt><kbd>{shortcut_label('alt+m')}</kbd> twice</dt><dd>Merge the pull request: the first press opens Merge and checks GitHub, the second merges (or <kbd>{shortcut_label('mod+m')}</kbd> where the browser doesn’t keep it)</dd>
                     {/if}
                     {#if stack_navigation}
                         <dt><kbd>[</kbd> / <kbd>]</kbd></dt><dd>Parent / child pull request in the stack (keeps IDE or All files view)</dd>

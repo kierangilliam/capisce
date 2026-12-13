@@ -951,7 +951,7 @@
 		self_param: "self",
 		class: (name, body, options = {}) => python_block(concat(options.visibility ? `${options.visibility} ` : "", options.keyword ?? "class", " ", name, options.extends?.length ? concat("(", join(", ", options.extends), ")") : ""), body),
 		field: (name, type, value) => concat(name, type ? concat(": ", type) : "", value ? concat(" = ", value) : ""),
-		interface: (name, body, visibility) => python_block(concat(visibility ? `${visibility} ` : "", "trait ", name), body),
+		interface: (name, body, visibility, keyword = "interface") => python_block(concat(visibility ? `${visibility} ` : "", keyword, " ", name), body),
 		enumeration: (name, variants, visibility) => python_block(concat(visibility ? `${visibility} ` : "", "enum ", name), variants),
 		variant: (name, payload, value) => {
 			if (value) return concat(name, " = ", value);
@@ -959,7 +959,7 @@
 			return name;
 		},
 		implementation: (type, trait, body) => python_block(trait ? concat("impl ", trait, " for ", type) : concat("impl ", type), body),
-		module: (name, body, visibility) => python_block(concat(visibility ? `${visibility} ` : "", "mod ", name), body),
+		module: (name, body, visibility, keyword = "module") => python_block(concat(visibility ? `${visibility} ` : "", keyword, " ", name), body),
 		type_alias: (name, type, visibility) => concat(visibility ? `${visibility} ` : "", name, " = ", type),
 		constant: (name, type, value, visibility) => concat(visibility ? `${visibility} ` : "", name, type ? concat(": ", type) : "", value ? concat(" = ", value) : ""),
 		types: {
@@ -1151,7 +1151,7 @@
 		self_param: null,
 		class: (name, body, options = {}) => brace_block(concat(typescript_export(options.visibility), options.keyword ?? "class", " ", name, options.extends?.length ? concat(" extends ", join(", ", options.extends)) : ""), body),
 		field: (name, type, value) => concat(name, type ? concat(": ", type) : "", value ? concat(" = ", value) : ""),
-		interface: (name, body, visibility) => brace_block(concat(typescript_export(visibility), "interface ", name), body),
+		interface: (name, body, visibility, keyword = "interface") => brace_block(concat(typescript_export(visibility), keyword, " ", name), body),
 		enumeration: (name, variants, visibility) => brace_block(concat(typescript_export(visibility), "enum ", name), variants),
 		variant: (name, payload, value) => {
 			if (value) return concat(name, " = ", value, ",");
@@ -1159,7 +1159,7 @@
 			return concat(name, ",");
 		},
 		implementation: (type, trait, body) => brace_block(trait ? concat("impl ", trait, " for ", type) : concat("impl ", type), body),
-		module: (name, body, visibility) => brace_block(concat(typescript_export(visibility), "namespace ", name), body),
+		module: (name, body, visibility, keyword = "namespace") => brace_block(concat(typescript_export(visibility), keyword, " ", name), body),
 		type_alias: (name, type, visibility) => concat(typescript_export(visibility), "type ", name, " = ", type),
 		constant: (name, type, value, visibility) => concat(typescript_export(visibility), "const ", name, type ? concat(": ", type) : "", value ? concat(" = ", value) : ""),
 		types: {
@@ -1360,7 +1360,7 @@
 		self_param: null,
 		class: (name, body, options = {}) => brace_block(concat(options.keyword ?? "class", " ", name, options.extends?.length ? concat(" extends ", join(", ", options.extends)) : ""), body),
 		field: (name, type, value) => concat("public ", type ? concat(type, " ") : "", typeof name === "string" ? php.variable(name) : name, value ? concat(" = ", value) : "", ";"),
-		interface: (name, body) => brace_block(concat("interface ", name), body),
+		interface: (name, body, _visibility, keyword = "interface") => brace_block(concat(keyword, " ", name), body),
 		enumeration: (name, variants) => brace_block(concat("enum ", name), variants),
 		variant: (name, payload, value) => {
 			if (value) return concat("case ", name, " = ", value, ";");
@@ -1368,7 +1368,7 @@
 			return concat("case ", name, ";");
 		},
 		implementation: (type, trait, body) => brace_block(trait ? concat("impl ", trait, " for ", type) : concat("impl ", type), body),
-		module: (name, body) => brace_block(concat("namespace ", name), body),
+		module: (name, body, _visibility, keyword = "namespace") => brace_block(concat(keyword, " ", name), body),
 		type_alias: (name, type) => concat("type ", name, " = ", type, ";"),
 		constant: (name, type, value) => concat("const ", type ? concat(type, " ") : "", name, value ? concat(" = ", value) : "", ";"),
 		types: {
@@ -2551,7 +2551,10 @@
 		const type = spec.childForFieldName("type");
 		if (spec.type === "type_spec" && type?.type === "struct_type" && !is_empty_struct(type)) {
 			const { fields, embedded } = struct_statements(type);
-			return F.class(name, docs_of$2(fields), { extends: embedded });
+			return F.class(name, docs_of$2(fields), {
+				extends: embedded,
+				keyword: "struct"
+			});
 		}
 		if (spec.type === "type_spec" && type?.type === "interface_type" && type.namedChildren.length > 0) return interface_doc$1(name, type);
 		return F.type_alias(name, type_doc$2(type));
@@ -2602,7 +2605,7 @@
 			};
 			lines.push(code$2(element, F.function(shape, null)));
 		} else lines.push(code$2(element, type_doc$2(element)));
-		return F.interface(name, docs_of$2(lines));
+		return F.interface(name, docs_of$2(lines), void 0, "interface");
 	}
 	function specs_of(node) {
 		return node.namedChildren.flatMap((child) => child.type === "var_spec_list" ? child.namedChildren : [child]);
@@ -3594,7 +3597,7 @@
 			case "mod_item": {
 				const body = node.childForFieldName("body");
 				if (!body) return [];
-				return [code$1(node, F.module(field_text$1(node, "name"), docs_of$1(block_statements$1(body.namedChildren, PLAIN)), visibility(node)))];
+				return [code$1(node, F.module(field_text$1(node, "name"), docs_of$1(block_statements$1(body.namedChildren, PLAIN)), visibility(node), "mod"))];
 			}
 			case "function_item":
 			case "function_signature_item": return [code$1(node, function_doc$1(node))];
@@ -3605,10 +3608,13 @@
 			}
 			case "trait_item": {
 				const body = node.childForFieldName("body")?.namedChildren ?? [];
-				return [code$1(node, F.interface(field_text$1(node, "name"), docs_of$1(block_statements$1(body, PLAIN)), visibility(node)))];
+				return [code$1(node, F.interface(field_text$1(node, "name"), docs_of$1(block_statements$1(body, PLAIN)), visibility(node), "trait"))];
 			}
 			case "struct_item":
-			case "union_item": return [code$1(node, F.class(field_text$1(node, "name"), docs_of$1(field_statements(node.childForFieldName("body"))), { visibility: visibility(node) }))];
+			case "union_item": return [code$1(node, F.class(field_text$1(node, "name"), docs_of$1(field_statements(node.childForFieldName("body"))), {
+				visibility: visibility(node),
+				keyword: node.type === "union_item" ? "union" : "struct"
+			}))];
 			case "enum_item": return [code$1(node, enum_doc$1(node))];
 			case "const_item":
 			case "static_item": {
@@ -6125,7 +6131,7 @@
 			case "type_alias_declaration": return [code(node, type_alias_doc(node, ""))];
 			case "enum_declaration": return [code(node, enum_doc(node, ""))];
 			case "internal_module":
-			case "module": return [code(node, F.module(module_name(node), body_docs(node.childForFieldName("body")), ""))];
+			case "module": return [code(node, F.module(module_name(node), body_docs(node.childForFieldName("body")), "", node.type === "module" ? "module" : "namespace"))];
 			case "statement_block": return block_statements(node.namedChildren);
 			case "if_statement": return [code(node, if_doc(node))];
 			case "for_statement": return [code(node, for_doc(node))];
@@ -6476,7 +6482,7 @@
 		return F.class(linked, statements, {
 			visibility,
 			extends: bases,
-			keyword: F.name === "typescript" ? "interface" : void 0
+			keyword: "interface"
 		});
 	}
 	function interface_members(members) {

@@ -125,7 +125,7 @@ fn typescript_reads_as_python() {
 
     assert!(!text.contains("import"), "{text}");
     assert!(
-        text.contains("# A stored user.\nclass User:\n    id: float\n    name: str | None"),
+        text.contains("# A stored user.\ninterface User:\n    id: float\n    name: str | None"),
         "{text}"
     );
     assert!(

@@ -40,7 +40,7 @@
         on_fresh_state?: (state: PullMergeState) => void;
     } = $props();
 
-    const POLL_MS = 1500;
+    const POLL_MS = 1000;
     // A finished run stays on screen after a reload for this long, so a failure isn't lost.
     const RECENT_RUN_MS = 15 * 60 * 1000;
     const STEP_LABELS: Record<StackMergeStepStatus, string> = {

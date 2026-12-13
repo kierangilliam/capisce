@@ -50,7 +50,7 @@ echo "base64:$(openssl rand -base64 32)"
    - Optional for private team instances: `SELF_HOSTED=true` (or `DEFAULT_REPOSITORY=org/repo`)
 6. Under the app instance's **Background processes**, add a **custom** process with the command:
    ```sh
-   capiscehub queue:work
+   capiscehub queue:work --sleep 1
    ```
    Queued jobs, such as **Merge stack**, only run while a worker is up.
 7. Click **Deploy**.
@@ -120,7 +120,7 @@ gcloud run deploy capiscehub \
   --set-secrets "APP_KEY=capiscehub-app-key:latest,DATABASE_URL=capiscehub-database-url:latest,GITHUB_CLIENT_ID=capiscehub-gh-id:latest,GITHUB_CLIENT_SECRET=capiscehub-gh-secret:latest"
 ```
 
-The container runs a queue worker next to the web server, which needs CPU between requests. `--no-cpu-throttling` keeps CPU allocated so queued jobs such as **Merge stack** keep running, or set `RUN_QUEUE_WORKER=false` and run `capiscehub queue:work` as a separate always-on service.
+The container runs a queue worker next to the web server, which needs CPU between requests. `--no-cpu-throttling` keeps CPU allocated so queued jobs such as **Merge stack** keep running, or set `RUN_QUEUE_WORKER=false` and run `capiscehub queue:work --sleep 1` as a separate always-on service.
 
 Notes for multi-instance deployments:
 - Point Cloud Run's startup/liveness probe at `/up`.
@@ -142,7 +142,7 @@ Notes for multi-instance deployments:
 | `DEFAULT_REPOSITORY` | No | — | Optional `owner/repo`. When set, `/` redirects directly to `/{owner}/{repo}`. |
 | `GITHUB_PUBLIC_TOKEN` | No | — | Optional GitHub PAT used as a fallback for unauthenticated public repo reads. |
 | `RUN_MIGRATIONS` | No | `true` | Runs `capiscehub migrate --force` on container startup. Set `false` for multi-replica deploys. |
-| `RUN_QUEUE_WORKER` | No | `true` | Runs `capiscehub queue:work` alongside the server in the container. Set `false` when you run the worker as its own service. |
+| `RUN_QUEUE_WORKER` | No | `true` | Runs `capiscehub queue:work --sleep 1` alongside the server in the container. Set `false` when you run the worker as its own service. |
 | `SERVER_PORT` / `PORT` | No | `8080` | HTTP listen port inside the container. |
 
 ## Connecting coding agents (MCP)

@@ -21,7 +21,9 @@ fi
 # the other so the container exits and its restart policy brings both back.
 capiscehub &
 server=$!
-capiscehub queue:work &
+# An idle worker checks the database queue every second (the default is 3), so a
+# merge starts promptly after it is queued.
+capiscehub queue:work --sleep 1 &
 worker=$!
 
 stop() {

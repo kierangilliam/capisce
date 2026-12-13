@@ -1,5 +1,6 @@
 import { xsrf_headers } from './http';
-import { FLAVOR_LABELS, parse_flavor } from './pseudocode';
+import type { MenuEntry } from './menu';
+import { FLAVOR_BLURBS, FLAVOR_LABELS, FLAVORS, parse_flavor } from './pseudocode';
 import type { PseudocodeFlavor } from './types';
 
 const STORAGE_KEY = 'capisce:flavor';
@@ -67,3 +68,35 @@ class Flavor {
 }
 
 export const flavor = new Flavor();
+
+/** The flavor setting as a menu row; it lives with the account, since it applies to every file everywhere. */
+export function flavor_menu_entry(
+    signed_in: boolean,
+    choose: (next: PseudocodeFlavor) => void = (next) => void flavor.choose(next),
+): MenuEntry {
+    return {
+        label: 'Pseudocode flavor',
+        icon: 'type',
+        value: flavor.saving ? `${FLAVOR_LABELS[flavor.current]}…` : FLAVOR_LABELS[flavor.current],
+        choices_caption: signed_in
+            ? 'Used for every file, saved to your account'
+            : 'Used for every file, saved in this browser',
+        choices: FLAVORS.map((choice) => ({
+            label: FLAVOR_LABELS[choice],
+            sub: FLAVOR_BLURBS[choice],
+            selected: flavor.current === choice,
+            run: () => choose(choice),
+        })),
+    };
+}
+
+/** Command palette entries for the flavor setting. */
+export function flavor_commands() {
+    return FLAVORS.map((choice) => ({
+        id: `flavor-${choice}`,
+        label: `Pseudocode flavor: ${FLAVOR_LABELS[choice]}`,
+        hint: flavor.current === choice ? '✓' : undefined,
+        group: 'Settings',
+        run: () => void flavor.choose(choice),
+    }));
+}

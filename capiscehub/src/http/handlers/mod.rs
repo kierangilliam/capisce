@@ -13,5 +13,6 @@ pub mod pull_stack_merges;
 pub mod pull_states;
 pub mod repositories;
 pub mod repository_blobs;
+pub mod repository_trees;
 pub mod resolved_comments;
 pub mod welcome;

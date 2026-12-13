@@ -260,16 +260,34 @@ function object_type_doc(node: Node): Doc {
     return F.types.record(member_types(node));
 }
 
-/** Imports as `local name -> 'module::exported name'`, so symbol links can find where a name comes from. */
+/**
+ * Imports as `local name -> 'module::exported name'`, so symbol links can find where a name comes from.
+ * Re-exports (`export { X } from`) are listed the same way, and `default` names what the file exports as
+ * its default: a local name, or a `module::name` when that is itself imported.
+ */
 export function collect_uses(root: Node): Uses {
     const uses: Uses = { names: {}, globs: [] };
+    const local_exports: [string, string][] = [];
     for (const statement of root.namedChildren) {
         const source = string_value(statement.childForFieldName('source'));
-        if (source === null) continue;
         if (statement.type === 'export_statement') {
-            if (statement.hasChildOfType('*')) uses.globs.push(source);
+            const clause = statement.namedChildren.find((child) => child.type === 'export_clause');
+            for (const specifier of clause?.namedChildren ?? []) {
+                if (specifier.type !== 'export_specifier') continue;
+                const name = specifier.childForFieldName('name')?.text ?? '';
+                const exported = specifier.childForFieldName('alias')?.text ?? name;
+                if (source !== null) uses.names[exported] = `${source}::${name}`;
+                else if (exported === 'default') local_exports.push([exported, name]);
+            }
+            if (source !== null && statement.hasChildOfType('*')) uses.globs.push(source);
+            if (source === null && statement.hasChildOfType('default')) {
+                const target = statement.childForFieldName('declaration') ?? statement.childForFieldName('value');
+                const name = target?.type === 'identifier' ? target.text : target?.childForFieldName('name')?.text;
+                if (name) local_exports.push(['default', name]);
+            }
             continue;
         }
+        if (source === null) continue;
         if (statement.type !== 'import_statement') continue;
         const clause = statement.namedChildren.find((child) => child.type === 'import_clause');
         for (const part of clause?.namedChildren ?? []) {
@@ -287,6 +305,7 @@ export function collect_uses(root: Node): Uses {
             }
         }
     }
+    for (const [exported, name] of local_exports) uses.names[exported] = uses.names[name] ?? name;
     return uses;
 }
 

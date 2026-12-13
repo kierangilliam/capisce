@@ -34,7 +34,13 @@
     import { zoomable_images } from '@/lib/lightbox.svelte';
     import { create_load_queue } from '@/lib/load_queue';
     import type { RenderedFile } from '@/lib/rendered';
-    import { import_lookups, lookup_key, resolve_import } from '@/lib/symbol_imports';
+    import {
+        blob_import_sources,
+        import_lookups,
+        lookup_key,
+        resolve_import,
+        type ImportSources,
+    } from '@/lib/symbol_imports';
     import { render_github_html, render_markdown } from '@/lib/markdown';
     import { describe_staleness, fetch_merge_state, has_conflicts, same_stack, type Mergeability } from '@/lib/merge_state';
     import { line_snippet } from '@/lib/pr_comments';
@@ -611,26 +617,23 @@
         });
     });
 
-    // Imported files are only read for their pseudocode, so they skip the blob cache; a missing file stays null.
-    const import_renders = new Map<string, Promise<RenderedFile | null>>();
+    const import_sources = new Map<string, ImportSources>();
     const scanned_for_imports = new Set<string>();
 
-    function load_import_render(sha: string, path: string, in_flavor: PseudocodeFlavor): Promise<RenderedFile | null> {
-        const key = render_key(sha, path, in_flavor);
-        const loaded = rendered_cache[key];
-        if (loaded) return Promise.resolve(loaded);
-        let pending = import_renders.get(key);
-        if (!pending) {
-            pending = fetch(github_blob_api_url(repository.owner, repository.name, sha, path, in_flavor))
-                .then(async (response) => (response.ok ? ((await response.json()) as BlobResponse).rendered ?? null : null))
-                .catch(() => null);
-            import_renders.set(key, pending);
+    function import_sources_for(sha: string, in_flavor: PseudocodeFlavor): ImportSources {
+        const scope = render_key(sha, '', in_flavor);
+        let sources = import_sources.get(scope);
+        if (!sources) {
+            sources = blob_import_sources(repository.owner, repository.name, sha, in_flavor, (path) =>
+                untrack(() => rendered_cache[render_key(sha, path, in_flavor)]),
+            );
+            import_sources.set(scope, sources);
         }
-        return pending;
+        return sources;
     }
 
     // Once a changed file renders, look up the names it imports from elsewhere in the repository in the
-    // background, so hovering them shows their definitions too (only Rust's in-crate paths resolve today).
+    // background, so hovering them shows their definitions too (see symbol_imports.ts for what resolves).
     $effect(() => {
         const map = head_rendered_map;
         const sha = pull.head_sha;
@@ -645,7 +648,7 @@
                     if (scanned_for_imports.has(key)) continue;
                     scanned_for_imports.add(key);
                     load_queue.want(key, LOAD_IDLE_TIER * LOAD_TIER_SPAN, async () => {
-                        const found = await resolve_import(lookup, (file) => load_import_render(sha, file, in_flavor));
+                        const found = await resolve_import(lookup, import_sources_for(sha, in_flavor));
                         if (!found) return;
                         const def = symbol_definition(
                             found.path,
@@ -655,7 +658,7 @@
                             repository.name,
                             sha,
                         );
-                        if (def) imported_definitions = [...imported_definitions, { key: scope, name: lookup.name, def }];
+                        if (def) imported_definitions = [...imported_definitions, { key: scope, name: lookup.local, def }];
                     });
                 }
             }

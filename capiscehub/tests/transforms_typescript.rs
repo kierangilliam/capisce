@@ -235,6 +235,26 @@ fn typescript_lines_items_and_imports_point_at_the_source() {
 }
 
 #[test]
+fn typescript_uses_list_reexports_and_the_default_export() {
+    let source = "import Thing from './thing';\nexport { default as Other, two } from './d';\nexport * from './all';\nexport default Thing;\n";
+    let rendered = render(source, "src/index.ts", "typescript", "typescript");
+    let name = |key: &str| rendered.uses.names.get(key).map(String::as_str);
+
+    assert_eq!(name("Other"), Some("./d::default"));
+    assert_eq!(name("two"), Some("./d::two"));
+    assert_eq!(name("default"), Some("./thing::default"));
+    assert_eq!(rendered.uses.globs, ["./all"]);
+
+    let local = render(
+        "export default function main() {}\n",
+        "src/main.ts",
+        "typescript",
+        "typescript",
+    );
+    assert_eq!(local.uses.names.get("default").map(String::as_str), Some("main"));
+}
+
+#[test]
 fn parameter_types_can_be_hidden() {
     let spec = TransformSpec {
         preset: Some("typescript"),

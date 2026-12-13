@@ -3,7 +3,7 @@ use laravel::prelude::*;
 
 use crate::http::handlers::{
     branch_reads, comments, github_auth, oauth_authorizations, oauth_metadata, onboarding, pull_merges, pull_previews, pull_stack_merges, pull_states,
-    repositories, repository_blobs, resolved_comments, welcome,
+    repositories, repository_blobs, repository_trees, resolved_comments, welcome,
 };
 
 pub fn routes(route: &mut Router) {
@@ -31,6 +31,7 @@ pub fn routes(route: &mut Router) {
         route.delete("/repositories/{repository}", repositories::destroy);
         route.get("/github/{owner}/{name}/blob", repository_blobs::show_by_slug);
         route.get("/github/{owner}/{name}/raw", repository_blobs::raw_by_slug);
+        route.get("/github/{owner}/{name}/tree", repository_trees::show_by_slug);
         route.post("/github/{owner}/{name}/pull/{number}/viewed", repositories::pull_mark_viewed);
         route.get("/github/{owner}/{name}/pull/{number}/preview", pull_previews::show);
         route.get("/github/{owner}/{name}/pull/{number}/merge", pull_merges::show);

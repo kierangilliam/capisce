@@ -86,3 +86,8 @@ export function github_blob_api_url(
 ): string {
     return `/api/github/${encodeURIComponent(owner)}/${encodeURIComponent(name)}/blob?git_ref=${encodeURIComponent(git_ref)}&path=${encodeURIComponent(path)}&flavor=${flavor}`;
 }
+
+/** Every file path at a commit, for following imports into files a view hasn't loaded. */
+export function github_tree_api_url(owner: string, name: string, git_ref: string): string {
+    return `/api/github/${encodeURIComponent(owner)}/${encodeURIComponent(name)}/tree?git_ref=${encodeURIComponent(git_ref)}`;
+}

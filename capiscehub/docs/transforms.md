@@ -95,7 +95,9 @@ options = { width = 100 }       # overrides the script's own options
 
 `.ts`, `.mts`, `.cts`, `.tsx`, `.jsx`, `.js`, `.mjs` and `.cjs` files get the `typescript` preset; each
 parses with its own grammar (JSX with the TSX grammar). Imports, casts (`as`, `satisfies`, `!`) and
-call-site type arguments are dropped; imports still fill `uses` (`'./config::load'`). `.map`/`.filter`
+call-site type arguments are dropped; imports still fill `uses` (`'./config::load'`), as do re-exports
+(`export { X } from` by name, `export *` as a glob) and the default export (`default` maps to the local
+name, or to `'./thing::default'` when it is itself imported). `.map`/`.filter`
 chains read as comprehensions, `.some`/`.every` as `any`/`all`, `console.log` as `print`, and JSX
 stays as markup with its `{...}` expressions written in the flavor.
 
@@ -166,6 +168,20 @@ capisce.definePlugin({
 `ctx` has `path`, `language`, `options`, `handlers`, `snippet`, `parse(language, source)`,
 `presets` (call `ctx.presets.rust.transform(tree, source, ctx)` to post-process the built-in
 output) and `doc`.
+
+### Symbol links into unchanged files
+
+On a pull request page, a name a changed file imports from a file the pull request didn't touch still
+gets a hover definition: `resources/js/lib/symbol_imports.ts` reads `uses` and the unresolved `refs`,
+then loads the files they point at in the background. It reads the commit's file list once
+(`/api/github/{owner}/{name}/tree`), so only files that exist are fetched.
+
+- Rust: `crate::`, `self::` and `super::` paths, through `pub use` re-exports.
+- TypeScript, JavaScript and Svelte: relative specifiers and tsconfig/jsconfig `paths` aliases such as
+  `@/*`, with the usual extensions, `index.*` and `.js` written for `.ts`, through re-exports and
+  default exports. Bare packages and aliases defined only in `vite.config` stay unresolved.
+- Go: unqualified names from other files in the same directory, and `pkg.Name` when the import path
+  is inside the module named by the nearest `go.mod`. At most a dozen files per package are read.
 
 ### Plugin contract
 

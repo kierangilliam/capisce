@@ -416,3 +416,31 @@ async fn pulls_page_counts_open_pulls_on_every_state_tab(app: Application) -> la
 
     Ok(())
 }
+
+#[laravel::test]
+async fn tree_lists_file_paths_once_per_commit(app: Application) {
+    let http = client::fake()
+        .with(
+            "api.github.com/repos/acme/demo/git/trees/*",
+            json!({
+                "truncated": false,
+                "tree": [
+                    { "path": "src/lib.ts", "sha": "f1", "type": "blob" },
+                    { "path": "src", "sha": "d1", "type": "tree" }
+                ]
+            }),
+        )
+        .with("api.github.com/repos/acme/demo", repo_json());
+    let url = format!("/api/github/acme/demo/tree?git_ref={HEAD}");
+
+    app.get(&url).await.assert_ok().assert_json_path("paths", json!(["src/lib.ts"]));
+    app.get(&url).await.assert_ok();
+    app.get("/api/github/acme/demo/tree").await.assert_status(400);
+    assert_eq!(
+        http.sent()
+            .iter()
+            .filter(|request| request.url().contains("/git/trees/"))
+            .count(),
+        1
+    );
+}

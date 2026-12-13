@@ -5,6 +5,8 @@
         hint?: string;
         /** Heading the command is listed under (e.g. "This file", "Pull request"). */
         group?: string;
+        /** Extra search terms matched in the command palette without cluttering the label. */
+        keywords?: string;
         run: () => void;
     };
 </script>
@@ -13,6 +15,7 @@
     import type { Snippet } from 'svelte';
     import { router } from '@inertiajs/svelte';
     import { rank_files, type FuzzyMatch } from '@/lib/fuzzy';
+    import { github_shortcuts, matches_command } from '@/lib/github_shortcuts';
     import { shortcut_label } from '@/lib/shortcut_hints.svelte';
 
 
@@ -75,6 +78,10 @@
         return { name, folder };
     }
 
+    function open_external(url: string) {
+        window.open(url, '_blank', 'noopener,noreferrer');
+    }
+
     let commands = $derived.by((): CommandAction[] => {
         const trimmed = query.trim();
         const list: CommandAction[] = [];
@@ -88,6 +95,12 @@
                     label: `Jump to PR #${pr_num}`,
                     hint: `/${owner}/${name}/pull/${pr_num}`,
                     run: () => router.visit(`/${encodeURIComponent(owner)}/${encodeURIComponent(name)}/pull/${pr_num}`),
+                });
+                list.push({
+                    id: `gh-issue-${pr_num}`,
+                    label: `Open #${pr_num} on GitHub`,
+                    hint: 'GitHub ↗',
+                    run: () => open_external(`https://github.com/${encodeURIComponent(owner)}/${encodeURIComponent(name)}/issues/${pr_num}`),
                 });
             }
         }
@@ -182,11 +195,19 @@
             },
             // After the built-in commands so "Go to Pull requests" stays first, and under their own heading.
             ...page_commands,
+            ...github_shortcuts(owner, name).map((shortcut): CommandAction => ({
+                id: shortcut.id,
+                label: shortcut.label,
+                hint: 'GitHub ↗',
+                group: 'GitHub',
+                keywords: shortcut.keywords,
+                run: () => open_external(shortcut.url),
+            })),
         ];
 
         const needle = trimmed.toLowerCase();
         for (const cmd of base) {
-            if (!needle || cmd.label.toLowerCase().includes(needle) || (cmd.hint ?? '').toLowerCase().includes(needle)) {
+            if (matches_command(trimmed, cmd)) {
                 list.push(cmd);
             }
         }

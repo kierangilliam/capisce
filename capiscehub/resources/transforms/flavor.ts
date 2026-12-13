@@ -17,6 +17,7 @@ import {
     join,
     line,
     mark,
+    php_needs_semicolon,
     softline,
 } from './pretty_printer';
 
@@ -833,7 +834,13 @@ const php: Flavor = {
     none: 'null',
     bool: (value) => (value ? 'true' : 'false'),
     self: '$this',
-    variable: (name) => (CONSTANT.test(name) || name === '_' || name.startsWith('$') ? name : `$${name}`),
+    variable: (name) => {
+        if (name.length === 0) return '$';
+        const first = name.charCodeAt(0);
+        if (first >= 97 && first <= 122) return '$' + name;
+        if (first === 36 || name === '_') return name;
+        return CONSTANT.test(name) ? name : '$' + name;
+    },
     member: '->',
     static_member: '::',
     module_separator: '\\',
@@ -924,11 +931,7 @@ const php: Flavor = {
     await_value: (value) => concat('await ', value),
 
     comment: (text) => (text === '' ? '//' : `// ${text}`),
-    statement: (doc) => {
-        const text = flat_text(doc).trim();
-        if (/^$|[;{},:]$|^(#|\/\/|\/\*|\*)/.test(text)) return doc;
-        return concat(doc, ';');
-    },
+    statement: (doc) => (php_needs_semicolon(doc) ? concat(doc, ';') : doc),
     block: brace_block,
     if_chain: c_style_chain,
     while_loop: (condition, body) => brace_block(concat('while (', condition, ')'), body),

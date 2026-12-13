@@ -2,10 +2,12 @@ import type { Node } from '../tree';
 import type { PrintedLine, RenderedFile, RenderedItem } from '../types';
 import {
     bracketed,
+    bracketed_group,
     concat,
     type Doc,
     ends_with_brackets,
     flat,
+    flat_length_gt,
     flat_text,
     group,
     hardline,
@@ -143,11 +145,25 @@ const TRANSPARENT_EXPRESSIONS = new Set([
 
 let items: RenderedItem[] = [];
 let settings: TypeScriptSettings;
+let stmt_handlers: Record<string, TypeScriptHandler> | undefined;
+let expr_handlers: Record<string, TypeScriptHandler> | undefined;
 /** Names bound as plain values somewhere in the file; calling one goes through `F.variable`. */
 let names: Names = { values: new Set(), functions: new Set() };
 /** Names declared around the code being rendered, such as a Svelte template's script. */
 let outer: Names | undefined;
 let depth = 0;
+const EMPTY_NAMES: Names = { values: new Set(), functions: new Set() };
+const NAME_NODE_TYPES = [
+    'required_parameter',
+    'optional_parameter',
+    'formal_parameters',
+    'variable_declarator',
+    'catch_clause',
+    'for_in_statement',
+    'arrow_function',
+    'function_declaration',
+    'generator_function_declaration',
+];
 
 const api: TypeScriptApi = {
     expression: (node) => expression(node).doc,
@@ -160,8 +176,12 @@ const api: TypeScriptApi = {
 };
 
 /** Renders a parsed TypeScript, TSX or JavaScript program. */
-export function render_typescript(root: Node, with_settings: TypeScriptSettings): RenderedFile {
-    begin(root, with_settings);
+export function render_typescript(
+    root: Node,
+    with_settings: TypeScriptSettings,
+    precomputed_names?: Names,
+): RenderedFile {
+    begin(root, with_settings, precomputed_names);
     const statements = block_statements(root.namedChildren);
     while (statements.at(-1)?.doc === '') statements.pop();
     while (statements[0]?.doc === '') statements.shift();
@@ -177,13 +197,27 @@ export function render_typescript(root: Node, with_settings: TypeScriptSettings)
 
 /** Renders one expression (for template languages that embed TypeScript), or null when it is not one. */
 export function render_expression_text(root: Node, with_settings: TypeScriptSettings, scope?: Names): string | null {
-    begin(root, with_settings);
-    outer = scope;
     const statement = root.namedChildren[0];
     const node = statement?.type === 'expression_statement' ? statement.namedChildren[0] : undefined;
     if (root.hasError || !node || root.namedChildren.length !== 1) return null;
+    return render_expression_statement(statement as Node, with_settings, scope);
+}
+
+/** Renders an already-validated `expression_statement` node (used by batched template rendering). */
+export function render_expression_statement(
+    statement: Node,
+    with_settings: TypeScriptSettings,
+    scope?: Names,
+): string | null {
+    const node = statement.namedChildren[0];
+    if (!node) return null;
+    const local_names = statement.hasAnyDescendantOfTypes(NAME_NODE_TYPES) ? names_in(statement) : EMPTY_NAMES;
+    begin(statement, with_settings, local_names);
+    outer = scope;
     const inner = node.type === 'parenthesized_expression' ? (node.namedChildren[0] ?? node) : node;
-    return print_doc(flat(expression(inner).doc), with_settings.options.width)
+    const doc = expression(inner).doc;
+    if (!has_hardline(doc)) return flat_text(doc).trimEnd();
+    return print_doc(flat(doc), with_settings.options.width)
         .map((printed: PrintedLine) => printed.text)
         .join('\n');
 }
@@ -195,12 +229,22 @@ export function render_pattern_text(node: Node, with_settings: TypeScriptSetting
     return flat_text(pattern_doc(node));
 }
 
-function begin(root: Node, with_settings: TypeScriptSettings): void {
+function non_empty_handlers(
+    table: Record<string, TypeScriptHandler> | undefined,
+): Record<string, TypeScriptHandler> | undefined {
+    if (!table) return undefined;
+    for (const _ in table) return table;
+    return undefined;
+}
+
+function begin(root: Node, with_settings: TypeScriptSettings, precomputed_names?: Names): void {
     settings = with_settings;
+    stmt_handlers = non_empty_handlers(with_settings.handlers.statements);
+    expr_handlers = non_empty_handlers(with_settings.handlers.expressions);
     use_flavor(settings.options.flavor);
     items = [];
     depth = 0;
-    names = names_in(root);
+    names = precomputed_names ?? names_in(root);
     outer = undefined;
 }
 
@@ -217,36 +261,29 @@ function is_function_name(name: string): boolean {
 /** The names a program binds to plain values and to functions. */
 export function names_in(root: Node): Names {
     const found: Names = { values: new Set(), functions: new Set() };
-    const binding_patterns = root.descendantsOfType([
-        'required_parameter',
-        'optional_parameter',
-        'formal_parameters',
-        'variable_declarator',
-        'catch_clause',
-        'for_in_statement',
-        'arrow_function',
-    ]);
-    for (const node of binding_patterns) {
-        if (node.type === 'formal_parameters') {
+    const matched = root.descendantsOfType(NAME_NODE_TYPES);
+    for (let i = 0; i < matched.length; i++) {
+        const node = matched[i] as Node;
+        const type = node.type;
+        if (type === 'function_declaration' || type === 'generator_function_declaration') {
+            const name = node.fieldText('name');
+            if (name) found.functions.add(name);
+        } else if (type === 'formal_parameters') {
             for (const child of node.namedChildren) add_bound_names(found, child);
-        } else if (node.type === 'variable_declarator') {
+        } else if (type === 'variable_declarator') {
             const value = node.childForFieldName('value');
             const name = node.childForFieldName('name');
             if (value && FUNCTION_VALUES.has(value.type) && name?.type === 'identifier') found.functions.add(name.text);
             else add_bound_names(found, name);
-        } else if (node.type === 'catch_clause') {
+        } else if (type === 'catch_clause') {
             add_bound_names(found, node.childForFieldName('parameter'));
-        } else if (node.type === 'for_in_statement') {
+        } else if (type === 'for_in_statement') {
             add_bound_names(found, node.childForFieldName('left'));
-        } else if (node.type === 'arrow_function') {
+        } else if (type === 'arrow_function') {
             add_bound_names(found, node.childForFieldName('parameter'));
         } else {
             add_bound_names(found, node.childForFieldName('pattern'));
         }
-    }
-    for (const node of root.descendantsOfType(['function_declaration', 'generator_function_declaration'])) {
-        const name = node.childForFieldName('name')?.text;
-        if (name) found.functions.add(name);
     }
     return found;
 }
@@ -274,7 +311,7 @@ function item_name(node: Node): string {
                 ?.text ?? ''
         );
     }
-    return declaration.childForFieldName('name')?.text ?? '';
+    return declaration.fieldText('name');
 }
 
 const ITEM_KINDS: Record<string, string> = {
@@ -322,7 +359,7 @@ function register_item(first: Node, node: Node): number {
         id,
         kind: ITEM_KINDS[declaration_of(node).type] ?? 'item',
         name: item_name(node),
-        start_line: first.startPosition.row + 1,
+        start_line: first.startRow + 1,
         end_line: end_row(node) + 1,
         parent: null,
     });
@@ -330,29 +367,43 @@ function register_item(first: Node, node: Node): number {
 }
 
 function with_parents(all: RenderedItem[]): RenderedItem[] {
-    return all.map((item) => {
-        const containing = all.filter(
-            (other) => other.id !== item.id && other.start_line <= item.start_line && other.end_line >= item.end_line,
-        );
-        const parent = containing.sort((a, b) => a.end_line - a.start_line - (b.end_line - b.start_line))[0];
-        return { ...item, parent: parent?.id ?? null };
-    });
+    const n = all.length;
+    const result: RenderedItem[] = [];
+    result.length = n;
+    for (let i = 0; i < n; i++) {
+        const item = all[i] as RenderedItem;
+        let best_id: number | null = null;
+        let best_span = Infinity;
+        for (let j = 0; j < n; j++) {
+            if (i === j) continue;
+            const other = all[j] as RenderedItem;
+            if (other.start_line <= item.start_line && other.end_line >= item.end_line) {
+                const span = other.end_line - other.start_line;
+                if (span < best_span) {
+                    best_span = span;
+                    best_id = other.id;
+                }
+            }
+        }
+        result[i] = { ...item, parent: best_id };
+    }
+    return result;
 }
 
-function item_regions(nodes: Node[]): Map<number, number> {
-    const regions = new Map<number, number>();
-    for (const [index, node] of nodes.entries()) {
-        if (!is_item(node)) continue;
+function item_regions(nodes: Node[]): Map<number, number> | null {
+    let regions: Map<number, number> | null = null;
+    for (let index = 0; index < nodes.length; index++) {
+        if (!is_item(nodes[index] as Node)) continue;
         let start = index;
         while (is_item_prefix(nodes[start - 1], nodes[start])) start--;
-        regions.set(start, index);
+        (regions ??= new Map()).set(start, index);
     }
     return regions;
 }
 
 /** A doc comment or decorator directly above a declaration belongs to it. */
 function is_item_prefix(node: Node | undefined, next: Node | undefined): boolean {
-    if (!node || !next || end_row(node) + 1 < next.startPosition.row) return false;
+    if (!node || !next || end_row(node) + 1 < next.startRow) return false;
     return node.type === 'decorator' || node.type === 'comment';
 }
 
@@ -367,7 +418,7 @@ function close_item(statements: Statement[], from: number, id: number): void {
 // ---------------------------------------------------------------- Statements
 
 function code(node: Node, doc: Doc): Statement {
-    return { doc: concat(mark(node.startPosition.row + 1), F.statement(doc)), code: true };
+    return { doc: concat(mark(node.startRow + 1), F.statement(doc)), code: true };
 }
 
 /** The docs of a body. One without code (only comments) gets an explicit empty statement in Python. */
@@ -381,7 +432,7 @@ function docs_of(statements: Statement[]): Doc[] {
 }
 
 function field_text(node: Node | null | undefined, field: string): string {
-    return node?.childForFieldName(field)?.text ?? '';
+    return node ? node.fieldText(field) : '';
 }
 
 function is_comment(node: Node): boolean {
@@ -389,8 +440,8 @@ function is_comment(node: Node): boolean {
 }
 
 function end_row(node: Node): number {
-    const { row, column } = node.endPosition;
-    return column === 0 && row > node.startPosition.row ? row - 1 : row;
+    const row = node.endRow;
+    return node.endColumn === 0 && row > node.startRow ? row - 1 : row;
 }
 
 function block_statements(nodes: Node[]): Statement[] {
@@ -398,9 +449,10 @@ function block_statements(nodes: Node[]): Statement[] {
     const statements: Statement[] = [];
     let previous: Node | undefined;
     let open: { id: number; from: number; end_index: number } | undefined;
-    for (const [index, node] of nodes.entries()) {
+    for (let index = 0; index < nodes.length; index++) {
+        const node = nodes[index] as Node;
         if (SKIPPED.has(node.type)) continue;
-        const region_end = regions.get(index);
+        const region_end = regions ? regions.get(index) : undefined;
         if (region_end !== undefined && !open) {
             open = {
                 id: register_item(node, nodes[region_end] as Node),
@@ -409,13 +461,13 @@ function block_statements(nodes: Node[]): Statement[] {
             };
         }
         const last = statements.at(-1);
-        if (previous && is_comment(node) && node.startPosition.row === end_row(previous) && last && last.doc !== '') {
+        if (previous && is_comment(node) && node.startRow === end_row(previous) && last && last.doc !== '') {
             last.doc = concat(last.doc, suffix('  ' + comment_text(node)));
             previous = node;
             continue;
         }
         const produced = statements_of(node);
-        if (previous && node.startPosition.row > end_row(previous) + 1 && last && last.doc !== '' && produced.length) {
+        if (previous && node.startRow > end_row(previous) + 1 && last && last.doc !== '' && produced.length) {
             statements.push({ doc: '', code: false });
         }
         statements.push(...produced);
@@ -429,7 +481,7 @@ function block_statements(nodes: Node[]): Statement[] {
 }
 
 function statements_of(node: Node): Statement[] {
-    const handler = settings.handlers.statements?.[node.type];
+    const handler = stmt_handlers?.[node.type];
     if (!handler) return builtin_statements(node);
     let built: Statement[] | undefined;
     const fallback = () =>
@@ -561,7 +613,7 @@ function comment_text(node: Node): string {
 
 function export_statements(node: Node): Statement[] {
     const declaration = node.childForFieldName('declaration');
-    const is_default = node.children.some((child) => child.type === 'default');
+    const is_default = node.hasChildOfType('default');
     const visibility = F.name === 'python' ? '' : 'export';
     if (declaration) {
         const decorators = node.namedChildren.filter((child) => child.type === 'decorator').map(decorator_doc);
@@ -607,7 +659,7 @@ function module_name(node: Node): string {
 // ---------------------------------------------------------------- Declarations
 
 function declaration_statements(node: Node, visibility: string): Statement[] {
-    const kind = node.childForFieldName('kind')?.text ?? (node.type === 'variable_declaration' ? 'var' : 'const');
+    const kind = node.fieldText('kind') || (node.type === 'variable_declaration' ? 'var' : 'const');
     const declarators = node.namedChildren.filter((child) => child.type === 'variable_declarator');
     return declarators.map((declarator) => code(declarator, declarator_doc(declarator, kind, visibility)));
 }
@@ -719,7 +771,7 @@ function generics_doc(node: Node): Doc[] {
 }
 
 function is_async(node: Node): boolean {
-    return node.children.some((child) => child.type === 'async');
+    return node.hasChildOfType('async');
 }
 
 function function_doc(node: Node, visibility: string, name?: string): Doc {
@@ -784,8 +836,9 @@ function class_members(body: Node | null): Doc[] {
         let pending_decorators: Doc[] = [];
         let previous: Node | undefined;
         let open: { id: number; from: number; end_index: number } | undefined;
-        for (const [index, member] of members.entries()) {
-            const region_end = regions.get(index);
+        for (let index = 0; index < members.length; index++) {
+            const member = members[index] as Node;
+            const region_end = regions ? regions.get(index) : undefined;
             if (region_end !== undefined && !open) {
                 open = {
                     id: register_item(member, members[region_end] as Node),
@@ -837,7 +890,7 @@ function member_doc(member: Node): Doc | null {
             const value = member.childForFieldName('value');
             const field_name = (name?.text ?? '').replace(/^#/, '');
             const shown = type && !(value && is_obvious_type(type, value)) ? type_doc(type) : null;
-            const is_static = member.children.some((child) => child.type === 'static');
+            const is_static = member.hasChildOfType('static');
             const field = F.field(field_name, shown, value ? expression(value).doc : null);
             return is_static && F.name !== 'python' ? concat('static ', field) : field;
         }
@@ -863,8 +916,8 @@ function method_name(member: Node, name: string): Doc {
 
 function method_doc(member: Node): Doc {
     const accessibility = member.namedChildren.find((child) => child.type === 'accessibility_modifier')?.text ?? '';
-    const is_static = member.children.some((child) => child.type === 'static');
-    const accessor = member.children.find((child) => child.type === 'get' || child.type === 'set')?.type;
+    const is_static = member.hasChildOfType('static');
+    const accessor = member.hasChildOfType('get') ? 'get' : member.hasChildOfType('set') ? 'set' : undefined;
     const raw_name = field_text(member, 'name');
     const private_name = raw_name.startsWith('#');
     const params = parameters_doc(member, settings.options.parameter_types);
@@ -1248,7 +1301,7 @@ function expression_or_empty(node: Node | null | undefined): Doc {
 // ---------------------------------------------------------------- Expressions
 
 function expression(node: Node): Expr {
-    const handler = settings.handlers.expressions?.[node.type];
+    const handler = expr_handlers?.[node.type];
     if (!handler) return builtin_expression(node);
     let built: Expr | undefined;
     const result = handler(node, api, () => (built ??= builtin_expression(node)).doc);
@@ -1303,7 +1356,7 @@ function builtin_expression(node: Node): Expr {
             const argument = node.childForFieldName('argument');
             const operator = node.childForFieldName('operator')?.text ?? '++';
             const value = argument ? wrap(expression(argument), UNARY) : '';
-            const prefix = node.children[0]?.type === operator;
+            const prefix = node.firstChild?.type === operator;
             return { doc: prefix ? concat(operator, value) : concat(value, operator), precedence: UNARY };
         }
         case 'binary_expression':
@@ -1325,7 +1378,7 @@ function builtin_expression(node: Node): Expr {
             const object = node.childForFieldName('object');
             const index = node.childForFieldName('index');
             if (!object || !index) return atom(raw(node));
-            const optional = has_optional_chain(node) && F.name === 'typescript' ? '?.' : '';
+            const optional = F.name === 'typescript' && has_optional_chain(node) ? '?.' : '';
             return atom(concat(receiver_doc(expression(object)), optional, '[', expression(index).doc, ']'));
         }
         case 'call_expression':
@@ -1386,15 +1439,18 @@ function identifier_doc(name: string): Doc {
 }
 
 function has_optional_chain(node: Node): boolean {
-    return node.children.some((child) => child.type === 'optional_chain' || child.type === '?.');
+    return node.hasChildOfTypes2('optional_chain', '?.');
 }
 
 function member_expression(node: Node): Expr {
     const object = node.childForFieldName('object');
     const property = node.childForFieldName('property');
     if (!object || !property) return atom(raw(node));
-    const name = property.text.replace(/^#/, '');
-    if (is_length(node)) return atom(concat(F.name === 'python' ? 'len(' : 'count(', expression(object).doc, ')'));
+    const raw_name = property.text;
+    const name = raw_name.charCodeAt(0) === 35 ? raw_name.slice(1) : raw_name;
+    if (raw_name === 'length' && F.name !== 'typescript' && !has_optional_chain(node)) {
+        return atom(concat(F.name === 'python' ? 'len(' : 'count(', expression(object).doc, ')'));
+    }
     if (is_namespace(object)) return atom(concat(receiver_doc(expression(object)), F.static_member, name));
     return atom(chain_doc(chain_parts(node)));
 }
@@ -1411,8 +1467,8 @@ function is_namespace(node: Node): boolean {
 }
 
 function member_separator(node: Node): string {
-    if (!has_optional_chain(node)) return F.member;
-    return F.name === 'typescript' ? '?.' : F.name === 'php' ? '?->' : F.member;
+    if (F.name === 'python' || !has_optional_chain(node)) return F.member;
+    return F.name === 'typescript' ? '?.' : '?->';
 }
 
 type Chain = { head: Doc; links: Doc[]; head_called: boolean };
@@ -1433,7 +1489,7 @@ function chain_parts(node: Node): Chain {
             const special = method_call(callee, args);
             if (special) return { head: receiver_doc(special), links: [], head_called: true };
             const parts = chain_parts(object);
-            const optional = has_optional_chain(node) && F.name === 'typescript' ? '?.' : '';
+            const optional = F.name === 'typescript' && has_optional_chain(node) ? '?.' : '';
             const link = concat(
                 member_separator(callee),
                 field_text(callee, 'property').replace(/^#/, ''),
@@ -1474,7 +1530,7 @@ function chain_doc(chain: Chain): Doc {
 }
 
 function unary_expression(node: Node): Expr {
-    const operator = node.childForFieldName('operator')?.text ?? node.children[0]?.text ?? '';
+    const operator = node.fieldText('operator') || node.firstChild?.text || '';
     const argument = node.childForFieldName('argument') ?? node.namedChildren.at(-1);
     if (!argument) return atom(raw(node));
     const operand = expression(argument);
@@ -1500,12 +1556,17 @@ function is_string_like(node: Node | null): boolean {
 }
 
 function binary_expression(node: Node): Expr {
-    const source_operator = node.childForFieldName('operator')?.text ?? '';
+    const source_operator = node.fieldText('operator');
     const left_node = node.childForFieldName('left');
     const right_node = node.childForFieldName('right');
     if (!left_node || !right_node) return atom(raw(node));
-    if (['===', '==', '!==', '!='].includes(source_operator)) {
-        const negated = source_operator.startsWith('!');
+    if (
+        source_operator === '===' ||
+        source_operator === '==' ||
+        source_operator === '!==' ||
+        source_operator === '!='
+    ) {
+        const negated = source_operator.charCodeAt(0) === 33;
         const test = none_comparison(left_node, right_node, negated) ?? typeof_test(left_node, right_node, negated);
         if (test) return test;
     }
@@ -1529,11 +1590,17 @@ function binary_expression(node: Node): Expr {
     if (operator === '+' && (is_string_like(left_node) || is_string_like(right_node))) operator = F.concat_operator;
     if (precedence === OR || precedence === AND) {
         // `x !== null && x !== undefined` says the same thing twice once both read as "not none".
-        const operands = flatten_operands(node, source_operator)
-            .map((operand) => wrap(expression(operand), precedence + 1))
-            .filter(
-                (operand, index, all) => all.findIndex((other) => flat_text(other) === flat_text(operand)) === index,
-            );
+        const raw_operands = flatten_operands(node, source_operator);
+        const seen = new Set<string>();
+        const operands: Doc[] = [];
+        for (let i = 0; i < raw_operands.length; i++) {
+            const doc = wrap(expression(raw_operands[i] as Node), precedence + 1);
+            const key = flat_text(doc);
+            if (!seen.has(key)) {
+                seen.add(key);
+                operands.push(doc);
+            }
+        }
         if (operands.length === 1) return expression_of_operand(node, source_operator);
         const [first = '', ...rest] = operands;
         return {
@@ -1577,7 +1644,7 @@ const PHP_TYPEOF: Record<string, string> = {
 /** `typeof x === 'string'` reads as `isinstance(x, str)` / `is_string($x)`. */
 function typeof_test(left: Node, right: Node, negated: boolean): Expr | undefined {
     const [check, literal] = left.type === 'unary_expression' ? [left, right] : [right, left];
-    if (check.type !== 'unary_expression' || check.childForFieldName('operator')?.text !== 'typeof') return undefined;
+    if (check.type !== 'unary_expression' || check.fieldText('operator') !== 'typeof') return undefined;
     const subject_node = check.childForFieldName('argument');
     const type = literal.type === 'string' ? literal.text.slice(1, -1) : undefined;
     if (!subject_node || !type || F.name === 'typescript') return undefined;
@@ -1594,7 +1661,7 @@ function typeof_test(left: Node, right: Node, negated: boolean): Expr | undefine
 
 function flatten_operands(node: Node, operator: string): Node[] {
     if (node.type === 'parenthesized_expression') return [node];
-    if (node.type !== 'binary_expression' || node.childForFieldName('operator')?.text !== operator) return [node];
+    if (node.type !== 'binary_expression' || node.fieldText('operator') !== operator) return [node];
     const left = node.childForFieldName('left');
     const right = node.childForFieldName('right');
     return [...(left ? flatten_operands(left, operator) : []), ...(right ? [right] : [])];
@@ -1609,7 +1676,7 @@ function ternary_expression(node: Node): Expr {
 }
 
 function augmented_assignment(node: Node): Expr {
-    const operator = node.childForFieldName('operator')?.text ?? '=';
+    const operator = node.fieldText('operator') || '=';
     const left_node = node.childForFieldName('left');
     const right_node = node.childForFieldName('right');
     const left = left_node ? expression(left_node) : atom('');
@@ -1648,7 +1715,13 @@ function template_doc(node: Node): Doc {
 }
 
 function arguments_of(node: Node): Node[] {
-    return (node.childForFieldName('arguments')?.namedChildren ?? []).filter((child) => !is_comment(child));
+    const list = node.childForFieldName('arguments');
+    if (!list) return [];
+    const children = list.namedChildren;
+    for (let i = 0; i < children.length; i++) {
+        if (is_comment(children[i] as Node)) return children.filter((child) => !is_comment(child));
+    }
+    return children;
 }
 
 const HUGGED_ARGUMENT_WIDTH = 60;
@@ -1656,24 +1729,42 @@ const HUGGED_ARGUMENT_WIDTH = 60;
 function arguments_doc(args: Node[]): Doc {
     const docs = args.map((arg) => expression(arg).doc);
     // Brace flavors close a callback's block and the call together: `run(() => {` ... `}, 120)`.
-    const callbacks = args.filter(is_block_callback);
-    if (F.name !== 'python' && callbacks.length === 1) {
-        const others = docs.filter((_, index) => !is_block_callback(args[index] as Node));
-        if (others.every((doc) => !has_hardline(doc) && flat_text(doc).length <= HUGGED_ARGUMENT_WIDTH)) {
-            return concat(
-                '(',
-                join(
-                    ', ',
-                    docs.map((doc, index) => (is_block_callback(args[index] as Node) ? doc : flat(doc))),
-                ),
-                ')',
-            );
+    if (F.name !== 'python') {
+        let cb_index = -1;
+        let cb_count = 0;
+        for (let i = 0; i < args.length; i++) {
+            if (is_block_callback(args[i] as Node)) {
+                cb_index = i;
+                cb_count++;
+            }
+        }
+        if (cb_count === 1) {
+            let all_short = true;
+            for (let i = 0; i < docs.length; i++) {
+                if (i === cb_index) continue;
+                const d = docs[i] as Doc;
+                if (has_hardline(d) || flat_length_gt(d, HUGGED_ARGUMENT_WIDTH)) {
+                    all_short = false;
+                    break;
+                }
+            }
+            if (all_short) {
+                return concat(
+                    '(',
+                    join(
+                        ', ',
+                        docs.map((doc, index) => (index === cb_index ? doc : flat(doc))),
+                    ),
+                    ')',
+                );
+            }
         }
     }
-    const [only] = docs;
-    const long = only !== undefined && !has_hardline(only) && flat_text(only).length > HUGGED_ARGUMENT_WIDTH;
-    if (docs.length === 1 && long && !ends_with_brackets(only)) {
-        return bracketed('(', docs, ')');
+    if (docs.length === 1) {
+        const only = docs[0] as Doc;
+        if (!ends_with_brackets(only) && !has_hardline(only) && flat_length_gt(only, HUGGED_ARGUMENT_WIDTH)) {
+            return bracketed('(', docs, ')');
+        }
     }
     return argument_list(docs);
 }
@@ -1688,7 +1779,7 @@ function call_expression(node: Node): Expr {
     if (!callee || !argument_node) return atom(raw(node));
     if (argument_node.type === 'template_string') return atom(raw(node));
     const args = arguments_of(node);
-    const optional = has_optional_chain(node) && F.name === 'typescript' ? '?.' : '';
+    const optional = F.name === 'typescript' && has_optional_chain(node) ? '?.' : '';
     if (callee.type === 'member_expression') {
         const special = method_call(callee, args);
         if (special) return special;
@@ -1871,9 +1962,8 @@ function object_doc(node: Node): Doc {
     }
     if (F.name === 'typescript') {
         if (ordered.length === 0) return '{}';
-        const doc = concat('{', indent(line, join(concat(',', line), ordered), if_break(',')), line, '}');
         // Marked as bracketed so a lone object argument hugs its call's parentheses.
-        return { kind: 'group', doc, breaks: has_hardline(doc), bracketed: true };
+        return bracketed_group('{', indent(line, join(concat(',', line), ordered), if_break(',')), line, '}');
     }
     return F.dict(entries, spreads);
 }

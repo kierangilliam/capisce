@@ -1,3 +1,5 @@
+use std::cell::RefCell;
+
 use tree_sitter::{Language, Parser, TreeCursor};
 
 /// Int32 slots per node; keep in sync with `resources/transforms/tree.ts`.
@@ -102,23 +104,45 @@ impl SyntaxLanguage {
     }
 }
 
+thread_local! {
+    static PARSERS: RefCell<[Option<Parser>; SyntaxLanguage::ALL.len()]> =
+        const { RefCell::new([const { None }; SyntaxLanguage::ALL.len()]) };
+}
+
+fn language_index(language: SyntaxLanguage) -> usize {
+    match language {
+        SyntaxLanguage::Rust => 0,
+        SyntaxLanguage::TypeScript => 1,
+        SyntaxLanguage::Tsx => 2,
+        SyntaxLanguage::JavaScript => 3,
+        SyntaxLanguage::Go => 4,
+    }
+}
+
 /// Parses `source` and flattens the tree into the pre-order node table that
 /// `resources/transforms/tree.ts` reads. Offsets and columns are converted to UTF-16
 /// code units so they index directly into the JavaScript source string.
 pub fn parse_flat(language: SyntaxLanguage, source: &str) -> Vec<i32> {
-    let mut parser = Parser::new();
-    parser
-        .set_language(&language.grammar())
-        .expect("bundled grammar matches the tree-sitter ABI");
-    let Some(tree) = parser.parse(source, None) else {
+    let tree = PARSERS.with(|parsers| {
+        let mut parsers = parsers.borrow_mut();
+        let parser = parsers[language_index(language)].get_or_insert_with(|| {
+            let mut parser = Parser::new();
+            parser
+                .set_language(&language.grammar())
+                .expect("bundled grammar matches the tree-sitter ABI");
+            parser
+        });
+        parser.parse(source, None)
+    });
+    let Some(tree) = tree else {
         return Vec::new();
     };
 
     let offsets = Utf16Offsets::new(source);
-    let mut nodes = Vec::with_capacity(source.len() / 2);
+    let mut nodes = Vec::with_capacity(source.len().saturating_mul(4).max(256));
     let mut cursor = tree.walk();
     // Iterative pre-order walk: deeply nested sources must not overflow the stack.
-    let mut open: Vec<usize> = Vec::new();
+    let mut open: Vec<usize> = Vec::with_capacity(64);
     loop {
         let parent = open.last().map_or(-1, |&index| index as i32);
         let index = nodes.len() / STRIDE;

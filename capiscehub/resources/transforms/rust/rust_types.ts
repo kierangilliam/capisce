@@ -23,7 +23,14 @@ const TRANSPARENT_TYPES = new Set(['Result', 'Box', 'Arc', 'Rc', 'Cow']);
 const NOT_LINKED = new Set(['Some', 'Ok', 'Err', 'None', 'Self', 'Option', 'Vec', 'String', 'Box', 'Default']);
 
 export function is_type_name(name: string): boolean {
-    return /^[A-Z]/.test(name) && /[a-z]/.test(name) && !NOT_LINKED.has(name);
+    if (name.length < 2) return false;
+    const first = name.charCodeAt(0);
+    if (first < 65 || first > 90) return false;
+    for (let i = 1; i < name.length; i++) {
+        const c = name.charCodeAt(i);
+        if (c >= 97 && c <= 122) return !NOT_LINKED.has(name);
+    }
+    return false;
 }
 
 export function path_segments(node: Node | null | undefined): string[] {

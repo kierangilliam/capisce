@@ -161,6 +161,8 @@ const INDEX_NAME = /^(i|j|n|idx|index|pos|position|row|col|offset|\w+(Index|Idx)
 
 let items: RenderedItem[] = [];
 let settings: GoSettings;
+let stmt_handlers: Record<string, GoHandler> | undefined;
+let expr_handlers: Record<string, GoHandler> | undefined;
 let packages = new Set<string>();
 let globals = new Set<string>();
 /** Types an iota block enumerates; their `type Kind int` line would only repeat the enum's name. */
@@ -179,8 +181,16 @@ function empty_scope(): Scope {
     return { results: null, named: [], receiver: null, locals: new Set(), reassigned: new Set() };
 }
 
+function non_empty_handlers(table: Record<string, GoHandler> | undefined): Record<string, GoHandler> | undefined {
+    if (!table) return undefined;
+    for (const _ in table) return table;
+    return undefined;
+}
+
 export function render_go(root: Node, with_settings: GoSettings): RenderedFile {
     settings = with_settings;
+    stmt_handlers = non_empty_handlers(with_settings.handlers.statements);
+    expr_handlers = non_empty_handlers(with_settings.handlers.expressions);
     use_flavor(settings.options.flavor);
     items = [];
     scope = empty_scope();
@@ -261,7 +271,7 @@ function entries_of(nodes: Node[]): Entry[] {
 }
 
 function is_adjacent(above: Node | undefined, below: Node | undefined): boolean {
-    return !!above && !!below && below.startPosition.row === end_row(above) + 1;
+    return !!above && !!below && below.startRow === end_row(above) + 1;
 }
 
 function first_node(entry: Entry): Node {
@@ -289,18 +299,32 @@ const ITEM_KINDS: Record<string, string> = {
 
 function register_item(first: Node, last: Node, kind: string, name: string): number {
     const id = items.length;
-    items.push({ id, kind, name, start_line: first.startPosition.row + 1, end_line: end_row(last) + 1, parent: null });
+    items.push({ id, kind, name, start_line: first.startRow + 1, end_line: end_row(last) + 1, parent: null });
     return id;
 }
 
 function with_parents(all: RenderedItem[]): RenderedItem[] {
-    return all.map((item) => {
-        const containing = all.filter(
-            (other) => other.id !== item.id && other.start_line <= item.start_line && other.end_line >= item.end_line,
-        );
-        const parent = containing.sort((a, b) => a.end_line - a.start_line - (b.end_line - b.start_line))[0];
-        return { ...item, parent: parent?.id ?? null };
-    });
+    const n = all.length;
+    const result: RenderedItem[] = [];
+    result.length = n;
+    for (let i = 0; i < n; i++) {
+        const item = all[i] as RenderedItem;
+        let best_id: number | null = null;
+        let best_span = Infinity;
+        for (let j = 0; j < n; j++) {
+            if (i === j) continue;
+            const other = all[j] as RenderedItem;
+            if (other.start_line <= item.start_line && other.end_line >= item.end_line) {
+                const span = other.end_line - other.start_line;
+                if (span < best_span) {
+                    best_span = span;
+                    best_id = other.id;
+                }
+            }
+        }
+        result[i] = { ...item, parent: best_id };
+    }
+    return result;
 }
 
 function close_item(statements: Statement[], from: number, id: number): void {
@@ -312,9 +336,10 @@ function close_item(statements: Statement[], from: number, id: number): void {
 }
 
 /** Where each item's doc comment starts: comment lines directly above it belong to it. */
-function item_regions(entries: Entry[]): Map<number, number> {
-    const regions = new Map<number, number>();
-    for (const [index, entry] of entries.entries()) {
+function item_regions(entries: Entry[]): Map<number, number> | null {
+    let regions: Map<number, number> | null = null;
+    for (let index = 0; index < entries.length; index++) {
+        const entry = entries[index] as Entry;
         if ('node' in entry && !ITEM_TYPES.has(entry.node.type)) continue;
         let start = index;
         while (start > 0) {
@@ -323,20 +348,20 @@ function item_regions(entries: Entry[]): Map<number, number> {
             if (!is_adjacent(above.node, first_node(entries[start] as Entry))) break;
             start--;
         }
-        regions.set(start, index);
+        (regions ??= new Map()).set(start, index);
     }
     return regions;
 }
 
 function block_statements(entries: Entry[], items_here: boolean): Statement[] {
-    const regions = items_here ? item_regions(entries) : new Map<number, number>();
+    const regions = items_here ? item_regions(entries) : null;
     const statements: Statement[] = [];
     let previous: Node | undefined;
     let open: { id: number; from: number; end_index: number } | undefined;
     for (let index = 0; index < entries.length; index++) {
         const entry = entries[index] as Entry;
         const node = first_node(entry);
-        const region_end = regions.get(index);
+        const region_end = regions ? regions.get(index) : undefined;
         if (region_end !== undefined && !open) {
             const item = entries[region_end] as Entry;
             const item_node = first_node(item);
@@ -349,12 +374,12 @@ function block_statements(entries: Entry[], items_here: boolean): Statement[] {
             };
         }
         const last = statements.at(-1);
-        if (previous && node.type === 'comment' && node.startPosition.row === end_row(previous) && last) {
+        if (previous && node.type === 'comment' && node.startRow === end_row(previous) && last) {
             last.doc = concat(last.doc, suffix('  ' + comment_text(node)));
             previous = node;
             continue;
         }
-        if (previous && node.startPosition.row > end_row(previous) + 1 && last && last.doc !== '') {
+        if (previous && node.startRow > end_row(previous) + 1 && last && last.doc !== '') {
             statements.push({ doc: '', code: false });
         }
         if ('node' in entry) {
@@ -391,8 +416,12 @@ function implementation(entry: { receiver: Node; nodes: Node[] }): Statement {
 
 function nodes_of_block(block: Node | null | undefined): Node[] {
     if (!block) return [];
-    const list = block.namedChildren.find((child) => child.type === 'statement_list');
-    return list ? list.namedChildren : block.namedChildren.filter((child) => child.type !== 'statement_list');
+    const children = block.namedChildren;
+    for (let i = 0; i < children.length; i++) {
+        const child = children[i] as Node;
+        if (child.type === 'statement_list') return child.namedChildren;
+    }
+    return children;
 }
 
 function body_of(block: Node | null | undefined): Statement[] {
@@ -403,7 +432,7 @@ function body_of(block: Node | null | undefined): Statement[] {
 }
 
 function code(node: Node, doc: Doc): Statement {
-    return { doc: concat(mark(node.startPosition.row + 1), F.statement(doc)), code: true };
+    return { doc: concat(mark(node.startRow + 1), F.statement(doc)), code: true };
 }
 
 /** The docs of a body. One without code (only comments) gets an explicit empty statement in Python. */
@@ -416,12 +445,12 @@ function docs_of(statements: Statement[]): Doc[] {
 }
 
 function field_text(node: Node, field: string): string {
-    return node.childForFieldName(field)?.text ?? '';
+    return node.fieldText(field);
 }
 
 function end_row(node: Node): number {
-    const { row, column } = node.endPosition;
-    return column === 0 && row > node.startPosition.row ? row - 1 : row;
+    const row = node.endRow;
+    return node.endColumn === 0 && row > node.startRow ? row - 1 : row;
 }
 
 function comment_text(node: Node): string {
@@ -438,7 +467,7 @@ function comment_text(node: Node): string {
 // ---------------------------------------------------------------- Statements
 
 function statements_of(node: Node): Statement[] {
-    const handler = settings.handlers.statements?.[node.type];
+    const handler = stmt_handlers?.[node.type];
     if (!handler) return builtin_statements(node);
     let built: Statement[] | undefined;
     const fallback = () =>
@@ -548,7 +577,12 @@ function simple_doc(node: Node): Doc | null {
 
 function list_items(list: Node | null): Node[] {
     if (!list) return [];
-    return list.type === 'expression_list' ? list.namedChildren.filter((child) => child.type !== 'comment') : [list];
+    if (list.type !== 'expression_list') return [list];
+    const children = list.namedChildren;
+    for (let i = 0; i < children.length; i++) {
+        if ((children[i] as Node).type === 'comment') return children.filter((child) => child.type !== 'comment');
+    }
+    return children;
 }
 
 function is_blank(node: Node | undefined): boolean {
@@ -599,7 +633,7 @@ function declare_doc(left: Node | null, right: Node | null): Doc | null {
 }
 
 function assignment_doc(node: Node): Doc | null {
-    const operator = node.childForFieldName('operator')?.text ?? '=';
+    const operator = node.fieldText('operator') || '=';
     const targets = list_items(node.childForFieldName('left'));
     const values = list_items(node.childForFieldName('right'));
     if (operator !== '=') return concat(targets_doc(targets), ` ${operator} `, values_doc(values));
@@ -653,7 +687,16 @@ function expression_statement_doc(node: Node): Doc {
 // ---------------------------------------------------------------- Errors
 
 function is_error_name(name: string): boolean {
-    return name === 'err' || name === 'e' || /^[Ee]rr[A-Z]/.test(name) || /(err|Err|Error)$/.test(name);
+    if (name === 'err' || name === 'e') return true;
+    const len = name.length;
+    if (len >= 4) {
+        const c0 = name.charCodeAt(0);
+        if ((c0 === 69 || c0 === 101) && name.charCodeAt(1) === 114 && name.charCodeAt(2) === 114) {
+            const c3 = name.charCodeAt(3);
+            if (c3 >= 65 && c3 <= 90) return true;
+        }
+    }
+    return name.endsWith('err') || name.endsWith('Err') || name.endsWith('Error');
 }
 
 function is_nil(node: Node | undefined): boolean {
@@ -728,7 +771,7 @@ function return_doc(node: Node): Doc {
 
 function mentions(node: Node, name: string): boolean {
     if (node.type === 'identifier') return node.text === name;
-    return node.descendantsOfType('identifier').some((child) => child.text === name);
+    return node.hasDescendantText('identifier', name);
 }
 
 /** `if err != nil { return ..., err }` (or a wrapped `err`, or `panic(err)`): nothing but passing it on. */
@@ -829,9 +872,8 @@ function for_statements(node: Node): Statement[] {
     const parts = [initializer, test, update].map((part) =>
         part ? flat((part === test ? expression(part).doc : simple_doc(part)) ?? '') : '',
     );
-    const has_continue = body?.descendantsOfType('continue_statement').length;
-    if (F.name === 'python' && test && !has_continue) {
-        const step = update ? [concat(mark(update.startPosition.row + 1), parts[2] as Doc)] : [];
+    if (F.name === 'python' && test && !body?.hasDescendantOfType('continue_statement')) {
+        const step = update ? [concat(mark(update.startRow + 1), parts[2] as Doc)] : [];
         const loop = F.while_loop(parts[1] as Doc, [...lines(), ...step]);
         return [...(initializer ? statements_of(initializer) : []), code(node, loop)];
     }
@@ -1048,17 +1090,29 @@ function deferred_doc(node: Node): Doc {
 
 // ---------------------------------------------------------------- Declarations
 
+const SCOPE_NODE_TYPES = [
+    'short_var_declaration',
+    'range_clause',
+    'receive_statement',
+    'var_spec',
+    'assignment_statement',
+    'inc_statement',
+    'dec_statement',
+];
+
 function within_function<T>(node: Node, render: () => T): T {
     const saved = scope;
     const receiver =
         node.type === 'method_declaration' ? node.childForFieldName('receiver')?.namedChildren[0] : undefined;
     const receiver_text = receiver?.childForFieldName('name')?.text ?? null;
+    const result_node = node.childForFieldName('result');
+    const { locals, reassigned } = analyze_scope(node, saved.locals);
     scope = {
-        results: result_types(node.childForFieldName('result')),
+        results: result_types(result_node),
         receiver: node.type === 'func_literal' ? saved.receiver : receiver_text,
-        locals: local_names(node, saved.locals),
-        reassigned: reassigned_names(node),
-        named: named_results(node.childForFieldName('result')),
+        locals,
+        reassigned,
+        named: named_results(result_node),
     };
     try {
         return render();
@@ -1067,47 +1121,53 @@ function within_function<T>(node: Node, render: () => T): T {
     }
 }
 
-function local_names(node: Node, outer: Set<string>): Set<string> {
-    const names = new Set(outer);
-    for (const parameter of node.childForFieldName('parameters')?.namedChildren ?? []) {
-        for (const name of parameter.childrenForFieldName('name')) names.add(name.text);
-    }
-    for (const declaration of node.descendantsOfType(['short_var_declaration', 'range_clause', 'receive_statement'])) {
-        for (const name of list_items(declaration.childForFieldName('left'))) names.add(name.text);
-    }
-    for (const spec of node.descendantsOfType('var_spec')) {
-        for (const name of spec.childrenForFieldName('name')) names.add(name.text);
-    }
-    return names;
-}
-
-function reassigned_names(node: Node): Set<string> {
-    const names = new Set<string>();
+function analyze_scope(node: Node, outer: Set<string>): { locals: Set<string>; reassigned: Set<string> } {
+    const locals = new Set(outer);
+    const reassigned = new Set<string>();
     const declared = new Set<string>();
-    for (const statement of node.descendantsOfType([
-        'assignment_statement',
-        'inc_statement',
-        'dec_statement',
-        'short_var_declaration',
-    ])) {
-        if (statement.type === 'inc_statement' || statement.type === 'dec_statement') {
-            names.add(statement.namedChildren[0]?.text ?? '');
-            continue;
-        }
-        const targets = list_items(statement.childForFieldName('left'));
-        const [value, ...more] = list_items(statement.childForFieldName('right'));
-        const appends = targets.length === 1 && value && more.length === 0 && appends_to(targets[0] as Node, value);
-        if (appends) continue;
-        for (const target of targets) {
-            if (statement.type === 'assignment_statement' || declared.has(target.text)) names.add(target.text);
-            declared.add(target.text);
+    for (const parameter of node.childForFieldName('parameters')?.namedChildren ?? []) {
+        for (const name of parameter.childrenForFieldName('name')) locals.add(name.text);
+    }
+    const matched = node.descendantsOfType(SCOPE_NODE_TYPES);
+    for (let i = 0; i < matched.length; i++) {
+        const item = matched[i] as Node;
+        const type = item.type;
+        if (type === 'short_var_declaration') {
+            const targets = list_items(item.childForFieldName('left'));
+            for (const target of targets) locals.add(target.text);
+            const [value, ...more] = list_items(item.childForFieldName('right'));
+            const appends = targets.length === 1 && value && more.length === 0 && appends_to(targets[0] as Node, value);
+            if (!appends) {
+                for (const target of targets) {
+                    if (declared.has(target.text)) reassigned.add(target.text);
+                    declared.add(target.text);
+                }
+            }
+        } else if (type === 'range_clause' || type === 'receive_statement') {
+            for (const name of list_items(item.childForFieldName('left'))) locals.add(name.text);
+        } else if (type === 'var_spec') {
+            for (const name of item.childrenForFieldName('name')) locals.add(name.text);
+        } else if (type === 'inc_statement' || type === 'dec_statement') {
+            reassigned.add(item.namedChildren[0]?.text ?? '');
+        } else if (type === 'assignment_statement') {
+            const targets = list_items(item.childForFieldName('left'));
+            const [value, ...more] = list_items(item.childForFieldName('right'));
+            const appends = targets.length === 1 && value && more.length === 0 && appends_to(targets[0] as Node, value);
+            if (!appends) {
+                for (const target of targets) {
+                    reassigned.add(target.text);
+                    declared.add(target.text);
+                }
+            }
         }
     }
-    return names;
+    return { locals, reassigned };
 }
 
 function exported(name: string): boolean {
-    return /^[A-Z]/.test(name);
+    if (name.length === 0) return false;
+    const first = name.charCodeAt(0);
+    return first >= 65 && first <= 90;
 }
 
 function function_doc(node: Node): Doc {
@@ -1346,8 +1406,7 @@ function enumeration_type(specs: Node[]): string | undefined {
     const [first, ...rest] = specs.filter((spec) => spec.type === 'const_spec');
     const type = first?.childForFieldName('type');
     const value = first?.childForFieldName('value');
-    if (!type || type.type !== 'type_identifier' || !value || value.descendantsOfType('iota').length === 0)
-        return undefined;
+    if (!type || type.type !== 'type_identifier' || !value || !value.hasDescendantOfType('iota')) return undefined;
     if (rest.some((spec) => spec.childForFieldName('value'))) return undefined;
     return type.text;
 }
@@ -1415,7 +1474,7 @@ function expression_or_raw(node: Node | null): Expr {
 }
 
 function expression(node: Node): Expr {
-    const handler = settings.handlers.expressions?.[node.type];
+    const handler = expr_handlers?.[node.type];
     if (!handler) return builtin_expression(node);
     let built: Expr | undefined;
     const result = handler(node, api, () => (built ??= builtin_expression(node)).doc);
@@ -1618,7 +1677,13 @@ function scalar_conversion(type: string, value: Expr): Expr | undefined {
 }
 
 function arguments_of(node: Node): Node[] {
-    return (node.childForFieldName('arguments')?.namedChildren ?? []).filter((arg) => arg.type !== 'comment');
+    const list = node.childForFieldName('arguments');
+    if (!list) return [];
+    const children = list.namedChildren;
+    for (let i = 0; i < children.length; i++) {
+        if ((children[i] as Node).type === 'comment') return children.filter((arg) => arg.type !== 'comment');
+    }
+    return children;
 }
 
 function argument_doc(arg: Node): Doc {
@@ -1781,7 +1846,7 @@ function record_key(name: string): string {
 }
 
 function field_key(element: Node): string {
-    return element.childForFieldName('key')?.text ?? '';
+    return element.fieldText('key');
 }
 
 /** A literal element; a nested `{...}` takes the type its container implies. */

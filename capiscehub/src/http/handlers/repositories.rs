@@ -155,6 +155,8 @@ pub struct UpdateRepositorySettings {
     pub viewed_globs: Vec<String>,
     /// Left out by older clients; keeps the current value.
     pub auto_view_removed_files: Option<bool>,
+    /// Left out by older clients; keeps the current value.
+    pub auto_view_style_blocks: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -388,11 +390,16 @@ pub async fn update_settings(
     let auto_view_removed_files = input
         .auto_view_removed_files
         .unwrap_or(repository.auto_view_removed_files);
+    let auto_view_style_blocks = input
+        .auto_view_style_blocks
+        .unwrap_or(repository.auto_view_style_blocks);
     if !repository.viewed_settings_configured
         || repository.auto_view_removed_files != auto_view_removed_files
+        || repository.auto_view_style_blocks != auto_view_style_blocks
     {
         update!(repository {
             auto_view_removed_files: auto_view_removed_files,
+            auto_view_style_blocks: auto_view_style_blocks,
             viewed_settings_configured: true,
         })
         .await?;
@@ -417,6 +424,7 @@ pub async fn update_settings(
         "default_branch": repository.default_branch,
         "viewed_globs": patterns,
         "auto_view_removed_files": repository.auto_view_removed_files,
+        "auto_view_style_blocks": repository.auto_view_style_blocks,
         "configured": true,
     })))
 }

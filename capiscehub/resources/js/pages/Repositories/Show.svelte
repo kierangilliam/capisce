@@ -12,9 +12,9 @@
     import IdeOverlays from '@/components/IdeOverlays.svelte';
     import RepositorySettingsModal from '@/components/RepositorySettingsModal.svelte';
     import ShortcutHint from '@/components/ShortcutHint.svelte';
-    import { flavor } from '@/lib/flavor.svelte';
+    import { flavor, flavor_commands, flavor_menu_entry } from '@/lib/flavor.svelte';
     import { tidy_menu, type MenuEntry } from '@/lib/menu';
-    import { FLAVOR_BLURBS, FLAVOR_LABELS, FLAVORS, github_blob_api_url, has_pseudocode_extension } from '@/lib/pseudocode';
+    import { FLAVORS, github_blob_api_url, has_pseudocode_extension } from '@/lib/pseudocode';
     import { viewport } from '@/lib/viewport.svelte';
     import type { TreeFileItem } from '@/lib/file_tree';
     import { xsrf_headers } from '@/lib/http';
@@ -283,28 +283,9 @@
         if (active) untrack(() => void load_blob(active));
     });
 
-    let flavor_entry = $derived<MenuEntry>({
-        label: 'Pseudocode flavor',
-        icon: 'type',
-        value: flavor.saving ? `${FLAVOR_LABELS[flavor.current]}…` : FLAVOR_LABELS[flavor.current],
-        choices_caption: user ? 'Saved to your account' : 'Saved in this browser',
-        choices: FLAVORS.map((choice) => ({
-            label: FLAVOR_LABELS[choice],
-            sub: FLAVOR_BLURBS[choice],
-            selected: flavor.current === choice,
-            run: () => void flavor.choose(choice),
-        })),
-    });
-
-    let page_commands = $derived(
-        FLAVORS.map((choice) => ({
-            id: `flavor-${choice}`,
-            label: `Pseudocode flavor: ${FLAVOR_LABELS[choice]}`,
-            hint: flavor.current === choice ? '✓' : undefined,
-            group: 'This repository',
-            run: () => void flavor.choose(choice),
-        })),
-    );
+    // Signed in on a wide screen, the flavor is in the account menu; otherwise the page menu carries it.
+    let flavor_in_page_menu = $derived(compact || !user);
+    let page_commands = $derived(flavor_commands());
 
     let pulls_href = $derived(`/${repository.owner}/${repository.name}/pulls`);
     let repo_entries = $derived<MenuEntry[]>(
@@ -317,7 +298,7 @@
                 hint: shortcut_label('mod+b'),
                 run: () => (sidebar_open = !sidebar_open),
             },
-            flavor_entry,
+            flavor_in_page_menu && flavor_menu_entry(Boolean(user)),
             { kind: 'sep' },
             can_track && { label: 'Review settings…', icon: 'gear', run: () => (settings_open = true) },
             Boolean(repository.html_url) && { label: 'Open on GitHub', icon: 'ext', href: repository.html_url, external: true },
@@ -623,7 +604,6 @@
                 on_select_lines={handle_select_lines}
                 on_add_comment={add_comment}
                 on_resolve_comment={resolve_comment}
-                on_choose_flavor={(choice) => void flavor.choose(choice)}
             />
         {:else}
             <p class="empty">Select a file from the sidebar or press <code>{shortcut_label('mod+p')}</code> to open one.</p>

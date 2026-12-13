@@ -3,6 +3,7 @@
     import Icon from '@/components/focus/Icon.svelte';
     import Spinner from '@/components/focus/Spinner.svelte';
     import { portal } from '@/lib/focus_ui';
+    import { has_style_blocks } from '@/lib/style_hunks';
     import { viewport } from '@/lib/viewport.svelte';
     import { xsrf_headers } from '@/lib/http';
     import type { Repository } from '@/lib/types';
@@ -40,6 +41,7 @@
     let rows = $state<string[]>([]);
     let new_pattern = $state('');
     let auto_removed = $state(false);
+    let auto_styles = $state(false);
     let saving = $state(false);
     let error = $state<string | null>(null);
     let server_errors = $state<Record<string, string>>({});
@@ -64,12 +66,14 @@
         branch = repository.default_branch;
         rows = prefill ? normalize_globs([...settings.viewed_globs, ...SUGGESTED_GLOBS]) : [...settings.viewed_globs];
         auto_removed = prefill ? true : settings.auto_view_removed_files;
+        auto_styles = prefill ? style_file_count > 0 : settings.auto_view_style_blocks;
         new_pattern = '';
         error = null;
         server_errors = {};
     }
 
     let preview_paths = $derived(preview_files?.map((file) => file.path) ?? []);
+    let style_file_count = $derived(preview_files?.filter((file) => has_style_blocks(file.path)).length ?? 0);
     let removed_count = $derived(preview_files?.filter((file) => file.status === 'removed').length ?? 0);
     let preview_count = $derived(
         preview_files
@@ -156,6 +160,7 @@
                     default_branch: branch.trim() || repository.default_branch,
                     viewed_globs: globs,
                     auto_view_removed_files: auto_removed,
+                    auto_view_style_blocks: auto_styles,
                 }),
             });
             const data = (await response.json().catch(() => null)) as
@@ -179,6 +184,7 @@
                 default_branch: data?.default_branch ?? branch,
                 viewed_globs: data?.viewed_globs ?? globs,
                 auto_view_removed_files: data?.auto_view_removed_files ?? auto_removed,
+                auto_view_style_blocks: data?.auto_view_style_blocks ?? auto_styles,
                 configured: true,
             });
         } catch (caught) {
@@ -341,6 +347,24 @@
                             </small>
                         </span>
                         <input type="checkbox" class="rs-switch" role="switch" bind:checked={auto_removed} />
+                    </label>
+
+                    <label class="rs-toggle" class:suggested={style_file_count > 0 && !auto_styles}>
+                        <span class="rs-toggle-text">
+                            <strong>
+                                Mark <code>&lt;style&gt;</code> changes as reviewed
+                                {#if style_file_count > 0 && !auto_styles}<span class="rs-suggest">Suggested</span>{/if}
+                            </strong>
+                            <small>
+                                Hunks that only change CSS inside a Svelte or Vue <code>&lt;style&gt;</code> block start
+                                reviewed and collapsed. The rest of the file stays as it is.
+                                {#if style_file_count > 0}
+                                    {style_file_count}
+                                    {style_file_count === 1 ? 'component' : 'components'} in this pull request.
+                                {/if}
+                            </small>
+                        </span>
+                        <input type="checkbox" class="rs-switch" role="switch" bind:checked={auto_styles} />
                     </label>
                 </div>
 
@@ -724,6 +748,23 @@
         flex-direction: column;
         gap: 2px;
         font-size: 13px;
+    }
+    .rs-toggle.suggested {
+        box-shadow: inset 0 0 0 1px var(--accent);
+    }
+    .rs-suggest {
+        display: inline-block;
+        margin-left: 6px;
+        padding: 1px 7px;
+        border-radius: 2em;
+        background: var(--accent);
+        color: #fff;
+        font-size: 11px;
+        font-weight: 600;
+        vertical-align: 1px;
+    }
+    .rs-toggle-text code {
+        font: 0.92em var(--mono);
     }
     .rs-toggle-text small {
         color: var(--muted);

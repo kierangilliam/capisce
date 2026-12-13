@@ -15,6 +15,7 @@
     import { shortcut_label } from '@/lib/shortcut_hints.svelte';
     import { highlight_code, peek_highlight } from '@/lib/syntax/highlighter';
     import { detect_language } from '@/lib/syntax/language';
+    import { hunk_key as make_hunk_key } from '@/lib/style_hunks';
     import { assign_hunk_tokens, hunk_side_texts, mark_ranges, slice_html, type TokenLine } from '@/lib/syntax/tokens';
     import type { Comment, CommentSide, GitHubPullComment } from '@/lib/types';
     import { autofocus, comment_chip, type CommentChipTarget } from '@/lib/comment_chip';
@@ -82,6 +83,7 @@
         items = {},
         pins = [],
         reviewed_items = [],
+        style_hunks = [],
         hidden_items = [],
         comments = [],
         private_comments = [],
@@ -109,6 +111,8 @@
         items?: Record<string, PinnableItem>;
         pins?: string[];
         reviewed_items?: string[];
+        /** Hunks the review settings mark reviewed because they only change CSS in style blocks. */
+        style_hunks?: string[];
         hidden_items?: string[];
         comments?: GitHubPullComment[];
         private_comments?: Comment[];
@@ -298,7 +302,7 @@
         const raw: Row[] = [];
 
         hunks.forEach((hunk, hunk_index) => {
-            const hunk_key = `hunk:${hunk_index}:${hunk.header}`;
+            const hunk_key = make_hunk_key(hunk_index, hunk.header);
             const pairs =
                 effective_layout === 'split'
                     ? split_rows(hunk.lines)
@@ -749,7 +753,12 @@
                         </td>
                         <td class="hunk-text" colspan={total_columns - gutter_span}>
                             <span class="hunk-bar">
-                                <span class="hunk-label">{row.header}</span>
+                                <span class="hunk-label">
+                                    {row.header}
+                                    {#if style_hunks.includes(row.hunk_key)}
+                                        <span class="hunk-tag" title="Only changes CSS in a style block, so the review settings mark it reviewed">Style only</span>
+                                    {/if}
+                                </span>
                                 <span class="hunk-actions">
                                     <button
                                         type="button"
@@ -1035,8 +1044,16 @@
         transition: opacity 0.1s;
     }
     .hunk-row:hover .hunk-actions,
-    .hunk-action.reviewed {
+    .hunk-actions:has(.hunk-action.reviewed) {
         opacity: 1;
+    }
+    .hunk-tag {
+        margin-left: 8px;
+        padding: 1px 7px;
+        border-radius: 2em;
+        background: var(--surface);
+        color: var(--muted);
+        font: 500 11px/1.5 var(--sans);
     }
     .hunk-action,
     .row-action {

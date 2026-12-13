@@ -306,3 +306,33 @@ fn declarations_keep_rust_keywords_in_every_flavor() {
         assert!(!text.contains("class "), "{flavor}: {text}");
     }
 }
+
+#[test]
+fn reused_preset_sandbox_stays_isolated_across_calls_and_recovers_after_errors() {
+    let py = text_of(&preset(json!({ "flavor": "python", "parameter_types": false })), SOURCE);
+    let php = text_of(&preset(json!({ "flavor": "php", "parameter_types": true })), SOURCE);
+    let ts = text_of(&preset(json!({ "flavor": "typescript" })), SOURCE);
+    let py_again = text_of(&preset(json!({ "flavor": "python", "parameter_types": true })), SOURCE);
+
+    assert!(py.contains("def find(users, id) -> User | None:"), "{py}");
+    assert!(php.contains("function find(array<User> $users, int $id)"), "{php}");
+    assert!(ts.contains("export function find(users: User[], id: number)"), "{ts}");
+    assert!(
+        py_again.contains("def find(users: list[User], id: int) -> User | None:"),
+        "{py_again}"
+    );
+
+    // An error in the reused sandbox must not poison subsequent calls on the same thread.
+    let err = run_transform(
+        "fn a() {}",
+        "a.rs",
+        &TransformSpec {
+            preset: Some("nonexistent"),
+            ..TransformSpec::default()
+        },
+    );
+    assert!(err.is_err());
+
+    let after_err = text_of(&preset(json!({ "flavor": "python" })), SOURCE);
+    assert_eq!(after_err, py_again);
+}

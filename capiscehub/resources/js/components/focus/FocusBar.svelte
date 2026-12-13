@@ -1,9 +1,10 @@
 <script lang="ts">
     import type { Snippet } from 'svelte';
-    import { inertia, router } from '@inertiajs/svelte';
+    import { inertia, page, router } from '@inertiajs/svelte';
     import Icon from './Icon.svelte';
     import type { IconName } from './icons';
     import MenuButton from './MenuButton.svelte';
+    import { flavor, flavor_menu_entry } from '@/lib/flavor.svelte';
     import { focus_ui } from '@/lib/focus_ui';
     import { tidy_menu, type MenuEntry } from '@/lib/menu';
     import { shortcut_label } from '@/lib/shortcut_hints.svelte';
@@ -84,10 +85,14 @@
         return () => document.removeEventListener('scroll', on_scroll, { capture: true });
     });
 
+    // Every page shares the reader's flavor; the account menu is where it's changed.
+    $effect.pre(() => flavor.init(page.props.pseudocode_flavor, Boolean(user)));
+
     let account_entries = $derived<MenuEntry[]>(
         tidy_menu([
             user && { kind: 'caption', label: `Signed in as ${user.github_login ?? user.name}` },
             user && { label: 'Your repositories', icon: 'repo', href: '/repositories' },
+            user && flavor_menu_entry(true),
             user &&
                 !github_connected && {
                     label: 'Reconnect GitHub',

@@ -57,6 +57,8 @@ export type BuiltFileDiff = {
     pseudocode?: boolean;
     /** Set when the pseudocode diff came out empty and the raw patch is shown instead. */
     pseudocode_unchanged?: boolean;
+    /** Hunks that only change <style> blocks, when the repository marks those reviewed. */
+    style_hunks?: string[];
 };
 
 export type SplitRow = {

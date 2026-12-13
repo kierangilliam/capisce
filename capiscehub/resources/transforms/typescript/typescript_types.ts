@@ -1,20 +1,42 @@
-import { concat, type Doc, flat_text, group, indent, join, line, softline, type_ref } from '../pretty_printer';
+import {
+    concat,
+    type Doc,
+    flat_length_gt,
+    flat_text,
+    group,
+    indent,
+    join,
+    line,
+    softline,
+    type_ref,
+} from '../pretty_printer';
 import { F } from '../flavor';
 import type { Node } from '../tree';
 import type { Uses } from '../types';
 
-const PREDEFINED: Record<string, () => string> = {
-    number: () => F.types.float,
-    bigint: () => F.types.int,
-    string: () => F.types.str,
-    boolean: () => F.types.bool,
-    any: () => F.types.any,
-    unknown: () => F.types.any,
-    void: () => F.types.none,
-    undefined: () => F.types.none,
-    null: () => F.types.none,
-    never: () => F.types.never,
-};
+function predefined_type(name: string): string {
+    switch (name) {
+        case 'number':
+            return F.types.float;
+        case 'bigint':
+            return F.types.int;
+        case 'string':
+            return F.types.str;
+        case 'boolean':
+            return F.types.bool;
+        case 'any':
+        case 'unknown':
+            return F.types.any;
+        case 'void':
+        case 'undefined':
+        case 'null':
+            return F.types.none;
+        case 'never':
+            return F.types.never;
+        default:
+            return name;
+    }
+}
 const LIST_TYPES = new Set(['Array', 'ReadonlyArray']);
 const DICT_TYPES = new Set(['Record', 'Map', 'ReadonlyMap', 'WeakMap']);
 const SET_TYPES = new Set(['Set', 'ReadonlySet', 'WeakSet']);
@@ -64,7 +86,14 @@ const NOT_LINKED = new Set([
 ]);
 
 export function is_type_name(name: string): boolean {
-    return /^[A-Z]/.test(name) && /[a-z]/.test(name);
+    if (name.length < 2) return false;
+    const first = name.charCodeAt(0);
+    if (first < 65 || first > 90) return false;
+    for (let i = 1; i < name.length; i++) {
+        const c = name.charCodeAt(i);
+        if (c >= 97 && c <= 122) return true;
+    }
+    return false;
 }
 
 export function type_name_doc(name: string): Doc {
@@ -82,7 +111,7 @@ export function type_doc(node: Node | null | undefined): Doc {
         case 'readonly_type':
             return type_doc(node.namedChildren.at(-1));
         case 'predefined_type':
-            return PREDEFINED[node.text]?.() ?? node.text;
+            return predefined_type(node.text);
         case 'literal_type': {
             const literal = node.namedChildren[0];
             if (literal && NONE_TYPES.has(literal.type)) return F.types.none;
@@ -156,7 +185,7 @@ function member_doc(node: Node): Doc {
 /** A long union (often of object shapes) breaks one member per line. */
 function breakable_union(members: Doc[]): Doc {
     const flat = F.types.union(members);
-    if (members.length < 3 || flat_text(flat).length <= 60) return flat;
+    if (members.length < 3 || !flat_length_gt(flat, 60)) return flat;
     const separator = flat_text(F.types.union(['', ''])).trim();
     return group(indent(softline, join(concat(line, `${separator} `), members)));
 }
@@ -207,7 +236,7 @@ export function admits_none(node: Node | null | undefined): boolean {
 }
 
 export function is_optional(node: Node): boolean {
-    return node.children.some((child) => child.type === '?');
+    return node.hasChildOfType('?');
 }
 
 function index_key(member: Node): string {
@@ -238,7 +267,7 @@ export function collect_uses(root: Node): Uses {
         const source = string_value(statement.childForFieldName('source'));
         if (source === null) continue;
         if (statement.type === 'export_statement') {
-            if (statement.children.some((child) => child.type === '*')) uses.globs.push(source);
+            if (statement.hasChildOfType('*')) uses.globs.push(source);
             continue;
         }
         if (statement.type !== 'import_statement') continue;

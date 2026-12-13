@@ -496,7 +496,17 @@ function builtin_statements(node: Node): Statement[] {
             return [code(node, enum_doc(node, ''))];
         case 'internal_module':
         case 'module':
-            return [code(node, F.module(module_name(node), body_docs(node.childForFieldName('body')), ''))];
+            return [
+                code(
+                    node,
+                    F.module(
+                        module_name(node),
+                        body_docs(node.childForFieldName('body')),
+                        '',
+                        node.type === 'module' ? 'module' : 'namespace',
+                    ),
+                ),
+            ];
         case 'statement_block':
             return block_statements(node.namedChildren);
         case 'if_statement':
@@ -916,7 +926,7 @@ function shape_doc(name: string, body: Node | null, bases: Doc[], visibility: st
     return F.class(linked, statements, {
         visibility,
         extends: bases,
-        keyword: F.name === 'typescript' ? 'interface' : undefined,
+        keyword: 'interface',
     });
 }
 

@@ -141,11 +141,11 @@ fn structs_interfaces_and_enums_become_declarations() {
     assert!(python.contains("enum Kind:\n    KindCard\n    KindBank"), "{python}");
     assert!(!python.contains("Kind = int"), "{python}");
     assert!(
-        python.contains("trait Store:\n    def Load(self, id: str) -> Order: ..."),
+        python.contains("interface Store:\n    def Load(self, id: str) -> Order: ..."),
         "{python}"
     );
     assert!(
-        python.contains("class Order(Base):\n    ID: str\n    Lines: list[Line]\n    Tags: dict[str, bool]"),
+        python.contains("struct Order(Base):\n    ID: str\n    Lines: list[Line]\n    Tags: dict[str, bool]"),
         "{python}"
     );
 
@@ -156,7 +156,7 @@ fn structs_interfaces_and_enums_become_declarations() {
     );
     assert!(
         typescript.contains(
-            "class Order extends Base {\n    ID: string\n    Lines: Line[]\n    Tags: Map<string, boolean>\n}"
+            "struct Order extends Base {\n    ID: string\n    Lines: Line[]\n    Tags: Map<string, boolean>\n}"
         ),
         "{typescript}"
     );

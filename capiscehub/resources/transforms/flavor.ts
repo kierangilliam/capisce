@@ -168,16 +168,19 @@ export type Flavor = {
     function(shape: FunctionShape, body: Doc[] | null): Doc;
     param(param: Param): Doc;
     self_param: string | null;
+    /** `keyword` is the source language's own word (`struct`, `class`, `union`), whatever the flavor. */
     class(name: Doc, body: Doc[], options?: { visibility?: string; extends?: Doc[]; keyword?: string }): Doc;
     field(name: Doc, type: Doc | null, value?: Doc | null): Doc;
-    interface(name: Doc, body: Doc[], visibility?: string): Doc;
+    /** `keyword` is the source language's own word (`trait`, `interface`). */
+    interface(name: Doc, body: Doc[], visibility?: string, keyword?: string): Doc;
     /** `variants` are lines built with `variant` (and comments). */
     enumeration(name: Doc, variants: Doc[], visibility?: string): Doc;
     /** One whole line of an enumeration. */
     variant(name: Doc, payload: Doc[] | null, value?: Doc | null): Doc;
     /** Rust's `impl Type` / `impl Trait for Type`. */
     implementation(type: Doc, trait: Doc | null, body: Doc[]): Doc;
-    module(name: Doc, body: Doc[], visibility?: string): Doc;
+    /** `keyword` is the source language's own word (`mod`, `namespace`). */
+    module(name: Doc, body: Doc[], visibility?: string, keyword?: string): Doc;
     type_alias(name: Doc, type: Doc, visibility?: string): Doc;
     constant(name: Doc, type: Doc | null, value: Doc | null, visibility?: string): Doc;
 
@@ -429,8 +432,8 @@ const python: Flavor = {
             body,
         ),
     field: (name, type, value) => concat(name, type ? concat(': ', type) : '', value ? concat(' = ', value) : ''),
-    interface: (name, body, visibility) =>
-        python_block(concat(visibility ? `${visibility} ` : '', 'trait ', name), body),
+    interface: (name, body, visibility, keyword = 'interface') =>
+        python_block(concat(visibility ? `${visibility} ` : '', keyword, ' ', name), body),
     enumeration: (name, variants, visibility) =>
         python_block(concat(visibility ? `${visibility} ` : '', 'enum ', name), variants),
     variant: (name, payload, value) => {
@@ -440,7 +443,8 @@ const python: Flavor = {
     },
     implementation: (type, trait, body) =>
         python_block(trait ? concat('impl ', trait, ' for ', type) : concat('impl ', type), body),
-    module: (name, body, visibility) => python_block(concat(visibility ? `${visibility} ` : '', 'mod ', name), body),
+    module: (name, body, visibility, keyword = 'module') =>
+        python_block(concat(visibility ? `${visibility} ` : '', keyword, ' ', name), body),
     type_alias: (name, type, visibility) => concat(visibility ? `${visibility} ` : '', name, ' = ', type),
     constant: (name, type, value, visibility) =>
         concat(
@@ -713,7 +717,8 @@ const typescript: Flavor = {
             body,
         ),
     field: (name, type, value) => concat(name, type ? concat(': ', type) : '', value ? concat(' = ', value) : ''),
-    interface: (name, body, visibility) => brace_block(concat(typescript_export(visibility), 'interface ', name), body),
+    interface: (name, body, visibility, keyword = 'interface') =>
+        brace_block(concat(typescript_export(visibility), keyword, ' ', name), body),
     enumeration: (name, variants, visibility) =>
         brace_block(concat(typescript_export(visibility), 'enum ', name), variants),
     variant: (name, payload, value) => {
@@ -723,7 +728,8 @@ const typescript: Flavor = {
     },
     implementation: (type, trait, body) =>
         brace_block(trait ? concat('impl ', trait, ' for ', type) : concat('impl ', type), body),
-    module: (name, body, visibility) => brace_block(concat(typescript_export(visibility), 'namespace ', name), body),
+    module: (name, body, visibility, keyword = 'namespace') =>
+        brace_block(concat(typescript_export(visibility), keyword, ' ', name), body),
     type_alias: (name, type, visibility) => concat(typescript_export(visibility), 'type ', name, ' = ', type),
     constant: (name, type, value, visibility) =>
         concat(
@@ -1000,7 +1006,7 @@ const php: Flavor = {
             value ? concat(' = ', value) : '',
             ';',
         ),
-    interface: (name, body) => brace_block(concat('interface ', name), body),
+    interface: (name, body, _visibility, keyword = 'interface') => brace_block(concat(keyword, ' ', name), body),
     enumeration: (name, variants) => brace_block(concat('enum ', name), variants),
     variant: (name, payload, value) => {
         if (value) return concat('case ', name, ' = ', value, ';');
@@ -1009,7 +1015,7 @@ const php: Flavor = {
     },
     implementation: (type, trait, body) =>
         brace_block(trait ? concat('impl ', trait, ' for ', type) : concat('impl ', type), body),
-    module: (name, body) => brace_block(concat('namespace ', name), body),
+    module: (name, body, _visibility, keyword = 'namespace') => brace_block(concat(keyword, ' ', name), body),
     type_alias: (name, type) => concat('type ', name, ' = ', type, ';'),
     constant: (name, type, value) =>
         concat('const ', type ? concat(type, ' ') : '', name, value ? concat(' = ', value) : '', ';'),

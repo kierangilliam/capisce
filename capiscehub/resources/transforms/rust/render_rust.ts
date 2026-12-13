@@ -426,6 +426,7 @@ function builtin_item_statements(node: Node): Statement[] {
                         field_text(node, 'name'),
                         docs_of(block_statements(body.namedChildren, PLAIN)),
                         visibility(node),
+                        'mod',
                     ),
                 ),
             ];
@@ -452,7 +453,12 @@ function builtin_item_statements(node: Node): Statement[] {
             return [
                 code(
                     node,
-                    F.interface(field_text(node, 'name'), docs_of(block_statements(body, PLAIN)), visibility(node)),
+                    F.interface(
+                        field_text(node, 'name'),
+                        docs_of(block_statements(body, PLAIN)),
+                        visibility(node),
+                        'trait',
+                    ),
                 ),
             ];
         }
@@ -463,6 +469,7 @@ function builtin_item_statements(node: Node): Statement[] {
                     node,
                     F.class(field_text(node, 'name'), docs_of(field_statements(node.childForFieldName('body'))), {
                         visibility: visibility(node),
+                        keyword: node.type === 'union_item' ? 'union' : 'struct',
                     }),
                 ),
             ];

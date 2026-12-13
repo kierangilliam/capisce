@@ -1215,7 +1215,7 @@ function type_spec_doc(spec: Node): Doc {
     const type = spec.childForFieldName('type');
     if (spec.type === 'type_spec' && type?.type === 'struct_type' && !is_empty_struct(type)) {
         const { fields, embedded } = struct_statements(type);
-        return F.class(name, docs_of(fields), { extends: embedded });
+        return F.class(name, docs_of(fields), { extends: embedded, keyword: 'struct' });
     }
     if (spec.type === 'type_spec' && type?.type === 'interface_type' && type.namedChildren.length > 0) {
         return interface_doc(name, type);
@@ -1268,7 +1268,7 @@ function interface_doc(name: Doc, type: Node): Doc {
             lines.push(code(element, type_doc(element)));
         }
     }
-    return F.interface(name, docs_of(lines));
+    return F.interface(name, docs_of(lines), undefined, 'interface');
 }
 
 function specs_of(node: Node): Node[] {

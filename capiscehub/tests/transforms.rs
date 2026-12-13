@@ -294,3 +294,15 @@ pub fn routes(route: &mut Router) {
     );
     assert!(text.contains("    @cfg(not(test))\n    limit = 10"), "{text}");
 }
+
+#[test]
+fn declarations_keep_rust_keywords_in_every_flavor() {
+    let source = "pub struct User {\n    pub id: u64,\n}\n\npub trait Named {\n    fn name(&self) -> String;\n}\n\nmod store {\n    fn load() {}\n}\n";
+    for flavor in ["python", "typescript", "php"] {
+        let text = text_of(&preset(json!({ "flavor": flavor })), source);
+        assert!(text.contains("struct User"), "{flavor}: {text}");
+        assert!(text.contains("trait Named"), "{flavor}: {text}");
+        assert!(text.contains("mod store"), "{flavor}: {text}");
+        assert!(!text.contains("class "), "{flavor}: {text}");
+    }
+}

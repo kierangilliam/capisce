@@ -13,14 +13,28 @@ const SUBTREE_END: usize = 9;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum SyntaxLanguage {
     Rust,
+    TypeScript,
+    Tsx,
+    JavaScript,
+    Go,
 }
 
 impl SyntaxLanguage {
-    pub const ALL: [SyntaxLanguage; 1] = [SyntaxLanguage::Rust];
+    pub const ALL: [SyntaxLanguage; 5] = [
+        SyntaxLanguage::Rust,
+        SyntaxLanguage::TypeScript,
+        SyntaxLanguage::Tsx,
+        SyntaxLanguage::JavaScript,
+        SyntaxLanguage::Go,
+    ];
 
     pub fn name(self) -> &'static str {
         match self {
             Self::Rust => "rust",
+            Self::TypeScript => "typescript",
+            Self::Tsx => "tsx",
+            Self::JavaScript => "javascript",
+            Self::Go => "go",
         }
     }
 
@@ -29,31 +43,47 @@ impl SyntaxLanguage {
     pub fn default_preset(self) -> Option<&'static str> {
         match self {
             Self::Rust => Some("rust"),
+            Self::TypeScript | Self::Tsx | Self::JavaScript => Some("typescript"),
+            Self::Go => Some("go"),
         }
     }
 
-    pub fn extension(self) -> &'static str {
+    /// File extensions parsed with this grammar; the first is the canonical one.
+    pub fn extensions(self) -> &'static [&'static str] {
         match self {
-            Self::Rust => "rs",
+            Self::Rust => &["rs"],
+            Self::TypeScript => &["ts", "mts", "cts"],
+            // JSX parses with the TSX grammar: it is a superset, and the JavaScript grammar's JSX
+            // node names differ from TSX's, so one preset can handle both.
+            Self::Tsx => &["tsx", "jsx"],
+            Self::JavaScript => &["js", "mjs", "cjs"],
+            Self::Go => &["go"],
         }
     }
 
-    /// Accepts the language name or its file extension (`"rust"` or `"rs"`).
+    /// Accepts the language name or one of its file extensions (`"rust"` or `"rs"`).
     pub fn from_name(name: &str) -> Option<Self> {
         let name = name.trim().to_ascii_lowercase();
         Self::ALL
             .into_iter()
-            .find(|language| language.name() == name || language.extension() == name)
+            .find(|language| language.name() == name || language.extensions().contains(&name.as_str()))
     }
 
     pub fn for_path(path: &str) -> Option<Self> {
         let extension = path.rsplit_once('.').map(|(_, extension)| extension)?;
-        Self::ALL.into_iter().find(|language| language.extension() == extension)
+        let extension = extension.to_ascii_lowercase();
+        Self::ALL
+            .into_iter()
+            .find(|language| language.extensions().contains(&extension.as_str()))
     }
 
     pub fn grammar(self) -> Language {
         match self {
             Self::Rust => tree_sitter_rust::LANGUAGE.into(),
+            Self::TypeScript => tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into(),
+            Self::Tsx => tree_sitter_typescript::LANGUAGE_TSX.into(),
+            Self::JavaScript => tree_sitter_javascript::LANGUAGE.into(),
+            Self::Go => tree_sitter_go::LANGUAGE.into(),
         }
     }
 

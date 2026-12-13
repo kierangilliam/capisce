@@ -96,6 +96,14 @@ describe('import_lookups', () => {
             { root: 'src/', modules: ['config', 'helpers'], name: 'helper' },
         ]);
     });
+
+    it('finds nothing to follow in other languages, whose links stay within the changed files', () => {
+        const file = rendered([{ name: 'load' }], { names: { Settings: './settings' }, globs: [] }, [
+            { name: 'Settings', written_path: 'Settings' },
+        ]);
+        expect(import_lookups('src/lib/load.ts', file)).toEqual([]);
+        expect(import_lookups('pkg/server/load.go', file)).toEqual([]);
+    });
 });
 
 describe('resolve_import', () => {

@@ -23,6 +23,7 @@ export const ICONS = {
     user: '<circle cx="12" cy="8" r="4"/><path d="M4 21c1-4 4-6 8-6s7 2 8 6"/>',
     clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
     code: '<path d="M8 7l-5 5 5 5M16 7l5 5-5 5"/>',
+    type: '<path d="M5 7V5h14v2M12 5v14M9 19h6"/>',
     kbd: '<rect x="2" y="6" width="20" height="12" rx="2"/><path d="M6 10h.01M10 10h.01M14 10h.01M18 10h.01M7 14h10"/>',
     expand: '<path d="M12 3v18M7 8l5-5 5 5M7 16l5 5 5-5"/>',
     warn: '<path d="M12 4l9 16H3z"/><path d="M12 10v4M12 17h.01"/>',

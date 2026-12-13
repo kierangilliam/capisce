@@ -4,9 +4,7 @@ import { build_rich_diff, inline_changes, parse_patch_to_hunks, replay_changes }
 function changes_for(patch: string) {
     const lines = parse_patch_to_hunks(patch)[0]!.lines;
     const changes = inline_changes(lines);
-    return lines.map((line) =>
-        (changes.get(line) ?? []).map(([start, end]) => line.text.slice(start, end)),
-    );
+    return lines.map((line) => (changes.get(line) ?? []).map(([start, end]) => line.text.slice(start, end)));
 }
 
 describe('inline_changes', () => {
@@ -26,7 +24,12 @@ describe('inline_changes', () => {
     });
 
     it('leaves rewritten lines and unpaired additions unmarked', () => {
-        const patch = ['@@ -1,1 +1,2 @@', '-fn alpha() {}', '+struct Totally { different: u8 }', '+let extra = 1;'].join('\n');
+        const patch = [
+            '@@ -1,1 +1,2 @@',
+            '-fn alpha() {}',
+            '+struct Totally { different: u8 }',
+            '+let extra = 1;',
+        ].join('\n');
         expect(changes_for(patch)).toEqual([[], [], []]);
     });
 });

@@ -10,6 +10,7 @@
         type SymbolInfo,
     } from '@/lib/diff';
     import { highlight_line } from '@/lib/highlight';
+    import { source_language_label } from '@/lib/pseudocode';
     import { relative_time } from '@/lib/scroll';
     import { shortcut_label } from '@/lib/shortcut_hints.svelte';
     import { highlight_code, peek_highlight } from '@/lib/syntax/highlighter';
@@ -130,6 +131,8 @@
         on_symbol_leave?: () => void;
         on_symbol_jump?: (def: SymbolDefinition) => void;
     } = $props();
+
+    let language = $derived(source_language_label(filename));
 
     let hovered_item = $state<string | null>(null);
     let composing = $state<{ row_key: string; anchor: CommentAnchor } | null>(null);
@@ -421,7 +424,7 @@
         return segs;
     });
 
-    // Threads for an anchor show once, under the first row carrying it (pseudocode rows can share a Rust line).
+    // Threads for an anchor show once, under the first row carrying it (pseudocode rows can share a source line).
     let anchor_owner_rows = $derived(
         first_row_by_anchor(
             rows.flatMap((row) =>
@@ -523,7 +526,7 @@
         }
     }
 
-    function render_pin_rust(source: string): string {
+    function render_pin_source(source: string): string {
         return source
             .split('\n')
             .map((line) => highlight_line(line) || ' ')
@@ -581,7 +584,7 @@
             class="row-action pin-open"
             onclick={() => on_toggle_pin(item_key)}
         >
-            &lt;&gt; {is_pinned ? 'Hide Rust' : 'Show Rust'}
+            &lt;&gt; {is_pinned ? `Hide ${language}` : `Show ${language}`}
         </button>
     </span>
 {/snippet}
@@ -590,12 +593,12 @@
     {@const pin_lines = item.source.split('\n')}
     <div class="pin-panel">
         <div class="pin-header">
-            <span class="pin-label">Rust</span>
+            <span class="pin-label">{language}</span>
             <span class="pin-name">{item.kind} {item.name}</span>
             <button
                 type="button"
                 class="pin-close"
-                aria-label="Close Rust for {item.name}"
+                aria-label="Close {language} for {item.name}"
                 onclick={() => on_toggle_pin(item.key)}
             >
                 ×
@@ -604,7 +607,7 @@
         <div class="pin-source">
             <pre class="pin-numbers">{pin_lines.map((_, i) => item.start_line + i).join('\n')}</pre>
             <!-- eslint-disable-next-line svelte/no-at-html-tags -->
-            <pre class="pin-code">{@html render_pin_rust(item.source)}</pre>
+            <pre class="pin-code">{@html render_pin_source(item.source)}</pre>
         </div>
     </div>
 {/snippet}
@@ -688,7 +691,7 @@
             {/each}
             {#if composing && composing_on(row, side)}
                 <CommentComposer
-                    label={composer_label(composing.anchor, pseudocode)}
+                    label={composer_label(composing.anchor, pseudocode ? language : null)}
                     can_agent={can_comment_private && Boolean(on_add_private_comment)}
                     can_github={can_comment && Boolean(on_add_comment)}
                     on_submit={submit_new_comment}

@@ -1,16 +1,21 @@
-import { concat, type Doc, join, type_ref } from '../pretty_printer';
+import { concat, type Doc, type_ref } from '../pretty_printer';
+import { F } from '../flavor';
 import type { Node } from '../tree';
 import type { Uses } from '../types';
 
 const INTEGER_TYPES = new Set(['i8', 'i16', 'i32', 'i64', 'i128', 'isize', 'u8', 'u16', 'u32', 'u64', 'u128', 'usize']);
-const BUILTIN_TYPES: Record<string, string> = {
-    String: 'str',
-    str: 'str',
-    char: 'str',
-    bool: 'bool',
-    f32: 'float',
-    f64: 'float',
+const BUILTIN_TYPES: Record<string, () => string> = {
+    String: () => F.types.str,
+    str: () => F.types.str,
+    char: () => F.types.str,
+    bool: () => F.types.bool,
+    f32: () => F.types.float,
+    f64: () => F.types.float,
 };
+
+function builtin_type(name: string): string | undefined {
+    return BUILTIN_TYPES[name]?.();
+}
 const LIST_TYPES = new Set(['Vec', 'VecDeque', 'LinkedList']);
 const DICT_TYPES = new Set(['HashMap', 'BTreeMap', 'IndexMap']);
 const SET_TYPES = new Set(['HashSet', 'BTreeSet', 'IndexSet']);
@@ -42,33 +47,34 @@ export function segments_doc(segments: string[]): Doc {
     if (type_index < 0) {
         const last = shown.at(-1) ?? '';
         if (shown.length > 1 && /^[a-z_][a-z0-9_]*$/.test(last)) {
-            return type_ref(shown.join('.'), segments.join('::'), 'function');
+            return type_ref(shown.join(F.module_separator), segments.join('::'), 'function');
         }
-        return shown.join('.');
+        return shown.join(F.module_separator);
     }
     const linked = shown.slice(0, type_index + 1);
     const written = segments.slice(0, segments.length - shown.length + type_index + 1);
     const rest_segments = shown.slice(type_index + 1);
     const rest: Doc[] = rest_segments.map((segment, index) => {
         if (index === rest_segments.length - 1 && /^[a-z_][a-z0-9_]*$/.test(segment)) {
-            return concat('.', type_ref(segment, [...written, ...rest_segments].join('::'), 'function'));
+            return concat(F.static_member, type_ref(segment, [...written, ...rest_segments].join('::'), 'function'));
         }
-        return '.' + segment;
+        return F.static_member + segment;
     });
-    return concat(type_ref(linked.join('.'), written.join('::')), ...rest);
+    return concat(type_ref(linked.join(F.module_separator), written.join('::')), ...rest);
 }
 
 export function type_doc(node: Node | null | undefined): Doc {
-    if (!node) return 'None';
+    if (!node) return F.types.none;
     switch (node.type) {
         case 'primitive_type':
-            if (INTEGER_TYPES.has(node.text)) return 'int';
-            return BUILTIN_TYPES[node.text] ?? node.text;
+            if (INTEGER_TYPES.has(node.text)) return F.types.int;
+            return builtin_type(node.text) ?? node.text;
         case 'type_identifier':
         case 'scoped_type_identifier': {
             const segments = path_segments(node);
             const name = segments.at(-1) ?? '';
-            if (segments.length === 1 && BUILTIN_TYPES[name]) return BUILTIN_TYPES[name];
+            const builtin = segments.length === 1 ? builtin_type(name) : undefined;
+            if (builtin) return builtin;
             return segments_doc(segments);
         }
         case 'generic_type':
@@ -77,13 +83,13 @@ export function type_doc(node: Node | null | undefined): Doc {
         case 'pointer_type':
             return type_doc(node.childForFieldName('type'));
         case 'array_type':
-            return concat('list[', type_doc(node.childForFieldName('element')), ']');
+            return F.types.list(type_doc(node.childForFieldName('element')));
         case 'tuple_type':
-            return concat('tuple[', join(', ', node.namedChildren.map(type_doc)), ']');
+            return F.types.tuple(node.namedChildren.map(type_doc));
         case 'unit_type':
-            return 'None';
+            return F.types.none;
         case 'never_type':
-            return 'NoReturn';
+            return F.types.never;
         case 'dynamic_type':
         case 'abstract_type':
             return type_doc(node.childForFieldName('trait') ?? node.namedChildren.at(-1));
@@ -92,10 +98,10 @@ export function type_doc(node: Node | null | undefined): Doc {
         case 'function_type': {
             const parameters = node.childForFieldName('parameters')?.namedChildren ?? [];
             const result = node.childForFieldName('return_type');
-            return concat('Callable[[', join(', ', parameters.map(type_doc)), '], ', type_doc(result), ']');
+            return F.types.callable(parameters.map(type_doc), type_doc(result));
         }
         default:
-            return node.text.replaceAll('::', '.');
+            return node.text.replaceAll('::', F.module_separator);
     }
 }
 
@@ -105,14 +111,13 @@ function generic_type_doc(node: Node): Doc {
     const args = (node.childForFieldName('type_arguments')?.namedChildren ?? [])
         .filter((arg) => arg.type !== 'lifetime')
         .map(type_doc);
-    const [first = 'None', second = 'None'] = args;
-    if (name === 'Option') return concat(first, ' | None');
-    if (LIST_TYPES.has(name)) return concat('list[', first, ']');
-    if (SET_TYPES.has(name)) return concat('set[', first, ']');
-    if (DICT_TYPES.has(name)) return concat('dict[', first, ', ', second, ']');
+    const [first = F.types.none, second = F.types.none] = args;
+    if (name === 'Option') return F.types.optional(first);
+    if (LIST_TYPES.has(name)) return F.types.list(first);
+    if (SET_TYPES.has(name)) return F.types.set(first);
+    if (DICT_TYPES.has(name)) return F.types.dict(first, second);
     if (TRANSPARENT_TYPES.has(name)) return first;
-    if (args.length === 0) return path_doc(base);
-    return concat(path_doc(base), '[', join(', ', args), ']');
+    return F.types.generic(path_doc(base), args);
 }
 
 export function collect_uses(root: Node): Uses {

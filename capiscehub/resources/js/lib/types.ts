@@ -1,11 +1,15 @@
 import type { RenderedFile } from './rendered';
 
+/** The syntax pseudocode is written in, chosen during onboarding. */
+export type PseudocodeFlavor = 'python' | 'typescript' | 'php';
+
 export type User = {
     id: number;
     name: string;
     email: string;
     github_login: string | null;
     avatar_url: string | null;
+    pseudocode_flavor: PseudocodeFlavor | null;
 };
 
 export type Repository = {

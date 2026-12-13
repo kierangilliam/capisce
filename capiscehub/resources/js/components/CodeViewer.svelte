@@ -8,14 +8,16 @@
         source_line_for_display_line,
         type LineRange,
     } from '@/lib/line_links';
+    import { flavor } from '@/lib/flavor.svelte';
     import { zoomable_images } from '@/lib/lightbox.svelte';
     import { is_markdown_path, render_markdown, type MarkdownAssetContext } from '@/lib/markdown';
+    import { FLAVOR_BLURBS, FLAVOR_LABELS, FLAVORS, source_language_label } from '@/lib/pseudocode';
     import { highlight_code, peek_highlight } from '@/lib/syntax/highlighter';
     import { detect_language } from '@/lib/syntax/language';
     import { slice_html, type TokenLine } from '@/lib/syntax/tokens';
     import { shortcut_label } from '@/lib/shortcut_hints.svelte';
     import { is_typing_target } from '@/lib/shortcuts';
-    import type { BlobResponse, Comment } from '@/lib/types';
+    import type { BlobResponse, Comment, PseudocodeFlavor } from '@/lib/types';
     import { autofocus, comment_chip, type CommentChipTarget } from '@/lib/comment_chip';
     import AgentCommentHelp from '@/components/AgentCommentHelp.svelte';
     import CommentChip from '@/components/CommentChip.svelte';
@@ -31,6 +33,7 @@
         on_select_lines,
         on_add_comment,
         on_resolve_comment,
+        on_choose_flavor,
     }: {
         blob: BlobResponse | null;
         loading: boolean;
@@ -42,6 +45,8 @@
         on_select_lines?: (range: LineRange | null) => void;
         on_add_comment: (line: number, body: string, parent_id?: number) => Promise<void>;
         on_resolve_comment: (comment_id: number) => Promise<void>;
+        /** Given, the pseudocode bar offers the flavors. */
+        on_choose_flavor?: (next: PseudocodeFlavor) => void;
     } = $props();
 
     let show_raw = $state(false);
@@ -53,10 +58,13 @@
     let code_scroll_el = $state<HTMLDivElement | null>(null);
     let last_scrolled_key = '';
     let skip_next_scroll = false;
+    let opened_path = '';
 
+    // Only opening another file resets the view; the same file arriving in another flavor keeps it.
     $effect(() => {
         const path = blob?.path;
-        if (path) {
+        if (path && path !== opened_path) {
+            opened_path = path;
             const initial_lines = untrack(() => selected_lines);
             const has_transform = untrack(() => Boolean(blob?.transformed || blob?.rendered));
             show_raw = Boolean(initial_lines && is_markdown_path(path) && !has_transform);
@@ -74,7 +82,7 @@
     });
 
     let server_rendered = $derived(blob?.rendered ?? null);
-    let using_rust_pseudocode = $derived(Boolean(blob && !show_raw && server_rendered));
+    let using_pseudocode = $derived(Boolean(blob && !show_raw && server_rendered));
     let effective_transformed = $derived(
         blob?.transformed ?? (server_rendered ? server_rendered.lines.map((line) => line.text).join('\n') : null),
     );
@@ -84,14 +92,14 @@
     );
     let displayed = $derived(blob ? (show_raw || !effective_transformed ? blob.raw : effective_transformed) : '');
     let lines = $derived(
-        using_rust_pseudocode && server_rendered
+        using_pseudocode && server_rendered
             ? server_rendered.lines.map((line) => line.text)
             : displayed
               ? displayed.split('\n')
               : [],
     );
     let syntax_language = $derived(
-        blob && (show_raw || !effective_transformed) && !using_rust_pseudocode ? detect_language(blob.path) : null,
+        blob && (show_raw || !effective_transformed) && !using_pseudocode ? detect_language(blob.path) : null,
     );
     // Only the worker result is written from the effect; a synchronous write during mount would re-run
     // every block of the file eagerly...
@@ -119,7 +127,7 @@
 
     let highlighted_range = $derived.by((): LineRange | null => {
         if (!selected_lines || !blob || lines.length === 0) return null;
-        if (using_rust_pseudocode && server_rendered) {
+        if (using_pseudocode && server_rendered) {
             return map_source_range_to_display(selected_lines, server_rendered);
         }
         return clamp_line_range(selected_lines, lines.length);
@@ -129,11 +137,11 @@
         const path = blob?.path;
         const range = highlighted_range;
         const raw_mode = show_raw;
-        const rust_mode = using_rust_pseudocode;
+        const pseudo_mode = using_pseudocode;
         const markdown_preview = is_markdown && !raw_mode;
 
         if (!path || !range || markdown_preview) return;
-        const scroll_key = `${path}:${raw_mode ? 'raw' : rust_mode ? 'pseudo' : 'text'}:${range.start}-${range.end}`;
+        const scroll_key = `${path}:${raw_mode ? 'raw' : pseudo_mode ? 'pseudo' : 'text'}:${range.start}-${range.end}`;
         if (scroll_key === last_scrolled_key) return;
         last_scrolled_key = scroll_key;
 
@@ -153,7 +161,7 @@
     }
 
     function line_source_number(display_line: number): number {
-        return using_rust_pseudocode ? source_line_for_display_line(display_line, server_rendered) : display_line;
+        return using_pseudocode ? source_line_for_display_line(display_line, server_rendered) : display_line;
     }
 
     function handle_line_click(event: MouseEvent, display_line: number) {
@@ -218,15 +226,33 @@
     {#if effective_transformed}
         <div class="transform-bar">
             <span>{blob.transformed ? 'Rendered via .capisce/hub transform' : 'Pseudocode'}</span>
-            <button
-                type="button"
-                class="toggle-raw"
-                title="Toggle raw view ({shortcut_label('mod+.')})"
-                onclick={() => (show_raw = !show_raw)}
-            >
-                {show_raw ? 'Show Pseudocode' : 'Show Raw'}
-                <ShortcutHint combo="mod+." placement="inline" />
-            </button>
+            <span class="bar-actions">
+                {#if server_rendered && !blob.transformed && !show_raw && on_choose_flavor}
+                    <span class="flavor-switch" role="radiogroup" aria-label="Pseudocode flavor">
+                        {#each FLAVORS as choice (choice)}
+                            <button
+                                type="button"
+                                role="radio"
+                                aria-checked={flavor.current === choice}
+                                class:on={flavor.current === choice}
+                                title={FLAVOR_BLURBS[choice]}
+                                onclick={() => on_choose_flavor(choice)}
+                            >
+                                {FLAVOR_LABELS[choice]}
+                            </button>
+                        {/each}
+                    </span>
+                {/if}
+                <button
+                    type="button"
+                    class="toggle-raw"
+                    title="Toggle raw view ({shortcut_label('mod+.')})"
+                    onclick={() => (show_raw = !show_raw)}
+                >
+                    {show_raw ? 'Show Pseudocode' : server_rendered && !blob.transformed ? `Show ${source_language_label(blob.path)}` : 'Show Raw'}
+                    <ShortcutHint combo="mod+." placement="inline" />
+                </button>
+            </span>
         </div>
     {:else if is_markdown}
         <div class="transform-bar">
@@ -270,7 +296,7 @@
                                 <a
                                     class="line-link"
                                     href={format_line_hash({ start: source_line, end: source_line })}
-                                    title={using_rust_pseudocode && source_line !== line_number
+                                    title={using_pseudocode && source_line !== line_number
                                         ? `Line ${line_number} (source L${source_line}) — click to link, Shift+click for range`
                                         : `Line ${source_line} — click to link, Shift+click for range`}
                                     onclick={(event) => handle_line_click(event, line_number)}
@@ -371,6 +397,34 @@
         border-bottom: 1px solid var(--border-muted);
         font-size: 12px;
         color: var(--muted);
+    }
+    .bar-actions {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+    }
+    .flavor-switch {
+        display: inline-flex;
+        padding: 2px;
+        border-radius: 2em;
+        background: var(--f-panel-2);
+    }
+    .flavor-switch button {
+        padding: 1px 9px;
+        border: 0;
+        border-radius: 2em;
+        background: none;
+        color: var(--muted);
+        font-size: 12px;
+    }
+    .flavor-switch button:hover {
+        color: var(--text);
+    }
+    .flavor-switch button.on {
+        background: var(--surface);
+        color: var(--text);
+        font-weight: 600;
+        box-shadow: 0 1px 2px #0b0c0e1a;
     }
     .toggle-raw {
         padding: 2px 8px;

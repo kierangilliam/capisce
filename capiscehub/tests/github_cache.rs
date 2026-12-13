@@ -5,6 +5,7 @@ use app::services::github_cache::{
     key_for_rendered_blob, key_for_repo,
 };
 use app::services::github_client::{GitHubPullDetail, GitHubPullFile, GitHubRepository};
+use app::services::transforms::Flavor;
 use laravel::cache;
 use laravel::testing::prelude::*;
 
@@ -67,7 +68,7 @@ async fn public_blob_endpoint_serves_cached_transformed_blob_without_session_err
         transform_error: None,
     };
     cache::put(
-        &key_for_rendered_blob(CacheScope::Public, "acme", "demo", sha, path),
+        &key_for_rendered_blob(CacheScope::Public, "acme", "demo", sha, path, Flavor::Python),
         &expected,
         Duration::from_secs(60),
     )
@@ -91,6 +92,7 @@ async fn public_blob_endpoint_serves_cached_transformed_blob_without_session_err
         "demo",
         sha,
         path,
+        Flavor::Python,
     )
     .await
     .unwrap()

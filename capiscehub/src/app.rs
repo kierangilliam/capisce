@@ -1,7 +1,7 @@
 use laravel::foundation::ApplicationBuilder;
 use laravel::{Application, inertia, model};
 
-use crate::http::middleware::{HandleInertiaRequests, example_middleware};
+use crate::http::middleware::{HandleInertiaRequests, ensure_onboarded};
 use crate::models::User;
 use crate::routes;
 
@@ -24,7 +24,7 @@ pub fn configure() -> ApplicationBuilder {
             middleware.trust_proxies(["*"]);
             middleware.web(|web| {
                 web.append(inertia::middleware(HandleInertiaRequests))
-                    .append(example_middleware);
+                    .append(ensure_onboarded);
             });
         })
 }

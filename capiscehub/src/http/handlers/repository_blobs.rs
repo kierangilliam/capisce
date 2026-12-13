@@ -5,11 +5,20 @@ use crate::models::{Repository, User};
 use crate::services::github_auth::GitHubSession;
 use crate::services::github_cache::{self, CacheScope, CachedBlob};
 use crate::services::github_client::{self, GitHubApiError};
+use crate::services::transforms::Flavor;
 
 #[laravel::query]
 pub struct BlobQuery {
     pub git_ref: Option<String>,
     pub path: Option<String>,
+    /// Pseudocode flavor; defaults to the signed-in user's choice. Signed-out readers pass theirs.
+    pub flavor: Option<String>,
+}
+
+fn flavor_for(requested: Option<&str>, user: Option<&User>) -> Flavor {
+    requested
+        .and_then(Flavor::from_name)
+        .unwrap_or_else(|| Flavor::for_user(user))
 }
 
 /// Resolves the cache scope for a repository the session can see; 404 when it cannot see it.
@@ -46,6 +55,7 @@ pub async fn show(
     let Some(path) = query.path.filter(|value| !value.is_empty()) else {
         return Err(laravel::abort(400));
     };
+    let flavor = flavor_for(query.flavor.as_deref(), Some(&user));
     let mut session = GitHubSession::from_user(Some(user)).await;
     if !session.using_user_token() {
         return Err(laravel::abort(401));
@@ -60,7 +70,7 @@ pub async fn show(
             let git_ref = git_ref.clone();
             let path = path.clone();
             async move {
-                github_cache::read_rendered_blob(scope, Some(&token), &owner, &name, &git_ref, &path)
+                github_cache::read_rendered_blob(scope, Some(&token), &owner, &name, &git_ref, &path, flavor)
                     .await
             }
         })
@@ -87,10 +97,11 @@ pub async fn show_by_slug(
         return Err(laravel::abort(400));
     };
     let user = auth.user().await?;
+    let flavor = flavor_for(query.flavor.as_deref(), user.as_ref());
     let mut session = GitHubSession::from_user(user).await;
 
     let git_ref = query.git_ref.unwrap_or_else(|| "main".to_string());
-    let blob = read_visible_blob(&mut session, &owner, &name, &git_ref, &path).await?;
+    let blob = read_visible_blob(&mut session, &owner, &name, &git_ref, &path, flavor).await?;
     Ok(Json(blob))
 }
 
@@ -101,11 +112,12 @@ pub async fn read_visible_blob(
     name: &str,
     git_ref: &str,
     path: &str,
+    flavor: Flavor,
 ) -> laravel::Result<CachedBlob> {
     let mut scope = resolve_scope(session, owner, name).await?;
     session
         .call_scoped(&mut scope, |scope, token| async move {
-            github_cache::read_rendered_blob(scope, token.as_deref(), owner, name, git_ref, path)
+            github_cache::read_rendered_blob(scope, token.as_deref(), owner, name, git_ref, path, flavor)
                 .await
         })
         .await

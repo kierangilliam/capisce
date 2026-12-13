@@ -20,7 +20,7 @@ export function anchor_key(anchor: CommentAnchor): string {
  * side; context and added lines on the head (RIGHT) side, whichever split column was
  * clicked: a context line reads the same on both sides, and the head side is what the IDE
  * view and later pushes keep showing. `source_line` maps a pseudocode line back to the
- * real Rust line, which is what GitHub (and your agent) need.
+ * real source line, which is what GitHub (and your agent) need.
  */
 export function comment_anchor(line: RichDiffLine | null | undefined): CommentAnchor | null {
     if (!line) return null;
@@ -32,15 +32,20 @@ export function comment_anchor(line: RichDiffLine | null | undefined): CommentAn
     return number === null ? null : { side: 'RIGHT', line: number };
 }
 
-/** Composer heading. In pseudocode the gutter shows pseudocode numbers, so name the real Rust line. */
-export function composer_label(anchor: CommentAnchor, pseudocode: boolean): string {
+/**
+ * Composer heading. In pseudocode the gutter shows pseudocode numbers, so name the real source line
+ * (`source_language` is e.g. "Go"; null when the source itself is shown).
+ */
+export function composer_label(anchor: CommentAnchor, source_language: string | null): string {
     const what = anchor.side === 'LEFT' ? 'deleted line' : 'line';
-    return pseudocode ? `Comment on Rust ${what} ${anchor.line}` : `Comment on ${what} ${anchor.line}`;
+    return source_language
+        ? `Comment on ${source_language} ${what} ${anchor.line}`
+        : `Comment on ${what} ${anchor.line}`;
 }
 
 /**
  * Maps each anchor to the first row that carries it. Several pseudocode rows can share one
- * Rust line, and its threads (and composer) should show once, under the first of them.
+ * source line, and its threads (and composer) should show once, under the first of them.
  */
 export function first_row_by_anchor(rows: { key: string; anchors: CommentAnchor[] }[]): Map<string, string> {
     const owners = new Map<string, string>();

@@ -10,7 +10,7 @@ use crate::services::github_cache::{self, CacheScope};
 use crate::services::github_client::GitHubApiError;
 use crate::services::oauth;
 use crate::services::transforms::syntax::SyntaxLanguage;
-use crate::services::transforms::{self, Transform, TransformResult};
+use crate::services::transforms::{self, Flavor, Transform, TransformResult};
 
 #[derive(Debug, Deserialize)]
 struct JsonRpcRequest {
@@ -126,12 +126,13 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "transform_snippet",
-            "description": "Render a piece of source code as readable pseudocode (Rust becomes Python-like pseudocode with lifetimes, borrows, clones, and unwraps stripped). Use it when showing or explaining code to the user and a readable version would help more than the raw source: a single function, a few statements, an impl block, or a whole file all work. Pass `repository` (and optionally `ref`) to apply that repository's `.capisce/config.toml` transform rules and options; otherwise the built-in preset for the language is used. The result's `line_map` gives, for each pseudocode line, the 1-based line of `code` it came from (0 = none), so you can cite original lines.",
+            "description": "Render a piece of source code as readable pseudocode (Rust, Go, TypeScript, JavaScript, TSX/JSX and Svelte become short pseudocode with boilerplate such as borrows, clones, unwraps and error plumbing stripped), written in the user's chosen flavor (Python-, TypeScript- or PHP-like) unless `flavor` is given. Use it when showing or explaining code to the user and a readable version would help more than the raw source: a single function, a few statements, an impl block, or a whole file all work. Pass `repository` (and optionally `ref`) to apply that repository's `.capisce/config.toml` transform rules and options; otherwise the built-in preset for the language is used. The result's `line_map` gives, for each pseudocode line, the 1-based line of `code` it came from (0 = none), so you can cite original lines.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "code": { "type": "string", "description": "Source code to render; fragments are fine." },
-                    "language": { "type": "string", "description": "Language of the code, e.g. \"rust\". Optional when `path` is given." },
+                    "language": { "type": "string", "description": "Language of the code: rust, go, typescript, tsx, javascript or svelte. Optional when `path` is given." },
+                    "flavor": { "type": "string", "enum": ["python", "typescript", "php"], "description": "Syntax of the pseudocode. Defaults to the flavor the user picked in Capisce Hub." },
                     "path": { "type": "string", "description": "File path the code comes from; picks the language and the repository's transform rule." },
                     "repository": { "type": "string", "description": "owner/name whose `.capisce` transform configuration should apply." },
                     "ref": { "type": "string", "description": "Branch, tag, or commit for the repository configuration (defaults to the default branch)." }
@@ -147,7 +148,8 @@ fn tool_definitions() -> Value {
                 "properties": {
                     "repository": { "type": "string", "description": "owner/name" },
                     "ref": { "type": "string", "description": "Branch, tag, or commit (defaults to the default branch)." },
-                    "path": { "type": "string", "description": "File path within the repository." }
+                    "path": { "type": "string", "description": "File path within the repository." },
+                    "flavor": { "type": "string", "enum": ["python", "typescript", "php"], "description": "Syntax of the pseudocode. Defaults to the flavor the user picked in Capisce Hub." }
                 },
                 "required": ["repository", "path"]
             }
@@ -358,6 +360,15 @@ fn rendered_payload(result: &TransformResult) -> Value {
     }
 }
 
+/// The `flavor` argument, or the flavor the user picked in Capisce Hub.
+async fn requested_flavor(user_id: u64, args: &Value) -> Result<Flavor, String> {
+    if let Some(name) = args.get("flavor").and_then(Value::as_str) {
+        return Flavor::from_name(name).ok_or_else(|| format!("unknown flavor {name:?}; use python, typescript or php"));
+    }
+    let user = User::find(user_id).await.map_err(|error| error.to_string())?;
+    Ok(Flavor::for_user(user.as_ref()))
+}
+
 async fn tool_transform_snippet(user_id: u64, args: &Value) -> Result<Value, String> {
     let code = args.get("code").and_then(Value::as_str).ok_or("missing code")?;
     let path = match (
@@ -365,12 +376,14 @@ async fn tool_transform_snippet(user_id: u64, args: &Value) -> Result<Value, Str
         args.get("language").and_then(Value::as_str),
     ) {
         (Some(path), _) if !path.is_empty() => path.to_string(),
+        (_, Some(language)) if language.trim().eq_ignore_ascii_case("svelte") => "snippet.svelte".to_string(),
         (_, Some(language)) => {
             let language = SyntaxLanguage::from_name(language).ok_or_else(|| {
-                let supported: Vec<&str> = SyntaxLanguage::ALL.iter().map(|language| language.name()).collect();
+                let mut supported: Vec<&str> = SyntaxLanguage::ALL.iter().map(|language| language.name()).collect();
+                supported.push("svelte");
                 format!("unsupported language {language:?}; supported: {}", supported.join(", "))
             })?;
-            format!("snippet.{}", language.extension())
+            format!("snippet.{}", language.extensions()[0])
         }
         _ => return Err("pass `language` or `path`".to_string()),
     };
@@ -395,7 +408,8 @@ async fn tool_transform_snippet(user_id: u64, args: &Value) -> Result<Value, Str
         return Err(format!("no transform applies to {path}"));
     }
 
-    let result = transforms::render_snippet(code, &path, &transform).await;
+    let flavor = requested_flavor(user_id, args).await?;
+    let result = transforms::render_snippet(code, &path, &transform.with_flavor(flavor)).await;
     if let Some(error) = result.error {
         return Err(format!("transform failed: {error}"));
     }
@@ -414,8 +428,9 @@ async fn tool_transform_file(user_id: u64, args: &Value) -> Result<Value, String
         .and_then(Value::as_str)
         .filter(|path| !path.is_empty())
         .ok_or("missing path")?;
+    let flavor = requested_flavor(user_id, args).await?;
     let mut repo = visible_repository(user_id, slug, args.get("ref").and_then(Value::as_str)).await?;
-    let blob = repository_blobs::read_visible_blob(&mut repo.session, &repo.owner, &repo.name, &repo.git_ref, path)
+    let blob = repository_blobs::read_visible_blob(&mut repo.session, &repo.owner, &repo.name, &repo.git_ref, path, flavor)
         .await
         .map_err(|_| format!("{path} not found at {} in {slug}", repo.git_ref))?;
 

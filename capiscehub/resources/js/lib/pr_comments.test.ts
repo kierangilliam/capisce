@@ -59,7 +59,7 @@ describe('comment_anchor', () => {
         });
     });
 
-    it('maps pseudocode rows to the real Rust line', () => {
+    it('maps pseudocode rows to the real source line', () => {
         expect(comment_anchor(line({ kind: 'add', new_number: 3, source_line: 17 }))).toEqual({
             side: 'RIGHT',
             line: 17,
@@ -77,10 +77,11 @@ describe('comment_anchor', () => {
 });
 
 describe('composer_label', () => {
-    it('names the side and, in pseudocode, the Rust line', () => {
-        expect(composer_label({ side: 'RIGHT', line: 4 }, false)).toBe('Comment on line 4');
-        expect(composer_label({ side: 'LEFT', line: 9 }, false)).toBe('Comment on deleted line 9');
-        expect(composer_label({ side: 'RIGHT', line: 17 }, true)).toBe('Comment on Rust line 17');
+    it('names the side and, in pseudocode, the source language and line', () => {
+        expect(composer_label({ side: 'RIGHT', line: 4 }, null)).toBe('Comment on line 4');
+        expect(composer_label({ side: 'LEFT', line: 9 }, null)).toBe('Comment on deleted line 9');
+        expect(composer_label({ side: 'RIGHT', line: 17 }, 'Rust')).toBe('Comment on Rust line 17');
+        expect(composer_label({ side: 'LEFT', line: 3 }, 'Go')).toBe('Comment on Go deleted line 3');
     });
 });
 

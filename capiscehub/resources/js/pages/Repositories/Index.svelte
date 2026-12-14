@@ -1,8 +1,13 @@
 <script lang="ts">
-    import { Deferred, inertia, router } from '@inertiajs/svelte';
+    import { inertia, router } from '@inertiajs/svelte';
     import FocusBar from '@/components/focus/FocusBar.svelte';
+    import Icon from '@/components/focus/Icon.svelte';
     import IdeOverlays from '@/components/IdeOverlays.svelte';
+    import RepositoryPicker from '@/components/RepositoryPicker.svelte';
+    import ShortcutHint from '@/components/ShortcutHint.svelte';
     import { xsrf_headers } from '@/lib/http';
+    import { shortcut_label } from '@/lib/shortcut_hints.svelte';
+    import { is_typing_target, match_browser_safe_digit } from '@/lib/shortcuts';
     import type { GitHubUserRepository, Repository, User } from '@/lib/types';
 
     let {
@@ -19,67 +24,61 @@
 
     let overlays = $state<{ open_command: () => void } | null>(null);
 
-    // The GitHub repository list is a deferred prop, so tracked repositories render without waiting on GitHub.
-    let github_repositories = $derived(github_listing?.repositories ?? []);
-    let github_error = $derived(github_listing?.error ?? null);
+    // The GitHub repository list is a deferred prop: pinned repositories render without waiting on
+    // GitHub, and the list is usually loaded by the time Add is pressed.
     let github_connected = $derived(github_listing?.connected ?? session_connected);
 
-    let search = $state('');
-    let opening = $state<string | null>(null);
+    let picker_open = $state(false);
+    let pinning = $state<string | null>(null);
     let removing = $state<number | null>(null);
     let error = $state('');
+    let add_button = $state<HTMLButtonElement | null>(null);
 
-    let tracked_slugs = $derived(
-        new Set(repositories.map((repo) => `${repo.owner}/${repo.name}`.toLowerCase())),
-    );
+    let pinned_slugs = $derived(new Set(repositories.map((repo) => `${repo.owner}/${repo.name}`.toLowerCase())));
 
-    let filtered_github = $derived(
-        github_repositories.filter((repo) => {
-            const needle = search.trim().toLowerCase();
-            if (!needle) return true;
-            return (
-                repo.full_name.toLowerCase().includes(needle) ||
-                (repo.description ?? '').toLowerCase().includes(needle)
-            );
-        }),
-    );
+    function repo_href(repo: { owner: string; name: string }): string {
+        return `/${encodeURIComponent(repo.owner)}/${encodeURIComponent(repo.name)}`;
+    }
 
-    let manual_slug = $derived.by(() => {
-        const cleaned = search
-            .trim()
-            .replace(/^https?:\/\/(www\.)?github\.com\//i, '')
-            .replace(/\.git$/i, '')
-            .replace(/^\/+|\/+$/g, '');
-        const parts = cleaned.split('/').filter(Boolean);
-        return parts.length === 2 ? { owner: parts[0], name: parts[1] } : null;
-    });
+    function open_picker() {
+        error = '';
+        picker_open = true;
+    }
 
-    async function track_and_open(owner: string, name: string, default_branch?: string) {
-        const key = `${owner}/${name}`;
-        opening = key;
+    function close_picker() {
+        picker_open = false;
+        add_button?.focus({ preventScroll: true });
+    }
+
+    async function pin(repo: { owner: string; name: string; default_branch?: string }) {
+        const key = `${repo.owner}/${repo.name}`;
+        if (pinned_slugs.has(key.toLowerCase())) {
+            close_picker();
+            return;
+        }
+        pinning = key;
         error = '';
         try {
             const response = await fetch('/api/repositories', {
                 method: 'POST',
                 headers: xsrf_headers({ 'content-type': 'application/json' }),
-                body: JSON.stringify({ owner, name, default_branch: default_branch ?? null }),
+                body: JSON.stringify({ owner: repo.owner, name: repo.name, default_branch: repo.default_branch ?? null }),
             });
             if (!response.ok) {
                 const payload = (await response.json().catch(() => null)) as { message?: string } | null;
-                throw new Error(payload?.message ?? `Could not add ${key}.`);
+                throw new Error(payload?.message ?? `Could not pin ${key}.`);
             }
-            router.visit(`/${encodeURIComponent(owner)}/${encodeURIComponent(name)}`);
+            router.reload({ only: ['repositories'] });
+            close_picker();
         } catch (caught) {
             error = caught instanceof Error ? caught.message : String(caught);
-            opening = null;
+            close_picker();
+        } finally {
+            pinning = null;
         }
     }
 
-    function reload_github_listing() {
-        router.reload({ only: ['github_listing'] });
-    }
-
-    async function remove_repository(id: number | null) {
+    async function unpin(id: number | null) {
         if (id === null) return;
         removing = id;
         error = '';
@@ -88,7 +87,7 @@
                 method: 'DELETE',
                 headers: xsrf_headers(),
             });
-            if (!response.ok) throw new Error('Could not remove repository.');
+            if (!response.ok) throw new Error('Could not unpin repository.');
             router.reload({ only: ['repositories'] });
         } catch (caught) {
             error = caught instanceof Error ? caught.message : String(caught);
@@ -96,7 +95,21 @@
             removing = null;
         }
     }
+
+    // Alt+1-9 (or Cmd/Ctrl+1-9 in an app window, where the browser passes it through) open the
+    // first nine pinned repositories, like the pull request list.
+    function handle_keydown(event: KeyboardEvent) {
+        if (picker_open || !user) return;
+        const digit = match_browser_safe_digit(event, is_typing_target(event.target));
+        if (digit === null) return;
+        const target = repositories[digit - 1];
+        if (!target) return;
+        event.preventDefault();
+        router.visit(repo_href(target));
+    }
 </script>
+
+<svelte:window onkeydown={handle_keydown} />
 
 <svelte:head>
     <title>Repositories · Capisce Hub</title>
@@ -120,123 +133,71 @@
         </section>
     {:else}
         {#if error}
-            <p class="error">{error}</p>
+            <p class="error" role="alert">{error}</p>
         {/if}
 
-        {#if repositories.length > 0}
-            <section class="section">
-                <h2>Tracked repositories</h2>
-                <div class="list">
-                    {#each repositories as repo (repo.id)}
+        <section class="section">
+            <div class="section-header">
+                <h2>Pinned repositories</h2>
+                <button type="button" class="add-btn" bind:this={add_button} onclick={open_picker}>
+                    <Icon name="plus" size={16} />
+                    Add
+                </button>
+            </div>
+
+            <div class="list">
+                {#if repositories.length === 0}
+                    <div class="empty-state">
+                        <p><strong>No pinned repositories yet.</strong></p>
+                        <p>Pin the repositories you review most to keep them here, one keystroke away.</p>
+                        <button type="button" class="open-btn" onclick={open_picker}>Add a repository</button>
+                    </div>
+                {:else}
+                    {#each repositories as repo, index (repo.id)}
+                        {@const slot = index < 9 ? index + 1 : null}
                         <div class="row">
-                            <a use:inertia={{ prefetch: 'hover' }} href="/{repo.owner}/{repo.name}" class="row-main">
-                                <strong>{repo.owner}/{repo.name}</strong>
+                            <a
+                                use:inertia={{ prefetch: 'hover' }}
+                                href={repo_href(repo)}
+                                class="row-main"
+                                title={slot ? `Open (${shortcut_label(`alt+${slot}`)})` : undefined}
+                            >
+                                <span class="name-anchor">
+                                    <strong>{repo.owner}/{repo.name}</strong>
+                                    {#if slot}<ShortcutHint combo="alt+{slot}" />{/if}
+                                </span>
                                 <span class="branch">{repo.default_branch}</span>
                             </a>
                             <button
                                 type="button"
                                 class="remove-btn"
                                 disabled={removing === repo.id}
-                                title="Remove from tracked list"
-                                onclick={() => void remove_repository(repo.id)}
+                                title="Unpin {repo.owner}/{repo.name}"
+                                onclick={() => void unpin(repo.id)}
                             >
-                                {removing === repo.id ? 'Removing…' : 'Remove'}
+                                {removing === repo.id ? 'Unpinning…' : 'Unpin'}
                             </button>
                         </div>
                     {/each}
-                </div>
-            </section>
-        {/if}
-
-        <section class="section">
-            <div class="section-header">
-                <h2>Your GitHub repositories</h2>
-                <input
-                    type="search"
-                    class="search-input"
-                    placeholder="Search repositories or paste owner/repo…"
-                    bind:value={search}
-                />
-            </div>
-
-            {#if manual_slug && !filtered_github.some((r) => r.full_name.toLowerCase() === `${manual_slug.owner}/${manual_slug.name}`.toLowerCase())}
-                <div class="manual-banner">
-                    <span>Open <code>{manual_slug.owner}/{manual_slug.name}</code> directly</span>
-                    <button
-                        type="button"
-                        class="open-btn"
-                        disabled={opening === `${manual_slug.owner}/${manual_slug.name}`}
-                        onclick={() => void track_and_open(manual_slug.owner, manual_slug.name)}
-                    >
-                        {opening === `${manual_slug.owner}/${manual_slug.name}` ? 'Opening…' : 'Open'}
-                    </button>
-                </div>
-            {/if}
-
-            <Deferred data="github_listing">
-                {#snippet fallback()}
-                    <div class="list">
-                        <p class="empty" role="status">Loading your GitHub repositories…</p>
-                    </div>
-                {/snippet}
-                {#snippet rescue({ reloading })}
-                    <p class="error">
-                        Could not load repositories from GitHub.
-                        <button type="button" class="open-btn" disabled={reloading} onclick={reload_github_listing}>
-                            {reloading ? 'Retrying…' : 'Retry'}
-                        </button>
-                    </p>
-                {/snippet}
-                {#if github_error}
-                    <p class="error">Could not load repositories from GitHub: {github_error}</p>
                 {/if}
-                <div class="list">
-                    {#if filtered_github.length === 0}
-                        <p class="empty">
-                            {github_repositories.length === 0
-                                ? 'No GitHub repositories found for this account.'
-                                : 'No repositories match that search.'}
-                        </p>
+            </div>
+            {#if repositories.length > 0}
+                {@const last = Math.min(repositories.length, 9)}
+                <p class="hint">
+                    {#if last === 1}
+                        <kbd>{shortcut_label('alt+1')}</kbd> opens this repository.
                     {:else}
-                        {#each filtered_github as repo (repo.full_name)}
-                            {@const is_tracked = tracked_slugs.has(repo.full_name.toLowerCase())}
-                            <div class="row">
-                                <button
-                                    type="button"
-                                    class="row-pick"
-                                    disabled={opening === repo.full_name}
-                                    onclick={() => void track_and_open(repo.owner, repo.name, repo.default_branch)}
-                                >
-                                    <div class="repo-top">
-                                        <strong>{repo.full_name}</strong>
-                                        {#if repo.private}
-                                            <span class="pill private">Private</span>
-                                        {/if}
-                                        {#if is_tracked}
-                                            <span class="pill tracked">Tracked</span>
-                                        {/if}
-                                        <span class="branch">{repo.default_branch}</span>
-                                    </div>
-                                    {#if repo.description}
-                                        <p class="desc">{repo.description}</p>
-                                    {/if}
-                                </button>
-                                <button
-                                    type="button"
-                                    class="open-btn"
-                                    disabled={opening === repo.full_name}
-                                    onclick={() => void track_and_open(repo.owner, repo.name, repo.default_branch)}
-                                >
-                                    {opening === repo.full_name ? 'Opening…' : 'Open'}
-                                </button>
-                            </div>
-                        {/each}
+                        <kbd>{shortcut_label('alt+1')}</kbd>–<kbd>{shortcut_label(`alt+${last}`)}</kbd> open the first {last} repositories.
                     {/if}
-                </div>
-            </Deferred>
+                </p>
+            {/if}
         </section>
     {/if}
 </main>
+
+{#if picker_open}
+    <RepositoryPicker listing={github_listing} pinned={pinned_slugs} {pinning} on_pick={(repo) => void pin(repo)} on_close={close_picker} />
+{/if}
 
 <IdeOverlays bind:this={overlays} />
 
@@ -281,36 +242,12 @@
     }
     h2 { margin: 0 0 12px; font-size: 16px; }
     .section-header h2 { margin: 0; }
-    .search-input {
-        width: 320px;
-        max-width: 100%;
-        height: 34px;
-        padding: 0 10px;
-        border: 1px solid var(--border);
-        border-radius: var(--radius);
-        background: var(--surface);
-        font-size: 13px;
-    }
-    .manual-banner {
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        gap: 12px;
-        padding: 10px 14px;
-        margin-bottom: 12px;
-        border: 1px solid #54aeff;
-        border-radius: var(--radius);
-        background: #ddf4ff;
-        font-size: 13px;
-    }
     .error { color: var(--danger); font-size: 13px; margin: 0 0 12px; }
     .list {
         border: 1px solid var(--border);
         border-radius: var(--radius);
-        overflow: hidden;
         background: var(--surface);
     }
-    .empty { padding: 18px 16px; margin: 0; color: var(--muted); font-size: 13px; }
     .row {
         display: flex;
         align-items: center;
@@ -329,44 +266,6 @@
         color: var(--text);
     }
     .row-main:hover { text-decoration: none; }
-    .row-pick {
-        flex: 1;
-        min-width: 0;
-        border: none;
-        background: none;
-        padding: 0;
-        text-align: left;
-        color: var(--text);
-    }
-    .repo-top {
-        display: flex;
-        align-items: center;
-        flex-wrap: wrap;
-        gap: 8px;
-    }
-    .desc {
-        margin: 4px 0 0;
-        font-size: 12.5px;
-        color: var(--muted);
-        overflow: hidden;
-        text-overflow: ellipsis;
-        white-space: nowrap;
-    }
-    .pill {
-        padding: 1px 7px;
-        border-radius: 2em;
-        font-size: 11px;
-        font-weight: 600;
-    }
-    .pill.private {
-        border: 1px solid var(--border);
-        color: var(--muted);
-        background: var(--surface-muted);
-    }
-    .pill.tracked {
-        background: #dafbe1;
-        color: #1a7f37;
-    }
     .branch {
         padding: 1px 8px;
         border-radius: 2em;
@@ -387,6 +286,34 @@
         font-weight: 600;
     }
     .open-btn:hover { background: var(--hover); }
+    .add-btn {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        height: 32px;
+        padding: 0 12px 0 10px;
+        border: 0;
+        border-radius: 8px;
+        background: var(--f-ink);
+        color: #fff;
+        font-size: 13px;
+        font-weight: 600;
+    }
+    .add-btn:hover { filter: brightness(1.15); }
+    .empty-state { padding: 28px 16px; text-align: center; color: var(--muted); font-size: 13px; }
+    .empty-state p { margin: 0 0 6px; }
+    .empty-state strong { color: var(--text); font-size: 14px; }
+    .empty-state .open-btn { margin-top: 10px; }
+    .name-anchor { position: relative; }
+    .hint { margin: 10px 2px 0; color: var(--muted); font-size: 12px; }
+    .hint kbd {
+        padding: 0 5px;
+        border: 1px solid var(--border);
+        border-radius: 4px;
+        background: var(--surface-muted);
+        font: 600 11px/1.5 var(--mono);
+        color: var(--text);
+    }
     .remove-btn {
         flex: none;
         height: 26px;
@@ -405,13 +332,10 @@
     .signin-card { border: 0; background: none; text-align: center; }
     .signin-card h1 { font-size: 30px; letter-spacing: -0.03em; }
     .primary-btn { border: 0; border-radius: 10px; background: var(--f-ink); }
-    .search-input { border: 0; border-radius: 10px; background: var(--f-panel); }
-    .search-input:focus { outline: 2px solid var(--f-ink); outline-offset: -2px; background: #fff; }
     .list { border: 0; }
     .row { border-radius: 12px; border-bottom-color: var(--f-line-soft); }
     .row:hover { background: #fafafa; }
     .open-btn { border: 0; border-radius: 8px; background: var(--f-panel); }
     .open-btn:hover { background: var(--f-panel-2); }
     .branch { border-radius: 6px; background: var(--f-panel); color: var(--muted); }
-    .manual-banner { border: 0; border-radius: 12px; background: var(--f-panel); }
 </style>

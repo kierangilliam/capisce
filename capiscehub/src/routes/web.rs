@@ -2,7 +2,7 @@ use laravel::http::middleware::PreventRequestForgery;
 use laravel::prelude::*;
 
 use crate::http::handlers::{
-    branch_reads, comments, github_auth, oauth_authorizations, oauth_metadata, onboarding, pull_merges, pull_previews, pull_stack_merges, pull_states,
+    branch_reads, comments, github_auth, home_pages, oauth_authorizations, oauth_metadata, onboarding, pull_merges, pull_previews, pull_stack_merges, pull_states,
     repositories, repository_blobs, repository_trees, resolved_comments, welcome,
 };
 
@@ -28,6 +28,7 @@ pub fn routes(route: &mut Router) {
         route.post("/repositories", repositories::store);
         route.put("/repositories/{repository}/settings", repositories::update_settings);
         route.put("/user/pseudocode-flavor", onboarding::update);
+        route.put("/user/home-page", home_pages::update);
         route.delete("/repositories/{repository}", repositories::destroy);
         route.get("/github/{owner}/{name}/blob", repository_blobs::show_by_slug);
         route.get("/github/{owner}/{name}/raw", repository_blobs::raw_by_slug);

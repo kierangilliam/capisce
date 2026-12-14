@@ -1,5 +1,8 @@
+use laravel::auth::Auth;
 use laravel::inertia::{self, props};
 use laravel::prelude::*;
+
+use crate::models::User;
 
 fn default_repository_path() -> Option<String> {
     let raw = std::env::var("DEFAULT_REPOSITORY").ok()?;
@@ -25,13 +28,16 @@ fn is_self_hosted() -> bool {
     )
 }
 
-pub async fn show() -> Response {
+pub async fn show(auth: Auth<User>) -> laravel::Result<Response> {
+    if let Some(path) = auth.user().await?.and_then(|user| user.home_path) {
+        return Ok(Redirect::to(path).into_response());
+    }
     if let Some(path) = default_repository_path() {
-        return Redirect::to(path).into_response();
+        return Ok(Redirect::to(path).into_response());
     }
     if is_self_hosted() {
-        return Redirect::to("/repositories").into_response();
+        return Ok(Redirect::to("/repositories").into_response());
     }
 
-    inertia::render("Welcome", props! { laravelVersion => laravel::VERSION }).into_response()
+    Ok(inertia::render("Welcome", props! { laravelVersion => laravel::VERSION }).into_response())
 }

@@ -20,6 +20,8 @@ pub struct User {
     pub avatar_url: Option<String>,
     /// `python`, `typescript` or `php`; None until chosen during onboarding.
     pub pseudocode_flavor: Option<String>,
+    /// Where `/` takes this user, such as `/acme/api/pulls`; None for the default home page.
+    pub home_path: Option<String>,
     #[serde(skip)]
     pub github_token: Option<Encrypted<Token>>,
     #[serde(skip)]

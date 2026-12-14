@@ -10,6 +10,8 @@ export type User = {
     github_login: string | null;
     avatar_url: string | null;
     pseudocode_flavor: PseudocodeFlavor | null;
+    /** Where `/` opens for this user, e.g. `/acme/api/pulls`; null for the default home page. */
+    home_path?: string | null;
 };
 
 export type Repository = {

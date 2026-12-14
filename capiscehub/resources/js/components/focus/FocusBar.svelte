@@ -6,6 +6,8 @@
     import MenuButton from './MenuButton.svelte';
     import { flavor, flavor_menu_entry } from '@/lib/flavor.svelte';
     import { focus_ui } from '@/lib/focus_ui';
+    import { home_choices, home_label } from '@/lib/home_page';
+    import { xsrf_headers } from '@/lib/http';
     import { tidy_menu, type MenuEntry } from '@/lib/menu';
     import { shortcut_label } from '@/lib/shortcut_hints.svelte';
     import type { User } from '@/lib/types';
@@ -88,11 +90,59 @@
     // Every page shares the reader's flavor; the account menu is where it's changed.
     $effect.pre(() => flavor.init(page.props.pseudocode_flavor, Boolean(user)));
 
+    // What `/` opens is saved to the account; a repository page offers its own pull requests as a choice.
+    let home_saving = $state<string | null | undefined>(undefined);
+    let home_error = $state<string | null>(null);
+    let home_current = $derived(home_saving !== undefined ? home_saving : (user?.home_path ?? null));
+    let page_repository = $derived(page.props.repository as { owner?: string; name?: string } | undefined);
+
+    async function choose_home(path: string | null) {
+        home_error = null;
+        if (path === (user?.home_path ?? null)) return;
+        home_saving = path;
+        try {
+            const response = await fetch('/api/user/home-page', {
+                method: 'PUT',
+                headers: xsrf_headers({ 'content-type': 'application/json' }),
+                body: JSON.stringify({ path }),
+            });
+            if (!response.ok) throw new Error(String(response.status));
+            await new Promise<void>((resolve) => router.reload({ only: ['user'], onFinish: () => resolve() }));
+        } catch {
+            home_error = `Couldn't save ${home_label(path)} as your home page. Try again.`;
+        } finally {
+            home_saving = undefined;
+        }
+    }
+
+    let home_entry = $derived<MenuEntry | null>(
+        user
+            ? {
+                  label: 'Home page',
+                  icon: 'home',
+                  value: home_saving !== undefined ? `${home_label(home_current)}…` : home_label(home_current),
+                  choices_caption: 'What Capisce Hub opens at /, saved to your account',
+                  choices: home_choices(
+                      user.home_path,
+                      page_repository?.owner && page_repository.name
+                          ? { owner: page_repository.owner, name: page_repository.name }
+                          : null,
+                  ).map((choice) => ({
+                      label: choice.label,
+                      sub: choice.sub,
+                      selected: home_current === choice.path,
+                      run: () => void choose_home(choice.path),
+                  })),
+              }
+            : null,
+    );
+
     let account_entries = $derived<MenuEntry[]>(
         tidy_menu([
             user && { kind: 'caption', label: `Signed in as ${user.github_login ?? user.name}` },
             user && { label: 'Your repositories', icon: 'repo', href: '/repositories' },
             user && flavor_menu_entry(true),
+            home_entry,
             user &&
                 !github_connected && {
                     label: 'Reconnect GitHub',
@@ -145,8 +195,42 @@
         <div class="f-bar-row2">{@render sub()}</div>
     {/if}
 </header>
+{#if home_error}
+    <div class="f-notice" role="alert">
+        <Icon name="warn" size={15} />
+        <span>{home_error}</span>
+        <button type="button" onclick={() => (home_error = null)}>Dismiss</button>
+    </div>
+{/if}
 
 <style>
+    .f-notice {
+        position: fixed;
+        left: 50%;
+        bottom: calc(24px + env(safe-area-inset-bottom, 0px));
+        z-index: 80;
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        max-width: min(520px, calc(100vw - 32px));
+        padding: 8px 12px;
+        border-radius: 9px;
+        background: #ffebe9;
+        color: var(--danger);
+        box-shadow: 0 8px 24px #0b0c0e1f;
+        font-size: 13px;
+        font-weight: 600;
+        transform: translateX(-50%);
+    }
+    .f-notice button {
+        flex: none;
+        padding: 0;
+        border: 0;
+        background: none;
+        color: inherit;
+        font-size: 13px;
+        text-decoration: underline;
+    }
     .f-bar-space {
         flex: none;
     }

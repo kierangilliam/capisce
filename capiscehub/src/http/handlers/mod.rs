@@ -1,6 +1,7 @@
 pub mod branch_reads;
 pub mod comments;
 pub mod github_auth;
+pub mod home_pages;
 pub mod mcp;
 pub mod oauth_authorizations;
 pub mod oauth_clients;

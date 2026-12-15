@@ -1,0 +1,8 @@
+# Capisce Hub reads this file to decide how each file is shown as pseudocode.
+# Files no rule matches use the built-in preset for their language (Rust, Go,
+# TypeScript, JavaScript, TSX/JSX, Svelte), so nothing else needs configuring.
+
+# Brainfuck has no built-in preset. This rule hands .bf files to a script in
+# this folder, which turns them into Python-like pseudocode.
+[transforms."**/*.bf"]
+script = "transforms/brainfuck.js"

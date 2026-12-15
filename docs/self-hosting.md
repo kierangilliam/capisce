@@ -155,4 +155,6 @@ claude mcp add --transport http capisce https://<your-hub-host>/api/mcp
 
 Then run `/mcp` in Claude Code and choose to authenticate. A browser opens. Sign in with GitHub if you aren't already, and approve the agent on the consent screen. Claude Code stores the token and refreshes it on its own (access tokens last an hour).
 
+Through the MCP, an agent can render code as pseudocode (`transform_snippet`, `transform_file`), read and answer your review comments (`list_comments`, `reply_to_comment`, `resolve_comment`), and change your preferences (`get_preferences`, `set_preferences`, `pin_repository`). The `hub` skill (`/capisce:hub`) walks through all of this, self-hosting included.
+
 Any MCP client that supports OAuth works the same way: the endpoint answers `401` with a `WWW-Authenticate` header pointing to `/.well-known/oauth-protected-resource`, and the client registers itself at `/api/oauth/register` before sending you to `/oauth/authorize`. Redirect URIs must be `https://`, or `http://` on `localhost`.

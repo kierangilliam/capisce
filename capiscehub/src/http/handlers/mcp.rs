@@ -3,7 +3,7 @@ use laravel::prelude::*;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::http::handlers::repository_blobs;
+use crate::http::handlers::{home_pages, repository_blobs};
 use crate::models::{Comment, Repository, User};
 use crate::services::github_auth::GitHubSession;
 use crate::services::github_cache::{self, CacheScope};
@@ -86,6 +86,33 @@ fn negotiated_version(params: &Value) -> &'static str {
 fn tool_definitions() -> Value {
     json!([
         {
+            "name": "get_preferences",
+            "description": "Read the user's Capisce Hub preferences: `flavor` (the syntax pseudocode is written in: python, typescript or php), `home_path` (the page Capisce Hub opens at `/`; null is the default start page), and `pinned_repositories` (the repositories listed on /repositories, which Alt/Cmd+1–9 open; this list is shared by everyone on this Capisce Hub). Also returns the signed-in GitHub `login`.",
+            "inputSchema": { "type": "object", "properties": {} }
+        },
+        {
+            "name": "set_preferences",
+            "description": "Change the user's Capisce Hub preferences. Pass only what should change. `flavor` is python, typescript or php. `home_path` is `/repositories`, `/<owner>/<name>` (code) or `/<owner>/<name>/pulls` (pull requests); an empty string goes back to the default start page. Returns the preferences after the change.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "flavor": { "type": "string", "enum": ["python", "typescript", "php"] },
+                    "home_path": { "type": "string", "description": "`/repositories`, `/<owner>/<name>`, `/<owner>/<name>/pulls`, or \"\" for the default." }
+                }
+            }
+        },
+        {
+            "name": "pin_repository",
+            "description": "Pin a GitHub repository to /repositories so it is one keystroke away (the first nine open with Alt/Cmd+1–9). The user's GitHub account must be able to see it. Pinning one that is already pinned does nothing. Pinned repositories are shared by everyone on this Capisce Hub.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "repository": { "type": "string", "description": "owner/name" }
+                },
+                "required": ["repository"]
+            }
+        },
+        {
             "name": "list_comments",
             "description": "List the user's private review comments for a repository, including unresolved comments carried over onto main from merged PRs. Each comment has `path` and `line` in the file as of `commit_sha` (`file_url` links to it). Comments left on a pull request carry `pull_number`, `pull_url`, and the PR head `branch`; their `side` is `RIGHT` for a line in the PR's head commit, or `LEFT` for a line the PR deletes (then `commit_sha` is the PR base commit and `path` the file's path there). Replies have `parent_id` set to the comment they answer; `author_kind` is `user` or `agent`.",
             "inputSchema": {
@@ -165,6 +192,9 @@ async fn call_tool(user_id: u64, params: &Value) -> Result<Value, String> {
     let args = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
 
     let payload = match tool_name {
+        "get_preferences" => tool_get_preferences(user_id).await?,
+        "set_preferences" => tool_set_preferences(user_id, &args).await?,
+        "pin_repository" => tool_pin_repository(user_id, &args).await?,
         "list_comments" => tool_list_comments(user_id, &args).await?,
         "reply_to_comment" => tool_reply_to_comment(user_id, &args).await?,
         "resolve_comment" => tool_resolve_comment(user_id, &args).await?,
@@ -176,6 +206,115 @@ async fn call_tool(user_id: u64, params: &Value) -> Result<Value, String> {
     Ok(json!({
         "content": [{ "type": "text", "text": serde_json::to_string_pretty(&payload).unwrap_or_default() }]
     }))
+}
+
+async fn token_user(user_id: u64) -> Result<User, String> {
+    User::find(user_id)
+        .await
+        .map_err(|error| error.to_string())?
+        .ok_or_else(|| "the signed-in user no longer exists".to_string())
+}
+
+async fn preferences_of(user: &User) -> Result<Value, String> {
+    let pinned: Vec<String> = Repository::query()
+        .order_by(Repository::name.asc())
+        .get()
+        .await
+        .map_err(|error| error.to_string())?
+        .iter()
+        .map(Repository::full_name)
+        .collect();
+    Ok(json!({
+        "login": user.github_login,
+        "flavor": Flavor::for_user(Some(user)),
+        "flavor_chosen": user.pseudocode_flavor.is_some(),
+        "home_path": user.home_path,
+        "pinned_repositories": pinned,
+    }))
+}
+
+async fn tool_get_preferences(user_id: u64) -> Result<Value, String> {
+    preferences_of(&token_user(user_id).await?).await
+}
+
+async fn tool_set_preferences(user_id: u64, args: &Value) -> Result<Value, String> {
+    let mut user = token_user(user_id).await?;
+    let flavor = match args.get("flavor").and_then(Value::as_str) {
+        Some(name) => Some(
+            Flavor::from_name(name).ok_or_else(|| format!("unknown flavor {name:?}; use python, typescript or php"))?,
+        ),
+        None => None,
+    };
+    let home_path = match args.get("home_path") {
+        None => None,
+        Some(Value::Null) => Some(None),
+        Some(Value::String(raw)) if raw.trim().is_empty() => Some(None),
+        Some(Value::String(raw)) => Some(Some(home_pages::normalize_home_path(raw).ok_or_else(|| {
+            format!("home_path {raw:?} must be /repositories, /<owner>/<name> or /<owner>/<name>/pulls")
+        })?)),
+        Some(_) => return Err("home_path must be a string".to_string()),
+    };
+    if let Some(flavor) = flavor {
+        update!(user {
+            pseudocode_flavor: Some(flavor.name().to_string())
+        })
+        .await
+        .map_err(|error| error.to_string())?;
+    }
+    if let Some(home_path) = home_path {
+        update!(user { home_path: home_path })
+            .await
+            .map_err(|error| error.to_string())?;
+    }
+    preferences_of(&user).await
+}
+
+async fn tool_pin_repository(user_id: u64, args: &Value) -> Result<Value, String> {
+    let slug = args
+        .get("repository")
+        .and_then(Value::as_str)
+        .ok_or("missing repository")?;
+    let (owner, name) = slug
+        .trim()
+        .split_once('/')
+        .filter(|(owner, name)| !owner.is_empty() && !name.is_empty() && !name.contains('/'))
+        .ok_or("repository must look like owner/name")?;
+    let user = token_user(user_id).await?;
+    let mut session = GitHubSession::from_user(Some(user.clone())).await;
+    let found = session
+        .call(|token| async move { github_cache::get_repository(token.as_deref(), Some(user_id), owner, name).await })
+        .await;
+    let github = match found {
+        Ok(Some(repository)) => repository,
+        Ok(None) | Err(GitHubApiError::Status(404)) => {
+            return Err(format!(
+                "{owner}/{name} was not found on GitHub, or the user's GitHub account can't see it"
+            ));
+        }
+        Err(GitHubApiError::Status(401)) => {
+            return Err("the user's GitHub session expired; ask them to sign in to Capisce Hub again".to_string());
+        }
+        Err(error) => return Err(format!("could not check {owner}/{name} with GitHub: {error}")),
+    };
+    let existing = Repository::query()
+        .filter(Repository::owner.eq(owner) & Repository::name.eq(name))
+        .first()
+        .await
+        .map_err(|error| error.to_string())?;
+    let pinned_now = existing.is_none();
+    if pinned_now {
+        create!(Repository {
+            owner: owner.to_string(),
+            name: name.to_string(),
+            default_branch: github.default_branch,
+        })
+        .await
+        .map_err(|error| error.to_string())?;
+    }
+    let mut payload = preferences_of(&user).await?;
+    payload["pinned"] = json!(format!("{owner}/{name}"));
+    payload["already_pinned"] = json!(!pinned_now);
+    Ok(payload)
 }
 
 async fn tool_list_comments(user_id: u64, args: &Value) -> Result<Value, String> {

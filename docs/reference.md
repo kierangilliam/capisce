@@ -182,9 +182,11 @@ Five skills tell an agent how to work with a map:
 - **show-me**: this shows what you are talking about as a picture, using the pseudo-code where it covers the topic.
 - **visual-pr**: this writes a pull request's description, with the changed pseudo-code as pictures.
 
+A sixth, **hub**, is for Capisce Hub, the web app that shows pull requests as pseudocode. It asks whether to use the hosted instance or self-host, then connects the Capisce Hub MCP. It sets the reader's preferences through that MCP. It also opens a branch with a CLAUDE.md line for pull request links and an example transform (Brainfuck shown as Python).
+
 The glossary is the map's terms: the words of the business, each said once in plain words.
 
-Each skill is one file, `skills/<name>/SKILL.md`. `visual-pr` also has a `references` folder beside its file, with the template it writes from. `node bin/capisce.mjs skill <name>` prints one, for any agent.
+Each skill is one file, `skills/<name>/SKILL.md`. `visual-pr` also has a `references` folder beside its file, with the template it writes from, and `hub` has one with the example transform it copies. `node bin/capisce.mjs skill <name>` prints one, for any agent.
 
 ### Install the skills
 
@@ -195,7 +197,7 @@ Each skill is one file, `skills/<name>/SKILL.md`. `visual-pr` also has a `refere
 /plugin install capisce@capisce
 ```
 
-The skills then appear as `/capisce:setup`, `/capisce:update`, `/capisce:address-comments`, `/capisce:show-me` and `/capisce:visual-pr`. To try the plugin from a clone without installing it, start Claude Code with `claude --plugin-dir /path/to/capisce`.
+The skills then appear as `/capisce:setup`, `/capisce:update`, `/capisce:address-comments`, `/capisce:show-me`, `/capisce:visual-pr` and `/capisce:hub`. To try the plugin from a clone without installing it, start Claude Code with `claude --plugin-dir /path/to/capisce`.
 
 **With the skills CLI**, for other agents:
 

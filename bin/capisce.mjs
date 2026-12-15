@@ -14,7 +14,7 @@
 //                                                                                  the same for every symbol that changed
 //   without --base, changes and show --changed compare with where the branch left the default branch
 //   --theme light|dark picks the colours of an svg
-// capisce skill <name>                                                             print a skill: setup, update, address-comments, show-me or visual-pr
+// capisce skill <name>                                                             print a skill: setup, update, address-comments, show-me, visual-pr or hub
 // Every command reads capisce.config.mjs from --root <folder>, or from the current folder.
 // The map (program files, domains, stamps) is committed in .capisce in the root, unless the config names other paths.
 // The built page, comments, notes and timings are local files in that same folder, which capisce tells git to
@@ -256,7 +256,7 @@ async function run() {
   if (command === "skill") {
     const path = join(home, "skills", FORMER_SKILL_NAMES[target] ?? target ?? "", "SKILL.md");
     if (!existsSync(path)) {
-      throw new Error(`No skill named "${target}". The skills are: setup, update, address-comments, show-me, visual-pr.`);
+      throw new Error(`No skill named "${target}". The skills are: setup, update, address-comments, show-me, visual-pr, hub.`);
     }
     console.log(readFileSync(path, "utf8"));
     return;

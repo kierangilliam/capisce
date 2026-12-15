@@ -336,3 +336,42 @@ fn reused_preset_sandbox_stays_isolated_across_calls_and_recovers_after_errors()
     let after_err = text_of(&preset(json!({ "flavor": "python" })), SOURCE);
     assert_eq!(after_err, py_again);
 }
+
+/// The example a new user's first branch gets from the Capisce Hub skill (`skills/hub`).
+const BRAINFUCK_SCRIPT: &str = include_str!("../../skills/hub/references/example/.capisce/hub/transforms/brainfuck.js");
+const BRAINFUCK_HELLO: &str = include_str!("../../skills/hub/references/example/.capisce/hub/examples/hello.bf");
+
+fn brainfuck(flavor: &str) -> Vec<(String, u32)> {
+    let spec = TransformSpec {
+        script: Some(BRAINFUCK_SCRIPT),
+        options: json!({ "flavor": flavor }).as_object().cloned().unwrap(),
+        ..TransformSpec::default()
+    };
+    run_transform(BRAINFUCK_HELLO, ".capisce/hub/examples/hello.bf", &spec)
+        .expect("the example transform should render a file with no grammar")
+        .rendered
+        .expect("the example transform returns lines")
+        .lines
+        .into_iter()
+        .map(|line| (line.text, line.source_line))
+        .collect()
+}
+
+#[test]
+fn the_skill_example_renders_brainfuck_as_pseudocode_mapped_to_its_lines() {
+    let lines = brainfuck("python");
+    let text: Vec<&str> = lines.iter().map(|(text, _)| text.as_str()).collect();
+    assert_eq!(text[0], "tape = [0] * 30000");
+    assert!(text.contains(&"# Set cell 0 to 8; it counts the outer loop"));
+    assert!(text.contains(&"tape[p] += 8"));
+    assert!(text.contains(&"while tape[p]:"));
+    assert!(text.contains(&"        p += 1"));
+    assert!(text.contains(&"print(chr(tape[p]), end=\"\")"));
+    let source_line_of = |wanted: &str| lines.iter().find(|(text, _)| text == wanted).map(|(_, line)| *line);
+    assert_eq!(source_line_of("tape[p] += 8"), Some(5));
+    assert_eq!(source_line_of("# Print H"), Some(19));
+
+    let php = brainfuck("php");
+    assert!(php.iter().any(|(text, _)| text == "while ($tape[$p]) {"));
+    assert!(php.iter().any(|(text, _)| text == "echo chr($tape[$p]);"));
+}

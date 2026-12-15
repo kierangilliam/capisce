@@ -71,6 +71,7 @@ npx skills add kierangilliam/capisce
 - `/capisce:address-comments` An agent will pull your comments and address them, either replying to your comment or making a change to your codebase.
 - `/capisce:show-me` This shows what you are talking about as a picture, using the pseudo-code where it covers the topic.
 - `/capisce:visual-pr` This writes a pull request’s description, with the changed pseudo-code as pictures.
+- `/capisce:hub` This sets you up with [Capisce Hub](https://hub.capisce.software), which shows pull requests as pseudocode. It asks whether you want the hosted instance or to self-host, connects its MCP, sets your preferences, and opens a branch with an example transform.
 
 **Examples**
 

@@ -41,6 +41,22 @@
         router.visit(`/${slug}`);
     }
 
+    const SETUP_PROMPT =
+        'Set me up with Capisce Hub using the capisce:hub skill from github.com/kierangilliam/capisce. Install the capisce skills to my local skills directory first.';
+    let copy_label = $state<'Copy' | 'Copied' | 'Couldn’t copy'>('Copy');
+    let copy_reset: ReturnType<typeof setTimeout> | undefined;
+
+    async function copy_setup_prompt() {
+        try {
+            await navigator.clipboard.writeText(SETUP_PROMPT);
+            copy_label = 'Copied';
+        } catch {
+            copy_label = 'Couldn’t copy';
+        }
+        clearTimeout(copy_reset);
+        copy_reset = setTimeout(() => (copy_label = 'Copy'), 1600);
+    }
+
     function toggle_demo_file(index: number) {
         demo_files = demo_files.map((file, current) => {
             if (current !== index || file.auto) return file;
@@ -101,6 +117,25 @@
                 <a use:inertia href="/kierangilliam/capisce">kierangilliam/capisce</a>
             </div>
         </form>
+
+        <div class="setup-prompt">
+            <span class="panel-label">Set it up with your agent</span>
+            <button
+                type="button"
+                class="setup-prompt-copy"
+                class:copied={copy_label !== 'Copy'}
+                title="Copy to clipboard"
+                aria-label="Copy the setup prompt"
+                onclick={() => void copy_setup_prompt()}
+            >
+                <code>{SETUP_PROMPT}</code>
+                <span class="copy-label" aria-live="polite">{copy_label}</span>
+            </button>
+            <p class="setup-prompt-note">
+                Paste it into Claude Code or another coding agent. It connects the MCP, sets your preferences, and
+                walks you through self-hosting if you'd rather run your own.
+            </p>
+        </div>
 
         <p class="section-heading"><strong>Drop into any repository</strong></p>
         <p>
@@ -420,6 +455,59 @@
         padding: 0 12px 8px;
         color: var(--danger);
         font: 12px var(--sans);
+    }
+    .setup-prompt {
+        margin: -12px 0 36px;
+        border: 1px solid var(--rule);
+        background: var(--paper);
+    }
+    .setup-prompt-copy {
+        position: relative;
+        display: block;
+        width: 100%;
+        padding: 12px 84px 12px 12px;
+        border: none;
+        border-bottom: 1px solid var(--rule);
+        background: var(--code-bg);
+        text-align: left;
+        cursor: pointer;
+        transition: box-shadow 0.15s;
+    }
+    .setup-prompt-copy:hover,
+    .setup-prompt-copy:focus-visible {
+        box-shadow: inset 0 0 0 1px var(--hub-accent);
+        outline: none;
+    }
+    .setup-prompt-copy code {
+        display: block;
+        color: var(--ink);
+        font: 13px/1.55 var(--mono);
+        white-space: pre-wrap;
+    }
+    .copy-label {
+        position: absolute;
+        top: 50%;
+        right: 12px;
+        transform: translateY(-50%);
+        padding: 1px 7px;
+        border: 1px solid var(--rule);
+        border-radius: 2px;
+        background: var(--paper);
+        color: var(--hub-muted);
+        font: 500 10.5px/1.5 var(--mono);
+        letter-spacing: 0.08em;
+        text-transform: uppercase;
+    }
+    .setup-prompt-copy:hover .copy-label,
+    .setup-prompt-copy.copied .copy-label {
+        color: var(--hub-accent);
+        border-color: var(--hub-accent);
+    }
+    .document .setup-prompt-note {
+        margin: 0;
+        padding: 8px 12px;
+        color: var(--hub-muted);
+        font: 12px/1.5 var(--sans);
     }
     .examples {
         padding: 8px 12px;

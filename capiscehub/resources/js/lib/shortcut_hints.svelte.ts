@@ -1,4 +1,4 @@
-import { detect_mac, format_shortcut, is_hint_modifier_key } from './shortcuts';
+import { detect_browser_env, detect_mac, format_shortcut, is_hint_modifier_key, resolve_combo } from './shortcuts';
 
 // Hints appear after the modifier is held briefly on its own, so quick chords like
 // Cmd+P don't flash badges across the page.
@@ -6,6 +6,7 @@ const SHOW_DELAY_MS = 250;
 
 const hint_state = $state({ visible: false });
 const mac = detect_mac();
+const browser_env = detect_browser_env();
 let subscribers = 0;
 let show_timer: ReturnType<typeof setTimeout> | undefined;
 
@@ -64,6 +65,7 @@ export function use_shortcut_hints(): { readonly visible: boolean } {
     };
 }
 
+/** Formats a combo for this platform; a `safe` modifier becomes Cmd/Ctrl or Alt for this browser. */
 export function shortcut_label(combo: string): string {
-    return format_shortcut(combo, mac);
+    return format_shortcut(resolve_combo(combo, browser_env), mac);
 }

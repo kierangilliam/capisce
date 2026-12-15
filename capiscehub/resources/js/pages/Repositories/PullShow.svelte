@@ -1270,7 +1270,7 @@
             { label: 'Open on GitHub', icon: 'ext', href: pull.html_url, external: true },
             !compact &&
                 pull.state === 'open' &&
-                !pull.merged && { label: shown_stack && shown_stack.position > 1 ? 'Merge stack…' : 'Merge…', icon: 'check', hint: shortcut_label('alt+m'), run: () => merge_button?.press_shortcut() },
+                !pull.merged && { label: shown_stack && shown_stack.position > 1 ? 'Merge stack…' : 'Merge…', icon: 'check', hint: shortcut_label('safe+m'), run: () => merge_button?.press_shortcut() },
             { label: 'All pull requests', icon: 'list', href: pulls_href },
             !compact && { label: 'Keyboard shortcuts', icon: 'kbd', hint: shortcut_label('mod+/'), run: () => overlays?.open_shortcuts() },
             can_change_state && { kind: 'sep' },
@@ -2321,14 +2321,14 @@
                             {#if !is_overview && flagged[path]}<span class="tab-flag" title="Flagged">⚑</span>{/if}
                             {#if !is_overview && viewed[path]}<span class="tab-viewed" title="Viewed">✓</span>{/if}
                             {#if !is_overview && tab_state.active === path}
-                                <ShortcutHint combo="alt+w" placement="inline" />
+                                <ShortcutHint combo="safe+w" placement="inline" />
                             {/if}
                             {#if !is_overview}
                                 <button
                                     type="button"
                                     class="tab-close"
                                     aria-label="Close {label.name}"
-                                    title="Close ({shortcut_label('mod+w')} in an app window, {shortcut_label('alt+w')} in a browser tab)"
+                                    title="Close ({shortcut_label('safe+w')})"
                                     onclick={(event) => {
                                         event.stopPropagation();
                                         tab_state = close_tab(tab_state, path);

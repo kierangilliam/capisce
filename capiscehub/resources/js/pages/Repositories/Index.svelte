@@ -160,11 +160,11 @@
                                 use:inertia={{ prefetch: 'hover' }}
                                 href={repo_href(repo)}
                                 class="row-main"
-                                title={slot ? `Open (${shortcut_label(`alt+${slot}`)})` : undefined}
+                                title={slot ? `Open (${shortcut_label(`safe+${slot}`)})` : undefined}
                             >
                                 <span class="name-anchor">
                                     <strong>{repo.owner}/{repo.name}</strong>
-                                    {#if slot}<ShortcutHint combo="alt+{slot}" />{/if}
+                                    {#if slot}<ShortcutHint combo="safe+{slot}" />{/if}
                                 </span>
                                 <span class="branch">{repo.default_branch}</span>
                             </a>
@@ -185,9 +185,9 @@
                 {@const last = Math.min(repositories.length, 9)}
                 <p class="hint">
                     {#if last === 1}
-                        <kbd>{shortcut_label('alt+1')}</kbd> opens this repository.
+                        <kbd>{shortcut_label('safe+1')}</kbd> opens this repository.
                     {:else}
-                        <kbd>{shortcut_label('alt+1')}</kbd>–<kbd>{shortcut_label(`alt+${last}`)}</kbd> open the first {last} repositories.
+                        <kbd>{shortcut_label('safe+1')}</kbd>–<kbd>{shortcut_label(`safe+${last}`)}</kbd> open the first {last} repositories.
                     {/if}
                 </p>
             {/if}

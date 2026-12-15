@@ -548,12 +548,12 @@
                 >
                     <span>{label.name}</span>
                     {#if label.folder}<span class="tab-folder">{label.folder}</span>{/if}
-                    {#if tab_state.active === path}<ShortcutHint combo="alt+w" placement="inline" />{/if}
+                    {#if tab_state.active === path}<ShortcutHint combo="safe+w" placement="inline" />{/if}
                     <button
                         type="button"
                         class="tab-close"
                         aria-label="Close {label.name}"
-                        title="Close ({shortcut_label('mod+w')} in an app window, {shortcut_label('alt+w')} in a browser tab)"
+                        title="Close ({shortcut_label('safe+w')})"
                         onclick={(event) => {
                             event.stopPropagation();
                             handle_close_tab(path);

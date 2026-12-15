@@ -1,10 +1,12 @@
 import { describe, expect, it } from 'vite-plus/test';
 import {
+    browser_safe_modifier,
     format_shortcut,
     is_hint_modifier_key,
     is_text_entry,
     match_browser_safe_digit,
     matches_browser_safe_letter,
+    resolve_combo,
 } from './shortcuts';
 
 describe('format_shortcut', () => {
@@ -39,7 +41,16 @@ describe('is_hint_modifier_key', () => {
     });
 });
 
-const key_event = (overrides: Partial<{ key: string; code: string; metaKey: boolean; ctrlKey: boolean; altKey: boolean; shiftKey: boolean }> = {}) => ({
+const key_event = (
+    overrides: Partial<{
+        key: string;
+        code: string;
+        metaKey: boolean;
+        ctrlKey: boolean;
+        altKey: boolean;
+        shiftKey: boolean;
+    }> = {},
+) => ({
     key: '',
     code: '',
     metaKey: false,
@@ -51,8 +62,12 @@ const key_event = (overrides: Partial<{ key: string; code: string; metaKey: bool
 
 describe('matches_browser_safe_letter', () => {
     it('matches Mod+<letter> and Alt+<physical key>', () => {
-        expect(matches_browser_safe_letter(key_event({ key: 'm', code: 'KeyM', metaKey: true }), 'm', false)).toBe(true);
-        expect(matches_browser_safe_letter(key_event({ key: 'm', code: 'KeyM', ctrlKey: true }), 'm', false)).toBe(true);
+        expect(matches_browser_safe_letter(key_event({ key: 'm', code: 'KeyM', metaKey: true }), 'm', false)).toBe(
+            true,
+        );
+        expect(matches_browser_safe_letter(key_event({ key: 'm', code: 'KeyM', ctrlKey: true }), 'm', false)).toBe(
+            true,
+        );
         // Option+M on macOS produces `µ` as `key` while keeping `KeyM` as `code`.
         expect(matches_browser_safe_letter(key_event({ key: 'µ', code: 'KeyM', altKey: true }), 'm', false)).toBe(true);
         expect(matches_browser_safe_letter(key_event({ key: '∑', code: 'KeyW', altKey: true }), 'w', false)).toBe(true);
@@ -60,8 +75,16 @@ describe('matches_browser_safe_letter', () => {
 
     it('does not hijack Alt+<letter> while typing or with extra modifiers', () => {
         expect(matches_browser_safe_letter(key_event({ key: 'µ', code: 'KeyM', altKey: true }), 'm', true)).toBe(false);
-        expect(matches_browser_safe_letter(key_event({ key: 'm', code: 'KeyM', metaKey: true, altKey: true }), 'm', false)).toBe(false);
-        expect(matches_browser_safe_letter(key_event({ key: 'M', code: 'KeyM', altKey: true, shiftKey: true }), 'm', false)).toBe(false);
+        expect(
+            matches_browser_safe_letter(key_event({ key: 'm', code: 'KeyM', metaKey: true, altKey: true }), 'm', false),
+        ).toBe(false);
+        expect(
+            matches_browser_safe_letter(
+                key_event({ key: 'M', code: 'KeyM', altKey: true, shiftKey: true }),
+                'm',
+                false,
+            ),
+        ).toBe(false);
         expect(matches_browser_safe_letter(key_event({ key: 'm', code: 'KeyM' }), 'm', false)).toBe(false);
     });
 });
@@ -79,8 +102,12 @@ describe('match_browser_safe_digit', () => {
         expect(match_browser_safe_digit(key_event({ key: '1', code: 'Digit1' }), false)).toBeNull();
         expect(match_browser_safe_digit(key_event({ key: '¡', code: 'Digit1', altKey: true }), true)).toBeNull();
         expect(match_browser_safe_digit(key_event({ key: '0', code: 'Digit0', altKey: true }), false)).toBeNull();
-        expect(match_browser_safe_digit(key_event({ key: '1', code: 'Digit1', metaKey: true, altKey: true }), false)).toBeNull();
-        expect(match_browser_safe_digit(key_event({ key: '!', code: 'Digit1', altKey: true, shiftKey: true }), false)).toBeNull();
+        expect(
+            match_browser_safe_digit(key_event({ key: '1', code: 'Digit1', metaKey: true, altKey: true }), false),
+        ).toBeNull();
+        expect(
+            match_browser_safe_digit(key_event({ key: '!', code: 'Digit1', altKey: true, shiftKey: true }), false),
+        ).toBeNull();
     });
 });
 
@@ -98,5 +125,34 @@ describe('is_text_entry', () => {
         expect(is_text_entry('INPUT', 'Radio', false)).toBe(false);
         expect(is_text_entry('BUTTON', null, false)).toBe(false);
         expect(is_text_entry('DIV', null, false)).toBe(false);
+    });
+});
+
+describe('browser_safe_modifier', () => {
+    const chrome = { safari: false, standalone: false };
+    const safari = { safari: true, standalone: false };
+    const app = { safari: false, standalone: true };
+
+    it('uses Cmd/Ctrl for digits and M outside Safari, Alt in Safari', () => {
+        expect(browser_safe_modifier('1', chrome)).toBe('mod');
+        expect(browser_safe_modifier('m', chrome)).toBe('mod');
+        expect(browser_safe_modifier('1', safari)).toBe('alt');
+        expect(browser_safe_modifier('m', safari)).toBe('alt');
+        expect(browser_safe_modifier('m', { safari: true, standalone: true })).toBe('alt');
+    });
+
+    it('uses Cmd/Ctrl for W only in an installed-app window', () => {
+        expect(browser_safe_modifier('w', chrome)).toBe('alt');
+        expect(browser_safe_modifier('w', safari)).toBe('alt');
+        expect(browser_safe_modifier('w', app)).toBe('mod');
+    });
+
+    it('resolves the safe part of a combo and leaves others alone', () => {
+        expect(resolve_combo('safe+1', chrome)).toBe('mod+1');
+        expect(resolve_combo('safe+1', safari)).toBe('alt+1');
+        expect(resolve_combo('safe+w', chrome)).toBe('alt+w');
+        expect(resolve_combo('mod+k', safari)).toBe('mod+k');
+        expect(format_shortcut(resolve_combo('safe+1', chrome), true)).toBe('⌘1');
+        expect(format_shortcut(resolve_combo('safe+1', safari), true)).toBe('⌥1');
     });
 });

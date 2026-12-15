@@ -397,7 +397,7 @@
                                                     </svg>
                                                     {row.pulls.length}
                                                 </span>
-                                                {#if slot}<ShortcutHint combo="alt+{slot}" />{/if}
+                                                {#if slot}<ShortcutHint combo="safe+{slot}" />{/if}
                                             </span>
                                             <span class="pr-title">{row.pulls[0].title}</span>
                                             <span class="pr-spacer"></span>
@@ -456,13 +456,13 @@
     <div class="pr-main">
         <span class="badge-anchor">
             <span class="state-badge {badge.toLowerCase()}">{badge}</span>
-            {#if slot}<ShortcutHint combo="alt+{slot}" />{/if}
+            {#if slot}<ShortcutHint combo="safe+{slot}" />{/if}
         </span>
         <a
             use:inertia={{ prefetch: 'hover' }}
             href={pull_href(pull.number)}
             class="pr-title"
-            title={slot ? `Open (${shortcut_label(`alt+${slot}`)})` : undefined}
+            title={slot ? `Open (${shortcut_label(`safe+${slot}`)})` : undefined}
         >
             {pull.title}
         </a>

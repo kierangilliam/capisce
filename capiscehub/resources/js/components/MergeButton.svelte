@@ -59,7 +59,7 @@
     let button_title = $derived.by(() => {
         if (disabled_reason) return disabled_reason;
         if (pull.mergeable_state === 'blocked') return 'Branch protection may block this merge';
-        return `${METHOD_LABELS[method]} into ${pull.base_ref} (${shortcut_label('alt+m')}, twice)`;
+        return `${METHOD_LABELS[method]} into ${pull.base_ref} (${shortcut_label('safe+m')}, twice)`;
     });
 
     function choose_method(next: MergeMethod): void {
@@ -179,7 +179,7 @@
         {:else}
             Merge <Icon name="down" size={15} />
         {/if}
-        {#if !confirming}<ShortcutHint combo="alt+m" placement="bottom" />{/if}
+        {#if !confirming}<ShortcutHint combo="safe+m" placement="bottom" />{/if}
     </button>
     <Popover {anchor} bind:open={confirming} label="Merge pull request">
         <div class="mp">
@@ -225,7 +225,7 @@
                         {elapsed < 3 ? `Merging into ${pull.base_ref}…` : `Still merging… ${elapsed}s`}
                     {:else}
                         {METHOD_LABELS[method]}
-                        <kbd class="mp-kbd">{shortcut_label('alt+m')}</kbd>
+                        <kbd class="mp-kbd">{shortcut_label('safe+m')}</kbd>
                     {/if}
                 </button>
             </div>
@@ -235,7 +235,7 @@
                 {:else if checking}
                     <Spinner size={10} /> Checking GitHub for changes…
                 {:else}
-                    Checked against GitHub just now. Press {shortcut_label('alt+m')} again to merge.
+                    Checked against GitHub just now. Press {shortcut_label('safe+m')} again to merge.
                 {/if}
             </p>
         </div>

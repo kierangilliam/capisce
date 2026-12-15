@@ -1,5 +1,39 @@
-// Shortcut combos are written as `mod+o`, `alt+w`, `shift+j`, `1`, `mod+.`.
-// `mod` is Cmd on macOS and Ctrl elsewhere.
+// Shortcut combos are written as `mod+o`, `alt+w`, `shift+j`, `1`, `mod+.`, `safe+1`.
+// `mod` is Cmd on macOS and Ctrl elsewhere. `safe` is whichever of `mod` or `alt` reaches the
+// page in the current browser for that key (see `browser_safe_modifier`).
+
+export type BrowserEnv = { safari: boolean; standalone: boolean };
+
+export function detect_browser_env(): BrowserEnv {
+    if (typeof navigator === 'undefined') return { safari: false, standalone: false };
+    const ua = navigator.userAgent;
+    const safari = /Safari\//.test(ua) && !/Chrome|Chromium|CriOS|FxiOS|EdgiOS|Edg\/|OPR\/|Firefox/.test(ua);
+    const standalone =
+        typeof window !== 'undefined' &&
+        typeof window.matchMedia === 'function' &&
+        (window.matchMedia('(display-mode: standalone)').matches ||
+            window.matchMedia('(display-mode: window-controls-overlay)').matches);
+    return { safari, standalone };
+}
+
+/**
+ * The modifier to show for a browser-safe shortcut. Every browser keeps Cmd/Ctrl+W in a normal
+ * tab; Safari also keeps Cmd+M and Cmd+1..9. Installed-app windows pass them through, except
+ * Safari's, which we don't rely on. Both modifiers are always accepted; this only picks the label.
+ */
+export function browser_safe_modifier(key: string, env: BrowserEnv): 'mod' | 'alt' {
+    if (key.toLowerCase() === 'w') return env.standalone ? 'mod' : 'alt';
+    return env.safari ? 'alt' : 'mod';
+}
+
+/** Replaces a `safe` part in a combo with `mod` or `alt` for this browser. */
+export function resolve_combo(combo: string, env: BrowserEnv): string {
+    const parts = combo.split('+');
+    if (!parts.includes('safe')) return combo;
+    const key = parts[parts.length - 1] ?? '';
+    const modifier = browser_safe_modifier(key, env);
+    return parts.map((part) => (part === 'safe' ? modifier : part)).join('+');
+}
 
 export function detect_mac(): boolean {
     if (typeof navigator === 'undefined') return false;
@@ -31,11 +65,7 @@ type ShortcutKeyEvent = Pick<KeyboardEvent, 'key' | 'code' | 'metaKey' | 'ctrlKe
  * (where the browser passes it through, e.g. installed-app windows) or Alt+<physical letter>
  * when not typing (matched by `code`, since Option+letter produces a character on macOS).
  */
-export function matches_browser_safe_letter(
-    event: ShortcutKeyEvent,
-    letter: string,
-    typing: boolean,
-): boolean {
+export function matches_browser_safe_letter(event: ShortcutKeyEvent, letter: string, typing: boolean): boolean {
     if (event.shiftKey) return false;
     const mod = event.metaKey || event.ctrlKey;
     const lower = letter.toLowerCase();

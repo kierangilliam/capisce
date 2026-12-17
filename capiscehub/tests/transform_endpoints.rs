@@ -78,7 +78,7 @@ async fn blob_endpoint_returns_structured_pseudocode_for_rust_files(app: Applica
     assert_eq!(body["transformed"], Value::Null);
     assert_eq!(body["transform_error"], Value::Null);
     let text = rendered_text(&body);
-    assert!(text.starts_with("pub def add(left: int, right: int) -> int:"), "{text}");
+    assert!(text.starts_with("pub fn add(left: int, right: int) -> int:"), "{text}");
     assert!(text.contains("return left + right"), "{text}");
     assert_eq!(body["rendered"]["lines"][0]["source_line"].as_u64(), Some(1));
     assert_eq!(body["rendered"]["items"][0]["name"].as_str(), Some("add"));
@@ -115,7 +115,7 @@ async fn blob_endpoint_renders_the_requested_flavor(app: Application) {
 
     // The same file in another flavor is cached separately.
     let python = rendered_text(&fetch_blob(&app).await);
-    assert!(python.starts_with("pub def add("), "{python}");
+    assert!(python.starts_with("pub fn add("), "{python}");
 }
 
 #[laravel::test]
@@ -150,7 +150,7 @@ options = { parameter_types = false }
     .await;
 
     let text = rendered_text(&fetch_blob(&app).await);
-    assert!(text.starts_with("pub def add(left, right) -> int:"), "{text}");
+    assert!(text.starts_with("pub fn add(left, right) -> int:"), "{text}");
 }
 
 #[laravel::test]
@@ -247,7 +247,7 @@ async fn transform_results_are_cached_by_content_and_transform(app: Application)
         transforms::key_for_result(SOURCE, "lib.rs", &with_options, false)
     );
     let rendered = transforms::render_cached(SOURCE, "lib.rs", &with_options).await;
-    assert!(rendered.rendered.unwrap().text().starts_with("pub def add(left, right)"));
+    assert!(rendered.rendered.unwrap().text().starts_with("pub fn add(left, right)"));
 }
 
 async fn mcp_call(app: &Application, tool: &str, arguments: Value) -> Value {
@@ -356,7 +356,7 @@ async fn mcp_transform_snippet_applies_repository_configuration(app: Application
 
     assert_eq!(
         payload["pseudocode"].as_str(),
-        Some("def double(value) -> int:\n    return value * 2")
+        Some("fn double(value) -> int:\n    return value * 2")
     );
 }
 
@@ -373,7 +373,7 @@ async fn mcp_transform_file_returns_the_cached_rendering(app: Application) {
 
     let pseudocode = payload["pseudocode"].as_str().unwrap();
     assert!(
-        pseudocode.starts_with("pub def add(left: int, right: int) -> int:"),
+        pseudocode.starts_with("pub fn add(left: int, right: int) -> int:"),
         "{pseudocode}"
     );
     assert_eq!(payload["line_map"][0].as_u64(), Some(1));

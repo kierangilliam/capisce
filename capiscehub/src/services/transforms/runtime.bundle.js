@@ -875,8 +875,9 @@
 			if (items.length === 1 && only !== void 0) return concat("(", only, ",)");
 			return bracketed("(", items, ")");
 		},
-		dict: (entries, spread = []) => bracketed("{", [...spread.map((value) => concat("**", value)), ...entries.map(([key, value]) => concat(key, ": ", value))], "}"),
+		dict: (entries, spread = []) => bracketed("{", [...spread.map((value) => concat("**", value)), ...entries.map(([key, value]) => dict_entry(key, value))], "}"),
 		spread: (value) => concat("*", value),
+		collection: (kind, items) => concat(kind === "set" ? "set(" : "dict(", items, ")"),
 		slice: (object, start, end) => concat(object, "[", start ?? "", ":", end ?? "", "]"),
 		comprehension: ({ value, parameter, source, test }) => {
 			const condition = test ? concat(line, "if ", wrap(test, 2)) : "";
@@ -941,7 +942,7 @@
 		assert: (test, message) => concat("assert ", test, message ? concat(", ", message) : ""),
 		decorator: (name, args) => concat("@", name, args ? argument_list(args) : ""),
 		defer: (body) => concat("defer ", body),
-		function_header: (shape) => group(shape.visibility ? `${shape.visibility} ` : "", shape.is_async ? "async def " : "def ", shape.name, shape.generics?.length ? concat("[", join(", ", shape.generics), "]") : "", bracketed("(", shape.params, ")"), shape.returns ? concat(" -> ", shape.returns) : ""),
+		function_header: (shape) => group(shape.visibility ? `${shape.visibility} ` : "", shape.is_async ? "async " : "", shape.keyword ?? "def", " ", shape.name, shape.generics?.length ? concat("[", join(", ", shape.generics), "]") : "", bracketed("(", shape.params, ")"), shape.returns ? concat(" -> ", shape.returns) : ""),
 		function: (shape, body) => {
 			const header = python.function_header(shape);
 			if (body === null) return concat(header, ": ...");
@@ -1073,8 +1074,9 @@
 		list: (items) => bracketed("[", items, "]"),
 		repeat: (item, count) => atom(concat("Array(", count.doc, ").fill(", item, ")")),
 		tuple: (items) => bracketed("[", items, "]"),
-		dict: (entries, spread = []) => object_literal([...spread.map((value) => concat("...", value)), ...entries.map(([key, value]) => concat(key, ": ", value))]),
+		dict: (entries, spread = []) => object_literal([...spread.map((value) => concat("...", value)), ...entries.map(([key, value]) => dict_entry(key, value))]),
 		spread: (value) => concat("...", value),
+		collection: (kind, items) => concat(kind === "set" ? "new Set(" : "new Map(", items, ")"),
 		slice: (object, start, end) => {
 			return concat(object, ".slice(", join(", ", end ? [start ?? "0", end] : start ? [start] : []), ")");
 		},
@@ -1185,6 +1187,10 @@
 	function arrow(parameter, body) {
 		return concat(flat_text(parameter).startsWith("(") ? parameter : concat("(", parameter, ")"), " => ", body);
 	}
+	/** `key: value`, or just `key` when the value is a local of the same name (`{**user, headers}`). */
+	function dict_entry(key, value) {
+		return typeof key === "string" && key === value ? key : concat(key, ": ", value);
+	}
 	function object_literal(entries) {
 		if (entries.length === 0) return "{}";
 		return group("{", indent(line, join(concat(",", line), entries)), line, "}");
@@ -1286,6 +1292,7 @@
 		tuple: (items) => bracketed("[", items, "]"),
 		dict: (entries, spread = []) => bracketed("[", [...spread.map((value) => concat("...", value)), ...entries.map(([key, value]) => concat(key, " => ", value))], "]"),
 		spread: (value) => concat("...", value),
+		collection: (kind, items) => kind === "set" ? concat("array_unique(", items, ")") : items,
 		slice: (object, start, end) => {
 			const offset = start ?? "0";
 			if (!end) return concat("array_slice(", object, ", ", offset, ")");
@@ -2465,6 +2472,7 @@
 		const name = field_text$2(node, "name");
 		const params = parameters_doc$1(node.childForFieldName("parameters"));
 		const shape = {
+			keyword: "func",
 			name,
 			params: is_method && F.self_param ? [F.self_param, ...params] : params,
 			returns: returns_doc(result_types(node.childForFieldName("result"))),
@@ -2597,6 +2605,7 @@
 		} else if (element.type === "method_elem") {
 			const params = parameters_doc$1(element.childForFieldName("parameters"));
 			const shape = {
+				keyword: "func",
 				name: field_text$2(element, "name"),
 				params: F.self_param ? [F.self_param, ...params] : params,
 				returns: returns_doc(result_types(element.childForFieldName("result"))),
@@ -3188,6 +3197,19 @@
 			default: return node.text.replaceAll("::", F.module_separator);
 		}
 	}
+	/**
+	* Whether a type keeps something a plain list would lose: a set drops duplicates, a map keys its
+	* entries. `Result<HashSet<_>, _>` and `Option<...>` look through to the collection.
+	*/
+	function collection_kind(node) {
+		if (node?.type !== "generic_type" && node?.type !== "type_identifier" && node?.type !== "scoped_type_identifier") return void 0;
+		const name = path_segments(node.type === "generic_type" ? node.childForFieldName("type") : node).at(-1) ?? "";
+		if (SET_TYPES$1.has(name)) return "set";
+		if (DICT_TYPES$1.has(name)) return "map";
+		if (name !== "Option" && !TRANSPARENT_TYPES$1.has(name)) return void 0;
+		const first = node.childForFieldName("type_arguments")?.namedChildren.find((arg) => arg.type !== "lifetime");
+		return collection_kind(first);
+	}
 	function generic_type_doc$1(node) {
 		const base = node.childForFieldName("type");
 		const name = path_segments(base).at(-1) ?? "";
@@ -3665,6 +3687,7 @@
 		const owner = node.parent?.parent?.type;
 		const is_method = node.parent?.type === "declaration_list" && (owner === "impl_item" || owner === "trait_item");
 		const shape = {
+			keyword: "fn",
 			name: field_text$1(node, "name"),
 			params: parameters,
 			returns: return_type ? type_doc$1(return_type) : null,
@@ -4280,8 +4303,10 @@
 			if (mapped) return mapped;
 		}
 		if (method === "collect" && args.length === 0) {
-			const comprehension = comprehension_expression$1(receiver);
-			if (comprehension) return comprehension;
+			const items = comprehension_expression$1(receiver) ?? expression$1(receiver);
+			const target = node.childForFieldName("function")?.childForFieldName("type_arguments")?.namedChildren[0];
+			const kind = collection_kind(target);
+			return kind ? atom(F.collection(kind, items.doc)) : items;
 		}
 		if ((method === "any" || method === "all") && first) {
 			const closure = single_parameter_closure(first);
@@ -4292,15 +4317,15 @@
 				test: null
 			});
 		}
-		const method_generics = method === "collect" ? "" : generics;
-		const link = concat(F.member, method, method_generics, arguments_doc$1(args));
+		const link = concat(F.member, method, generics, arguments_doc$1(args));
 		return chained(receiver, expression$1(receiver), link, true);
 	}
 	function is_iterated(node) {
 		const parent = node.parent;
 		if (!parent) return false;
 		if (parent.type === "for_expression") return true;
-		return parent.type === "field_expression" && parent.parent?.type === "call_expression";
+		if (parent.type !== "field_expression") return false;
+		return (parent.parent?.type === "generic_function" ? parent.parent.parent : parent.parent)?.type === "call_expression";
 	}
 	function argument_doc(arg) {
 		if (arg.type !== "assignment_expression") return expression$1(arg).doc;
@@ -4605,6 +4630,8 @@
 			nodes: [],
 			repeat: false
 		};
+		const with_fields = target_with_fields(token_tree);
+		if (with_fields) return with_fields;
 		const as_call = settings$1.parse(`fn __m() { __m(${inner}); }`);
 		const call_arguments = as_call.firstDescendantOfType("arguments");
 		if (!as_call.hasError && call_arguments) return {
@@ -4619,16 +4646,40 @@
 			nodes: array.namedChildren,
 			repeat: array.hasChildOfType(";")
 		};
+		const fields = field_arguments(inner);
+		return fields ? {
+			kind: "fields",
+			docs: fields
+		} : void 0;
+	}
+	/** `name, count: n + 1` as named arguments (`name=name, count=n + 1`). */
+	function field_arguments(inner) {
 		const as_struct = settings$1.parse(`fn __m() { __S { ${inner} }; }`);
 		const struct = as_struct.firstDescendantOfType("struct_expression");
 		if (as_struct.hasError || !struct) return void 0;
+		return (struct.childForFieldName("body")?.namedChildren ?? []).flatMap((field) => {
+			if (field.type === "shorthand_field_initializer") return [F.named_argument(field.text, F.variable(field.text))];
+			if (field.type !== "field_initializer") return [];
+			return [F.named_argument(field_text$1(field, "field"), expression_or_raw(field.childForFieldName("value")).doc)];
+		});
+	}
+	/**
+	* `update!(user { name })` and `update!(User::query().filter(...) { name })`: an expression followed
+	* by fields to set. Reads as `update(user, name=name)`. `User { name }` is a struct literal instead.
+	*/
+	function target_with_fields(token_tree) {
+		const tokens = token_tree.children.slice(1, -1);
+		const fields = tokens.at(-1);
+		if (tokens.length < 2 || fields?.type !== "token_tree" || fields.children[0]?.type !== "{") return void 0;
+		const target_text = tokens_text(tokens.slice(0, -1));
+		if (/^[\w:]+$/.test(target_text) && is_type_name$1(target_text.split("::").at(-1) ?? "")) return void 0;
+		const parsed = settings$1.parse(`fn __m() { __m(${target_text}); }`);
+		const target = parsed.firstDescendantOfType("arguments")?.namedChildren.filter((child) => !is_comment$1(child));
+		const field_docs = field_arguments(macro_inner_text(fields));
+		if (parsed.hasError || target?.length !== 1 || !target[0] || !field_docs) return void 0;
 		return {
 			kind: "fields",
-			docs: (struct.childForFieldName("body")?.namedChildren ?? []).flatMap((field) => {
-				if (field.type === "shorthand_field_initializer") return [F.named_argument(field.text, F.variable(field.text))];
-				if (field.type !== "field_initializer") return [];
-				return [F.named_argument(field_text$1(field, "field"), expression_or_raw(field.childForFieldName("value")).doc)];
-			})
+			docs: [expression$1(target[0]).doc, ...field_docs]
 		};
 	}
 	function macro_inner_text(token_tree) {
@@ -6345,6 +6396,7 @@
 		const params = parameters_doc(node, settings.options.parameter_types);
 		const return_type = node.childForFieldName("return_type");
 		const shape = {
+			keyword: "function",
 			name: name ?? field_text(node, "name"),
 			params,
 			returns: return_type ? type_doc(return_type) : null,
@@ -6472,6 +6524,7 @@
 		let name = method_name(member, raw_name);
 		if (accessor && F.name === "typescript") name = concat(accessor, " ", name);
 		const shape = {
+			keyword: "function",
 			name,
 			params,
 			returns: return_type ? type_doc(return_type) : null,
@@ -7461,15 +7514,26 @@
 					...printed,
 					item: printed.item === null ? null : printed.item + offset
 				}));
-				if (/\b(context\s*=\s*["']module["']|module)\b/.test(block.attributes)) {
-					const at = line_of(source, block.start);
-					script_lines.unshift({
-						text: F.comment("module script: runs once, shared by every instance"),
-						source_line: at,
-						refs: [],
-						item: null
-					});
-				}
+				const at = line_of(source, block.start);
+				const open_tag = source.slice(block.start, block.content_start).replace(/\s+/g, " ");
+				script_lines.unshift({
+					text: open_tag,
+					source_line: at,
+					refs: [],
+					item: null
+				});
+				script_lines.push({
+					text: "<\/script>",
+					source_line: line_of(source, block.content_end),
+					refs: [],
+					item: null
+				});
+				if (/\b(context\s*=\s*["']module["']|module)\b/.test(block.attributes)) script_lines.unshift({
+					text: F.comment("module script: runs once, shared by every instance"),
+					source_line: at,
+					refs: [],
+					item: null
+				});
 				push_section(script_lines);
 			}
 			cursor = block.end;
@@ -7558,12 +7622,22 @@
 		}));
 	}
 	function markup_lines(source, from, to, template) {
-		return source_lines(source, from, to).map(({ text, line }) => ({
-			text: template_line(text, template),
-			source_line: line,
-			refs: [],
-			item: null
-		}));
+		return source_lines(source, from, to).flatMap(({ text, line }) => {
+			const shown = without_classes(text);
+			if (shown.trim() === "" && text.trim() !== "") return [];
+			return [{
+				text: template_line(shown, template),
+				source_line: line,
+				refs: [],
+				item: null
+			}];
+		});
+	}
+	const ATTRIBUTE_VALUE = String.raw`(?:"[^"]*"|'[^']*'|\{[^{}]*(?:\{[^{}]*\}[^{}]*)*\})`;
+	/** `class="..."`, `class={...}`, `class:active={...}` and `class:active`, with the space before them. */
+	const CLASS_ATTRIBUTE = new RegExp(String.raw`\s+class(?::[\w-]+(?:=${ATTRIBUTE_VALUE})?|=${ATTRIBUTE_VALUE})(?=[\s/>]|$)`, "g");
+	function without_classes(text) {
+		return text.indexOf("class") === -1 ? text : text.replace(CLASS_ATTRIBUTE, "");
 	}
 	const TAG = /^([#:/@]?)(\w*)(\s*)([\s\S]*)$/;
 	function collect_markup_codes(source, from, to, exprs, patterns) {
@@ -7571,7 +7645,7 @@
 		if (chunk.indexOf("{") === -1) return;
 		const raw_lines = chunk.split("\n");
 		for (let i = 0; i < raw_lines.length; i++) {
-			const text = raw_lines[i].trimEnd();
+			const text = without_classes(raw_lines[i].trimEnd());
 			if (text.indexOf("{") === -1) continue;
 			for (const [start, end] of brace_groups(text)) collect_tag_codes(text.slice(start + 1, end), exprs, patterns);
 		}

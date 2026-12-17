@@ -112,6 +112,22 @@ export function type_doc(node: Node | null | undefined): Doc {
     }
 }
 
+/**
+ * Whether a type keeps something a plain list would lose: a set drops duplicates, a map keys its
+ * entries. `Result<HashSet<_>, _>` and `Option<...>` look through to the collection.
+ */
+export function collection_kind(node: Node | null | undefined): 'set' | 'map' | undefined {
+    if (node?.type !== 'generic_type' && node?.type !== 'type_identifier' && node?.type !== 'scoped_type_identifier')
+        return undefined;
+    const base = node.type === 'generic_type' ? node.childForFieldName('type') : node;
+    const name = path_segments(base).at(-1) ?? '';
+    if (SET_TYPES.has(name)) return 'set';
+    if (DICT_TYPES.has(name)) return 'map';
+    if (name !== 'Option' && !TRANSPARENT_TYPES.has(name)) return undefined;
+    const first = node.childForFieldName('type_arguments')?.namedChildren.find((arg) => arg.type !== 'lifetime');
+    return collection_kind(first);
+}
+
 function generic_type_doc(node: Node): Doc {
     const base = node.childForFieldName('type');
     const name = path_segments(base).at(-1) ?? '';

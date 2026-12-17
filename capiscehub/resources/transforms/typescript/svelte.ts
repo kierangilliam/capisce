@@ -1,6 +1,7 @@
 // Svelte components have no grammar of their own. Each <script> is parsed as TypeScript and
-// rendered like a .ts file; the markup and <style> stay as written, except that template tags
-// (`{#if}`, `{#each}`, `{@const}`, `{expr}`) have their expressions written in the flavor.
+// rendered like a .ts file between its own tags; the markup and <style> stay as written, except
+// that template tags (`{#if}`, `{#each}`, `{@const}`, `{expr}`) have their expressions written in
+// the flavor and `class` attributes and `class:` directives are left out as styling noise.
 
 import { F, use_flavor } from '../flavor';
 import type { Node } from '../tree';
@@ -114,8 +115,16 @@ export function render_svelte(source: string, settings: TypeScriptSettings, pars
                 ...printed,
                 item: printed.item === null ? null : printed.item + offset,
             }));
+            const at = line_of(source, block.start);
+            const open_tag = source.slice(block.start, block.content_start).replace(/\s+/g, ' ');
+            script_lines.unshift({ text: open_tag, source_line: at, refs: [], item: null });
+            script_lines.push({
+                text: '</script>',
+                source_line: line_of(source, block.content_end),
+                refs: [],
+                item: null,
+            });
             if (/\b(context\s*=\s*["']module["']|module)\b/.test(block.attributes)) {
-                const at = line_of(source, block.start);
                 script_lines.unshift({
                     text: F.comment('module script: runs once, shared by every instance'),
                     source_line: at,
@@ -205,12 +214,22 @@ function verbatim_lines(source: string, from: number, to: number): PrintedLine[]
 }
 
 function markup_lines(source: string, from: number, to: number, template: Template): PrintedLine[] {
-    return source_lines(source, from, to).map(({ text, line }) => ({
-        text: template_line(text, template),
-        source_line: line,
-        refs: [],
-        item: null,
-    }));
+    return source_lines(source, from, to).flatMap(({ text, line }) => {
+        const shown = without_classes(text);
+        if (shown.trim() === '' && text.trim() !== '') return [];
+        return [{ text: template_line(shown, template), source_line: line, refs: [], item: null }];
+    });
+}
+
+const ATTRIBUTE_VALUE = String.raw`(?:"[^"]*"|'[^']*'|\{[^{}]*(?:\{[^{}]*\}[^{}]*)*\})`;
+/** `class="..."`, `class={...}`, `class:active={...}` and `class:active`, with the space before them. */
+const CLASS_ATTRIBUTE = new RegExp(
+    String.raw`\s+class(?::[\w-]+(?:=${ATTRIBUTE_VALUE})?|=${ATTRIBUTE_VALUE})(?=[\s/>]|$)`,
+    'g',
+);
+
+function without_classes(text: string): string {
+    return text.indexOf('class') === -1 ? text : text.replace(CLASS_ATTRIBUTE, '');
 }
 
 const TAG = /^([#:/@]?)(\w*)(\s*)([\s\S]*)$/;
@@ -226,7 +245,7 @@ function collect_markup_codes(
     if (chunk.indexOf('{') === -1) return;
     const raw_lines = chunk.split('\n');
     for (let i = 0; i < raw_lines.length; i++) {
-        const text = (raw_lines[i] as string).trimEnd();
+        const text = without_classes((raw_lines[i] as string).trimEnd());
         if (text.indexOf('{') === -1) continue;
         for (const [start, end] of brace_groups(text)) {
             collect_tag_codes(text.slice(start + 1, end), exprs, patterns);

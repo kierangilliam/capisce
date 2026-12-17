@@ -46,7 +46,7 @@ import {
     use_flavor,
     wrap,
 } from '../flavor';
-import { collect_uses, is_type_name, path_doc, type_doc } from './rust_types';
+import { collect_uses, collection_kind, is_type_name, path_doc, type_doc } from './rust_types';
 
 export type RustOptions = {
     /** Target line width before groups break across lines. */
@@ -576,6 +576,7 @@ function function_doc(node: Node): Doc {
     const owner = node.parent?.parent?.type;
     const is_method = node.parent?.type === 'declaration_list' && (owner === 'impl_item' || owner === 'trait_item');
     const shape = {
+        keyword: 'fn',
         name: field_text(node, 'name'),
         params: parameters,
         returns: return_type ? type_doc(return_type) : null,
@@ -1255,8 +1256,12 @@ function method_call(node: Node, receiver: Node, method: string, args: Node[], g
         if (mapped) return mapped;
     }
     if (method === 'collect' && args.length === 0) {
-        const comprehension = comprehension_expression(receiver);
-        if (comprehension) return comprehension;
+        // `.collect()` only says "make it a collection". It is worth showing when the turbofish
+        // names a set or a map, since that drops duplicates or keys the items.
+        const items = comprehension_expression(receiver) ?? expression(receiver);
+        const target = node.childForFieldName('function')?.childForFieldName('type_arguments')?.namedChildren[0];
+        const kind = collection_kind(target);
+        return kind ? atom(F.collection(kind, items.doc)) : items;
     }
     if ((method === 'any' || method === 'all') && first) {
         const closure = single_parameter_closure(first);
@@ -1269,8 +1274,7 @@ function method_call(node: Node, receiver: Node, method: string, args: Node[], g
             });
         }
     }
-    const method_generics = method === 'collect' ? '' : generics;
-    const link = concat(F.member, method, method_generics, arguments_doc(args));
+    const link = concat(F.member, method, generics, arguments_doc(args));
     return chained(receiver, expression(receiver), link, true);
 }
 
@@ -1278,7 +1282,9 @@ function is_iterated(node: Node): boolean {
     const parent = node.parent;
     if (!parent) return false;
     if (parent.type === 'for_expression') return true;
-    return parent.type === 'field_expression' && parent.parent?.type === 'call_expression';
+    if (parent.type !== 'field_expression') return false;
+    const call = parent.parent?.type === 'generic_function' ? parent.parent.parent : parent.parent;
+    return call?.type === 'call_expression';
 }
 
 function argument_doc(arg: Node): Doc {
@@ -1617,6 +1623,8 @@ type ParsedArguments = { kind: 'arguments'; nodes: Node[]; repeat: boolean } | {
 function parse_macro_arguments(token_tree: Node): ParsedArguments | undefined {
     const inner = macro_inner_text(token_tree);
     if (inner.trim() === '') return { kind: 'arguments', nodes: [], repeat: false };
+    const with_fields = target_with_fields(token_tree);
+    if (with_fields) return with_fields;
     const as_call = settings.parse(`fn __m() { __m(${inner}); }`);
     const call_arguments = as_call.firstDescendantOfType('arguments');
     if (!as_call.hasError && call_arguments) {
@@ -1635,15 +1643,37 @@ function parse_macro_arguments(token_tree: Node): ParsedArguments | undefined {
             repeat: array.hasChildOfType(';'),
         };
     }
+    const fields = field_arguments(inner);
+    return fields ? { kind: 'fields', docs: fields } : undefined;
+}
+
+/** `name, count: n + 1` as named arguments (`name=name, count=n + 1`). */
+function field_arguments(inner: string): Doc[] | undefined {
     const as_struct = settings.parse(`fn __m() { __S { ${inner} }; }`);
     const struct = as_struct.firstDescendantOfType('struct_expression');
     if (as_struct.hasError || !struct) return undefined;
-    const docs = (struct.childForFieldName('body')?.namedChildren ?? []).flatMap((field) => {
+    return (struct.childForFieldName('body')?.namedChildren ?? []).flatMap((field) => {
         if (field.type === 'shorthand_field_initializer') return [F.named_argument(field.text, F.variable(field.text))];
         if (field.type !== 'field_initializer') return [];
         return [F.named_argument(field_text(field, 'field'), expression_or_raw(field.childForFieldName('value')).doc)];
     });
-    return { kind: 'fields', docs };
+}
+
+/**
+ * `update!(user { name })` and `update!(User::query().filter(...) { name })`: an expression followed
+ * by fields to set. Reads as `update(user, name=name)`. `User { name }` is a struct literal instead.
+ */
+function target_with_fields(token_tree: Node): ParsedArguments | undefined {
+    const tokens = token_tree.children.slice(1, -1);
+    const fields = tokens.at(-1);
+    if (tokens.length < 2 || fields?.type !== 'token_tree' || fields.children[0]?.type !== '{') return undefined;
+    const target_text = tokens_text(tokens.slice(0, -1));
+    if (/^[\w:]+$/.test(target_text) && is_type_name(target_text.split('::').at(-1) ?? '')) return undefined;
+    const parsed = settings.parse(`fn __m() { __m(${target_text}); }`);
+    const target = parsed.firstDescendantOfType('arguments')?.namedChildren.filter((child) => !is_comment(child));
+    const field_docs = field_arguments(macro_inner_text(fields));
+    if (parsed.hasError || target?.length !== 1 || !target[0] || !field_docs) return undefined;
+    return { kind: 'fields', docs: [expression(target[0]).doc, ...field_docs] };
 }
 
 function macro_inner_text(token_tree: Node): string {

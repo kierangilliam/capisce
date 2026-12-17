@@ -118,7 +118,7 @@ fn error_branches_that_do_something_else_are_kept() {
 #[test]
 fn methods_render_inside_their_receiver_type() {
     let python = text(SOURCE, "python");
-    assert!(python.contains("impl Service:\n    # Refund pays back part of an order.\n    def Refund(self, id: str, amount: int) -> orders.Order:"), "{python}");
+    assert!(python.contains("impl Service:\n    # Refund pays back part of an order.\n    func Refund(self, id: str, amount: int) -> orders.Order:"), "{python}");
 
     let typescript = text(SOURCE, "typescript");
     assert!(typescript.contains("impl Service {"), "{typescript}");
@@ -141,7 +141,7 @@ fn structs_interfaces_and_enums_become_declarations() {
     assert!(python.contains("enum Kind:\n    KindCard\n    KindBank"), "{python}");
     assert!(!python.contains("Kind = int"), "{python}");
     assert!(
-        python.contains("interface Store:\n    def Load(self, id: str) -> Order: ..."),
+        python.contains("interface Store:\n    func Load(self, id: str) -> Order: ..."),
         "{python}"
     );
     assert!(
@@ -206,7 +206,7 @@ fn lines_items_and_imports_are_mapped() {
     let refund = rendered
         .lines
         .iter()
-        .find(|line| line.text.contains("def Refund"))
+        .find(|line| line.text.contains("func Refund"))
         .unwrap();
     assert_eq!(refund.source_line, 19);
     assert!(
@@ -254,7 +254,7 @@ fn parameter_types_option_hides_types() {
         .unwrap()
         .text();
     assert!(
-        untyped.contains("def Refund(self, id, amount) -> orders.Order:"),
+        untyped.contains("func Refund(self, id, amount) -> orders.Order:"),
         "{untyped}"
     );
 }
@@ -282,7 +282,7 @@ fn snippets_of_statements_render_without_a_package() {
         .unwrap()
         .text();
     assert!(
-        text.contains("def Count(self) -> int:\n        return len(self.items)"),
+        text.contains("func Count(self) -> int:\n        return len(self.items)"),
         "{text}"
     );
 }
@@ -291,7 +291,7 @@ fn snippets_of_statements_render_without_a_package() {
 fn unknown_and_broken_code_falls_back_without_failing() {
     let source = "package p\n\nfunc f() {\n\tx := \n\tgoto done\ndone:\n\tselect {}\n}\n";
     let text = text(source, "python");
-    assert!(text.contains("def f():"), "{text}");
+    assert!(text.contains("func f():"), "{text}");
     assert!(text.contains("done:"), "{text}");
 }
 

@@ -71,6 +71,8 @@ export type FunctionShape = {
     is_static?: boolean;
     /** Generic parameters, already rendered (`T`, `K extends string`). */
     generics?: Doc[];
+    /** The source language's own word (`fn`, `func`, `function`), for flavors with none of their own (Python). */
+    keyword?: string;
 };
 export type Comprehension = { value: Doc; parameter: Doc; source: Expr; test: Expr | null };
 export type FormatPart = { text: string } | { value: Doc; spec?: string; debug?: boolean };
@@ -122,6 +124,8 @@ export type Flavor = {
     /** A map literal; keys are rendered as written (quoted strings or names). */
     dict(entries: [key: Doc, value: Doc][], spread?: Doc[]): Doc;
     spread(value: Doc): Doc;
+    /** Gathers items into a set or a map (`set(xs)`, `new Map(entries)`). */
+    collection(kind: 'set' | 'map', items: Doc): Doc;
     slice(object: Doc, start: Doc | null, end: Doc | null): Doc;
     comprehension(parts: Comprehension): Expr;
     /** `any(... for x in xs)` / `xs.some(x => ...)`. */
@@ -289,10 +293,11 @@ const python: Flavor = {
     dict: (entries, spread = []) =>
         bracketed(
             '{',
-            [...spread.map((value) => concat('**', value)), ...entries.map(([key, value]) => concat(key, ': ', value))],
+            [...spread.map((value) => concat('**', value)), ...entries.map(([key, value]) => dict_entry(key, value))],
             '}',
         ),
     spread: (value) => concat('*', value),
+    collection: (kind, items) => concat(kind === 'set' ? 'set(' : 'dict(', items, ')'),
     slice: (object, start, end) => concat(object, '[', start ?? '', ':', end ?? '', ']'),
     comprehension: ({ value, parameter, source, test }) => {
         const condition = test ? concat(line, 'if ', wrap(test, OR)) : '';
@@ -402,7 +407,9 @@ const python: Flavor = {
     function_header: (shape) =>
         group(
             shape.visibility ? `${shape.visibility} ` : '',
-            shape.is_async ? 'async def ' : 'def ',
+            shape.is_async ? 'async ' : '',
+            shape.keyword ?? 'def',
+            ' ',
             shape.name,
             shape.generics?.length ? concat('[', join(', ', shape.generics), ']') : '',
             bracketed('(', shape.params, ')'),
@@ -603,9 +610,10 @@ const typescript: Flavor = {
     dict: (entries, spread = []) =>
         object_literal([
             ...spread.map((value) => concat('...', value)),
-            ...entries.map(([key, value]) => concat(key, ': ', value)),
+            ...entries.map(([key, value]) => dict_entry(key, value)),
         ]),
     spread: (value) => concat('...', value),
+    collection: (kind, items) => concat(kind === 'set' ? 'new Set(' : 'new Map(', items, ')'),
     slice: (object, start, end) => {
         const args = end ? [start ?? '0', end] : start ? [start] : [];
         return concat(object, '.slice(', join(', ', args), ')');
@@ -784,6 +792,11 @@ function arrow(parameter: Doc, body: Doc): Doc {
     return concat(text.startsWith('(') ? parameter : concat('(', parameter, ')'), ' => ', body);
 }
 
+/** `key: value`, or just `key` when the value is a local of the same name (`{**user, headers}`). */
+function dict_entry(key: Doc, value: Doc): Doc {
+    return typeof key === 'string' && key === value ? key : concat(key, ': ', value);
+}
+
 function object_literal(entries: Doc[]): Doc {
     if (entries.length === 0) return '{}';
     return group('{', indent(line, join(concat(',', line), entries)), line, '}');
@@ -892,6 +905,7 @@ const php: Flavor = {
             ']',
         ),
     spread: (value) => concat('...', value),
+    collection: (kind, items) => (kind === 'set' ? concat('array_unique(', items, ')') : items),
     slice: (object, start, end) => {
         const offset = start ?? '0';
         if (!end) return concat('array_slice(', object, ', ', offset, ')');

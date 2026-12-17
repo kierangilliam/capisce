@@ -1175,6 +1175,7 @@ function function_doc(node: Node): Doc {
     const name = field_text(node, 'name');
     const params = parameters_doc(node.childForFieldName('parameters'));
     const shape = {
+        keyword: 'func',
         name,
         params: is_method && F.self_param ? [F.self_param, ...params] : params,
         returns: returns_doc(result_types(node.childForFieldName('result'))),
@@ -1317,6 +1318,7 @@ function interface_doc(name: Doc, type: Node): Doc {
         } else if (element.type === 'method_elem') {
             const params = parameters_doc(element.childForFieldName('parameters'));
             const shape = {
+                keyword: 'func',
                 name: field_text(element, 'name'),
                 params: F.self_param ? [F.self_param, ...params] : params,
                 returns: returns_doc(result_types(element.childForFieldName('result'))),

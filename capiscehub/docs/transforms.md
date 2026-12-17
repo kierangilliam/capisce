@@ -101,9 +101,10 @@ name, or to `'./thing::default'` when it is itself imported). `.map`/`.filter`
 chains read as comprehensions, `.some`/`.every` as `any`/`all`, `console.log` as `print`, and JSX
 stays as markup with its `{...}` expressions written in the flavor.
 
-`.svelte` files get the `svelte` preset: each `<script>` renders like a `.ts` file, the markup and
-`<style>` stay as written (with their own line numbers), and template tags (`{#if}`, `{#each}`,
-`{@const}`, `{expr}`) have their expressions written in the flavor.
+`.svelte` files get the `svelte` preset: each `<script>` renders like a `.ts` file between its own
+tags, the markup and `<style>` stay as written (with their own line numbers) except that `class`
+attributes and `class:` directives are left out, and template tags (`{#if}`, `{#each}`, `{@const}`,
+`{expr}`) have their expressions written in the flavor.
 
 Both take `width` and `parameter_types` like the `rust` preset, and `flavor` (`python`, `typescript` or
 `php`). Handler overrides work the same way, keyed by tree-sitter-typescript node types

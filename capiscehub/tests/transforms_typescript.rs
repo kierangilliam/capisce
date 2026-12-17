@@ -68,10 +68,10 @@ const SVELTE: &str = r#"<script lang="ts">
     }
 </script>
 
-<h2>{title}</h2>
+<h2 class="title">{title}</h2>
 {#if open && items.length > 0}
     {#each items as item, index (item)}
-        <p>{format(item)}</p>
+        <p class:open class:wide={items.length > 3} class={`item ${item}`}>{format(item)}</p>
     {/each}
 {/if}
 
@@ -129,7 +129,7 @@ fn typescript_reads_as_python() {
         "{text}"
     );
     assert!(
-        text.contains("async def active_names(users: list[User], limit=10) -> list[str]:"),
+        text.contains("async function active_names(users: list[User], limit=10) -> list[str]:"),
         "{text}"
     );
     assert!(
@@ -142,9 +142,9 @@ fn typescript_reads_as_python() {
     assert!(text.contains("print(config.verbose)"), "{text}");
     assert!(text.contains("return names[:limit]"), "{text}");
     assert!(text.contains("class Store:\n    items = Map()"), "{text}");
-    assert!(text.contains("def find(self, id: str) -> User | None:"), "{text}");
+    assert!(text.contains("function find(self, id: str) -> User | None:"), "{text}");
     assert!(
-        text.contains("def double(x: float) -> float:\n    return x * 2"),
+        text.contains("function double(x: float) -> float:\n    return x * 2"),
         "{text}"
     );
 }
@@ -189,10 +189,10 @@ fn typescript_reads_as_typescript_without_type_noise() {
 fn typescript_lines_items_and_imports_point_at_the_source() {
     let rendered = render(TYPESCRIPT, "src/users.ts", "typescript", "python");
 
-    assert_eq!(line_of(&rendered, "async def active_names"), 9);
+    assert_eq!(line_of(&rendered, "async function active_names"), 9);
     assert_eq!(line_of(&rendered, "raise Error"), 12);
-    assert_eq!(line_of(&rendered, "def find"), 22);
-    assert_eq!(line_of(&rendered, "def double"), 27);
+    assert_eq!(line_of(&rendered, "function find"), 22);
+    assert_eq!(line_of(&rendered, "function double"), 27);
 
     let items: Vec<(&str, &str, u32, u32)> = rendered
         .items
@@ -216,7 +216,7 @@ fn typescript_lines_items_and_imports_point_at_the_source() {
     let user_line = rendered
         .lines
         .iter()
-        .find(|line| line.text.contains("def find"))
+        .find(|line| line.text.contains("function find"))
         .unwrap();
     assert!(
         user_line
@@ -267,7 +267,7 @@ fn parameter_types_can_be_hidden() {
         .unwrap()
         .text();
     assert!(
-        text.contains("async def active_names(users, limit=10) -> list[str]:"),
+        text.contains("async function active_names(users, limit=10) -> list[str]:"),
         "{text}"
     );
 }
@@ -276,10 +276,10 @@ fn parameter_types_can_be_hidden() {
 fn tsx_components_keep_their_markup_and_render_hooks_as_code() {
     let python = render(TSX, "src/Toggle.tsx", "typescript", "python");
     let text = python.text();
-    assert!(text.contains("def Toggle({label: str}):"), "{text}");
+    assert!(text.contains("function Toggle({label: str}):"), "{text}");
     assert!(text.contains("[open, setOpen] = useState(False)"), "{text}");
     assert!(
-        text.contains("def toggle():\n        return setOpen(not open)"),
+        text.contains("function toggle():\n        return setOpen(not open)"),
         "{text}"
     );
     assert!(
@@ -308,7 +308,7 @@ fn text_of_flavor(source: &str, path: &str, flavor: &str) -> String {
 #[test]
 fn javascript_files_parse_with_the_javascript_grammar() {
     let python = text_of_flavor(JAVASCRIPT, "scripts/count.js", "python");
-    assert!(python.contains("async def count_lines(path):"), "{python}");
+    assert!(python.contains("async function count_lines(path):"), "{python}");
     assert!(python.contains("for line in text.split('\\n'):"), "{python}");
     assert!(
         python.contains("if line.trim() != '':\n            total += 1"),
@@ -324,18 +324,24 @@ fn javascript_files_parse_with_the_javascript_grammar() {
 fn svelte_scripts_render_as_code_and_markup_keeps_its_lines() {
     let python = render(SVELTE, "src/List.svelte", "svelte", "python");
     let text = python.text();
-    assert!(!text.contains("<script"), "{text}");
+    assert!(text.starts_with("<script lang=\"ts\">\n"), "{text}");
+    assert!(text.contains("    open = not open\n</script>"), "{text}");
     assert!(
         text.contains("{items: list[str], title: str | None = 'List'} = $props()"),
         "{text}"
     );
-    assert!(text.contains("def toggle():\n    open = not open"), "{text}");
+    assert!(text.contains("function toggle():\n    open = not open"), "{text}");
     assert!(text.contains("{#if open and len(items) > 0}"), "{text}");
     assert!(text.contains("{#each items as item, index (item)}"), "{text}");
+    assert!(text.contains("<h2>{title}</h2>"), "{text}");
+    assert!(text.contains("<p>{format(item)}</p>"), "{text}");
+    assert!(!text.contains("class"), "{text}");
     assert!(text.contains("<style>\n    h2 { color: red; }\n</style>"), "{text}");
 
-    assert_eq!(line_of(&python, "def toggle"), 7);
+    assert_eq!(line_of(&python, "function toggle"), 7);
     assert_eq!(line_of(&python, "open = not open"), 8);
+    assert_eq!(line_of(&python, "<script"), 1);
+    assert_eq!(line_of(&python, "</script>"), 10);
     assert_eq!(line_of(&python, "<h2>"), 12);
     assert_eq!(line_of(&python, "{#each"), 14);
     assert_eq!(line_of(&python, "h2 { color"), 20);

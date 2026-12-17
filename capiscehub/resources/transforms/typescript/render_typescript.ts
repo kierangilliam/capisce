@@ -788,6 +788,7 @@ function function_doc(node: Node, visibility: string, name?: string): Doc {
     const params = parameters_doc(node, settings.options.parameter_types);
     const return_type = node.childForFieldName('return_type');
     const shape: FunctionShape = {
+        keyword: 'function',
         name: name ?? field_text(node, 'name'),
         params,
         returns: return_type ? type_doc(return_type) : null,
@@ -936,6 +937,7 @@ function method_doc(member: Node): Doc {
     let name = method_name(member, raw_name);
     if (accessor && F.name === 'typescript') name = concat(accessor, ' ', name);
     const shape: FunctionShape = {
+        keyword: 'function',
         name,
         params,
         returns: return_type ? type_doc(return_type) : null,

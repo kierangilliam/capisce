@@ -538,8 +538,15 @@
             </span>
         {/if}
         {#if wants_progress(pull)}<ViewedDonut {status} />{/if}
-        <a href={pull.html_url} target="_blank" rel="noreferrer" class="gh-link" title="Open on GitHub">
-            GitHub ↗
+        <a
+            href={pull.html_url}
+            target="_blank"
+            rel="noreferrer"
+            class="gh-link"
+            title="Open on GitHub"
+            aria-label="Open #{pull.number} on GitHub"
+        >
+            <Icon name="github" size={16} />
         </a>
     </div>
     <div class="pr-meta">
@@ -760,10 +767,15 @@
     .stack-row:hover > .stack-summary .conflicts,
     .stack-row.focused > .stack-summary .conflicts { visibility: visible; }
     .gh-link {
-        font-size: 12px;
-        color: var(--muted);
-        white-space: nowrap;
+        display: inline-grid;
+        place-items: center;
+        flex: none;
+        width: 26px;
+        height: 26px;
+        border-radius: 7px;
+        color: var(--f-faint);
     }
+    .gh-link:hover { background: var(--f-panel-2); color: var(--f-ink); }
     .state-badge.stack {
         display: inline-flex;
         align-items: center;

@@ -10,6 +10,7 @@ pub mod oauth_tokens;
 pub mod onboarding;
 pub mod pull_merges;
 pub mod pull_previews;
+pub mod pull_review_progresses;
 pub mod pull_stack_merges;
 pub mod pull_states;
 pub mod repositories;

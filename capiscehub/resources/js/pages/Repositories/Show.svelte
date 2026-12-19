@@ -2,6 +2,7 @@
     import { untrack } from 'svelte';
     import { inertia, router } from '@inertiajs/svelte';
     import CodeViewer from '@/components/CodeViewer.svelte';
+    import RateLimitNotice from '@/components/RateLimitNotice.svelte';
     import FlavorNotice from '@/components/FlavorNotice.svelte';
     import ImageLightbox from '@/components/ImageLightbox.svelte';
     import FileTree from '@/components/FileTree.svelte';
@@ -18,6 +19,7 @@
     import { viewport } from '@/lib/viewport.svelte';
     import type { TreeFileItem } from '@/lib/file_tree';
     import { xsrf_headers } from '@/lib/http';
+    import { sign_in_href } from '@/lib/sign_in';
     import { build_blob_url, parse_line_hash, type LineRange } from '@/lib/line_links';
     import { shortcut_label } from '@/lib/shortcut_hints.svelte';
     import { is_typing_target, matches_browser_safe_letter } from '@/lib/shortcuts';
@@ -72,6 +74,7 @@
     let blobs = $state<Record<string, BlobResponse>>({});
     let loading_path = $state<string | null>(null);
     let blob_error = $state<string | null>(null);
+    let blob_rate_limited = $state(false);
     let comments = $state<Comment[]>([]);
     const in_flight_blobs = new Set<string>();
 
@@ -257,10 +260,12 @@
         if (!silent) {
             if (!showing) loading_path = path;
             blob_error = null;
+            blob_rate_limited = false;
         }
         try {
             const git_ref = head_sha ?? branch;
             const response = await fetch(github_blob_api_url(repository.owner, repository.name, git_ref, path, in_flavor));
+            if (response.status === 429 && !silent) blob_rate_limited = true;
             if (!response.ok) throw new Error(`Could not load ${path}.`);
             const data = (await response.json()) as BlobResponse;
             blobs = { ...blobs, [key]: data };
@@ -305,9 +310,9 @@
             !compact && { label: 'Keyboard shortcuts', icon: 'kbd', hint: shortcut_label('mod+/'), run: () => overlays?.open_shortcuts() },
             compact && { kind: 'sep' },
             compact && user && { label: 'Your repositories', icon: 'repo', href: '/repositories' },
-            compact && user && !github_connected && { label: 'Reconnect GitHub', icon: 'reload', run: () => (window.location.href = '/auth/github/redirect') },
+            compact && user && !github_connected && { label: 'Reconnect GitHub', icon: 'reload', run: () => (window.location.href = sign_in_href()) },
             compact && user && { label: 'Sign out', icon: 'signout', run: () => router.post('/logout') },
-            compact && !user && { label: 'Sign in with GitHub', icon: 'user', run: () => (window.location.href = '/auth/github/redirect') },
+            compact && !user && { label: 'Sign in with GitHub', icon: 'user', run: () => (window.location.href = sign_in_href()) },
         ]),
     );
 
@@ -589,10 +594,13 @@
                 </button>
                 <span class="file-path">{active_file.path}</span>
             </div>
+            {#if blob_rate_limited && !blob_for(active_file.path)}
+                <RateLimitNotice signed_in={Boolean(user)} />
+            {/if}
             <CodeViewer
                 blob={blob_for(active_file.path)}
                 loading={loading_path === active_file.path}
-                error={blob_error}
+                error={blob_rate_limited ? null : blob_error}
                 comments={active_comments}
                 can_comment={can_track}
                 {asset_context}

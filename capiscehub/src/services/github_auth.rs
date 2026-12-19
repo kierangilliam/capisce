@@ -190,7 +190,7 @@ impl RepositoryDenied {
     pub fn abort(self) -> laravel::Error {
         match self {
             Self::NotFound => laravel::abort(404),
-            Self::Unavailable(_) => laravel::abort(502),
+            Self::Unavailable(err) => err.unavailable(),
         }
     }
 }

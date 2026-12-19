@@ -28,7 +28,7 @@ pub async fn show(
         Ok(None) | Err(GitHubApiError::Status(404)) => Err(laravel::abort(404)),
         Err(err) => {
             tracing::warn!(owner = %owner, name = %name, number, error = %err, "Failed to load pull request preview from GitHub");
-            Err(laravel::abort(502))
+            Err(err.unavailable())
         }
     }
 }

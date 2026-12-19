@@ -12,6 +12,7 @@
     import { shortcut_label } from '@/lib/shortcut_hints.svelte';
     import type { User } from '@/lib/types';
     import { viewport } from '@/lib/viewport.svelte';
+    import { sign_in_href } from '@/lib/sign_in';
 
     let {
         back,
@@ -147,7 +148,7 @@
                 !github_connected && {
                     label: 'Reconnect GitHub',
                     icon: 'reload',
-                    run: () => (window.location.href = '/auth/github/redirect'),
+                    run: () => (window.location.href = sign_in_href()),
                 },
             user && { kind: 'sep' },
             user && { label: 'Sign out', icon: 'signout', run: () => router.post('/logout') },
@@ -187,7 +188,11 @@
             {#if user}
                 <MenuButton entries={account_entries} label="Account" icon="user" />
             {:else}
-                <a href="/auth/github/redirect" class="f-signin">Sign in</a>
+                <a
+                    href="/auth/github/redirect"
+                    class="f-signin"
+                    onclick={(event) => (event.currentTarget.href = sign_in_href())}>Sign in</a
+                >
             {/if}
         {/if}
     </div>

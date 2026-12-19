@@ -13,6 +13,17 @@ pub enum GitHubApiError {
     Status(u16),
 }
 
+impl GitHubApiError {
+    /// The response for a GitHub failure: 429 when GitHub's rate limit ran out, so the page can say
+    /// that signing in lifts it, and 502 for anything else.
+    pub fn unavailable(&self) -> laravel::Error {
+        match self {
+            Self::Status(429) => laravel::abort(429),
+            _ => laravel::abort(502),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct TreeEntry {
     pub path: String,
@@ -312,11 +323,22 @@ async fn send_get(
         .header("accept", accept)
         .header("x-github-api-version", "2022-11-28");
 
-    match token {
+    let response = match token {
         Some(access) => request.token(access).await,
         None => request.await,
     }
-    .map_err(|error| GitHubApiError::Request(error.to_string()))
+    .map_err(|error| GitHubApiError::Request(error.to_string()))?;
+    if is_rate_limited(&response) {
+        return Err(GitHubApiError::Status(429));
+    }
+    Ok(response)
+}
+
+/// GitHub answers 429, or 403 with no requests remaining, once a token or (for signed-out readers)
+/// the server's address has used up its hourly allowance.
+fn is_rate_limited(response: &client::Response) -> bool {
+    let status = response.status().as_u16();
+    status == 429 || (status == 403 && response.header("x-ratelimit-remaining") == Some("0"))
 }
 
 pub async fn get_repository(

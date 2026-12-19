@@ -12,6 +12,7 @@
     import ImageDiff from '@/components/ImageDiff.svelte';
     import ImageLightbox from '@/components/ImageLightbox.svelte';
     import IdeOverlays from '@/components/IdeOverlays.svelte';
+    import RateLimitNotice from '@/components/RateLimitNotice.svelte';
     import MergeButton from '@/components/MergeButton.svelte';
     import StackMergeButton from '@/components/StackMergeButton.svelte';
     import PrDiffTable, { type DiffLayout } from '@/components/PrDiffTable.svelte';
@@ -33,6 +34,7 @@
     import { flavor, flavor_commands, flavor_menu_entry } from '@/lib/flavor.svelte';
     import { xsrf_headers } from '@/lib/http';
     import { is_image_path, is_svg_path } from '@/lib/image_diff';
+    import { sign_in_href } from '@/lib/sign_in';
     import { zoomable_images } from '@/lib/lightbox.svelte';
     import { create_load_queue } from '@/lib/load_queue';
     import type { RenderedFile } from '@/lib/rendered';
@@ -325,11 +327,15 @@
     let pseudocode_files = $derived(files.filter(file_has_pseudocode));
     let source_label = $derived(shared_language_label(pseudocode_files.map((file) => file.filename)));
 
+    // GitHub's rate limit ran out while loading a file, so the diff falls back to GitHub's patch.
+    let rate_limited = $state(false);
+
     async function fetch_blob_raw(git_ref: string, path: string): Promise<string> {
         const key = `${git_ref}:${path}`;
         if (blob_cache[key] !== undefined && render_known(git_ref, path)) return blob_cache[key]!;
         const in_flavor = flavor.current;
         const response = await fetch(github_blob_api_url(repository.owner, repository.name, git_ref, path, in_flavor));
+        if (response.status === 429) rate_limited = true;
         if (response.status === 404) {
             blob_cache = { ...blob_cache, [key]: '' };
             rendered_cache = { ...rendered_cache, [render_key(git_ref, path, in_flavor)]: null };
@@ -1299,7 +1305,7 @@
             can_change_state &&
                 pull.state !== 'open' && { label: 'Reopen pull request', icon: 'reload', run: () => void set_pull_state('open') },
             compact && !user && { kind: 'sep' },
-            compact && !user && { label: 'Sign in with GitHub', icon: 'user', run: () => (window.location.href = '/auth/github/redirect') },
+            compact && !user && { label: 'Sign in with GitHub', icon: 'user', run: () => (window.location.href = sign_in_href()) },
             compact && user && { kind: 'sep' },
             compact && user && { label: 'Sign out', icon: 'signout', run: () => router.post('/logout') },
         ]),
@@ -2220,6 +2226,10 @@
         </span>
         <a href="{pull.html_url}/conflicts" target="_blank" rel="noreferrer" class="conflict-link">Resolve on GitHub ↗</a>
     </div>
+{/if}
+
+{#if rate_limited}
+    <RateLimitNotice signed_in={Boolean(user)} banner />
 {/if}
 
 {#if stale_notice}

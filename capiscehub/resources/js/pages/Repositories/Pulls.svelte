@@ -19,6 +19,7 @@
     import { is_typing_target, match_browser_safe_digit } from '@/lib/shortcuts';
     import type { GitHubPullRequest, Repository, User } from '@/lib/types';
     import { UNCONFIGURED_VIEWED_SETTINGS, type ViewedSettings } from '@/lib/viewed_globs';
+    import { sign_in_href } from '@/lib/sign_in';
 
     let {
         repository,
@@ -140,7 +141,7 @@
             viewport.compact && { kind: 'sep' },
             viewport.compact && user && { label: 'Your repositories', icon: 'repo', href: '/repositories' },
             viewport.compact && user && { label: 'Sign out', icon: 'signout', run: () => router.post('/logout') },
-            viewport.compact && !user && { label: 'Sign in with GitHub', icon: 'user', run: () => (window.location.href = '/auth/github/redirect') },
+            viewport.compact && !user && { label: 'Sign in with GitHub', icon: 'user', run: () => (window.location.href = sign_in_href()) },
         ]),
     );
 

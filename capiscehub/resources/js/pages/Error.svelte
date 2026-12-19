@@ -1,6 +1,7 @@
 <script lang="ts">
     import { router } from '@inertiajs/svelte';
     import { focus_ui } from '@/lib/focus_ui';
+    import { sign_in_href } from '@/lib/sign_in';
     import type { User } from '@/lib/types';
 
     // Inertia hands the error page an `error` prop; `status` among the shared props is the session flash.
@@ -19,7 +20,7 @@
         404: 'Page not found',
         409: 'This page is out of date',
         419: 'Your session expired',
-        429: 'Too many requests',
+        429: 'GitHub’s limit ran out',
         500: 'Something went wrong',
         502: 'GitHub didn’t respond',
         503: 'Capisce Hub is unavailable',
@@ -29,13 +30,19 @@
         403: 'Your GitHub account can’t see this repository or pull request.',
         404: 'The repository, pull request or file doesn’t exist, or your GitHub account can’t see it.',
         419: 'Reload the page and try again.',
-        429: 'GitHub is rate limiting requests. Wait a moment and try again.',
         502: 'GitHub returned an error while loading this page. Try again in a moment.',
     };
 
     let status = $derived(error?.status ?? 500);
     let headline = $derived(HEADLINES[status] ?? error?.message ?? 'Something went wrong');
-    let detail = $derived(DETAILS[status] ?? null);
+    // Signed-out readers share the server's small hourly allowance from GitHub, so signing in is the fix.
+    let detail = $derived(
+        status === 429
+            ? user
+                ? 'GitHub is limiting requests from your account right now. Try again in a few minutes.'
+                : 'GitHub limits how much signed-out visitors can load, and that allowance has run out for now. Sign in to keep reading with your own GitHub account, or try again within the hour.'
+            : (DETAILS[status] ?? null),
+    );
 </script>
 
 <svelte:head>
@@ -56,10 +63,10 @@
             {#if user}
                 <a class="primary-btn" href="/repositories">Your repositories</a>
                 {#if !github_connected}
-                    <a class="secondary-btn" href="/auth/github/redirect">Reconnect GitHub</a>
+                    <a class="secondary-btn" href={sign_in_href()}>Reconnect GitHub</a>
                 {/if}
             {:else}
-                <a class="primary-btn" href="/auth/github/redirect">Sign in with GitHub</a>
+                <a class="primary-btn" href={sign_in_href()}>Sign in with GitHub</a>
                 <a class="secondary-btn" href="/">Home</a>
             {/if}
         </div>

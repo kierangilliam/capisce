@@ -40,7 +40,7 @@ pub async fn show_by_slug(
             GitHubApiError::Status(404) => laravel::abort(404),
             other => {
                 tracing::warn!(owner = %owner, name = %name, git_ref = %git_ref, error = %other, "Failed to list repository tree from GitHub");
-                laravel::abort(502)
+                other.unavailable()
             }
         })?;
 

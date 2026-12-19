@@ -223,9 +223,14 @@
     let focused = $derived(nav_targets.find((target) => target.key === focused_key) ?? null);
     let list_el = $state<HTMLElement | null>(null);
 
+    // Hover focus alone shouldn't decide where keyboard navigation starts: the first j/k
+    // begins at the top (or bottom) of the list, wherever the cursor happens to rest.
+    let keyboard_navigated = false;
+
     function focus_key(key: string, scroll: boolean) {
         focused_key = key;
         if (!scroll) return;
+        keyboard_navigated = true;
         requestAnimationFrame(() => {
             list_el?.querySelector(`[data-nav-key="${key}"]`)?.scrollIntoView({ block: 'nearest' });
         });
@@ -233,10 +238,10 @@
 
     function move_focus(step: 1 | -1) {
         if (nav_targets.length === 0) return;
-        const index = focused ? nav_targets.indexOf(focused) : -1;
-        const next = index === -1 ? (step === 1 ? 0 : nav_targets.length - 1) : index + step;
-        const target = nav_targets[Math.max(0, Math.min(nav_targets.length - 1, next))];
-        focus_key(target.key, true);
+        const count = nav_targets.length;
+        const index = focused && keyboard_navigated ? nav_targets.indexOf(focused) : -1;
+        const next = index === -1 ? (step === 1 ? 0 : count - 1) : (index + step + count) % count;
+        focus_key(nav_targets[next].key, true);
     }
 
     function open_target(target: NavTarget, new_tab: boolean) {

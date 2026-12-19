@@ -28,17 +28,6 @@ impl CacheScope {
             Self::User(user_id) => format!("u{user_id}"),
         }
     }
-
-    pub fn for_repository(private: bool, user_id: Option<u64>) -> Self {
-        if private {
-            match user_id {
-                Some(id) => Self::User(id),
-                None => Self::Public,
-            }
-        } else {
-            Self::Public
-        }
-    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -174,29 +163,30 @@ pub async fn list_user_repositories(
     Ok(repos)
 }
 
+/// Repository metadata. A private repository is cached only for `own_token_user`, the user
+/// whose own token read it: the shared public token may see repositories that user cannot.
 pub async fn get_repository(
     token: Option<&str>,
-    user_id: Option<u64>,
+    own_token_user: Option<u64>,
     owner: &str,
     name: &str,
 ) -> Result<Option<GitHubRepository>, GitHubApiError> {
-    let public_key = key_for_repo(CacheScope::Public, owner, name);
-    if let Ok(Some(repo)) = cache::get::<GitHubRepository>(&public_key).await {
-        return Ok(Some(repo));
-    }
-
-    if let Some(uid) = user_id {
-        let user_key = key_for_repo(CacheScope::User(uid), owner, name);
-        if let Ok(Some(repo)) = cache::get::<GitHubRepository>(&user_key).await {
+    let scopes = std::iter::once(CacheScope::Public).chain(own_token_user.map(CacheScope::User));
+    for scope in scopes {
+        if let Ok(Some(repo)) = cache::get::<GitHubRepository>(&key_for_repo(scope, owner, name)).await {
             return Ok(Some(repo));
         }
     }
 
     let fetched = github_client::get_repository(token, owner, name).await?;
     if let Some(repo) = &fetched {
-        let scope = CacheScope::for_repository(repo.private, user_id);
-        let key = key_for_repo(scope, owner, name);
-        let _ = cache::put(&key, repo, METADATA_TTL).await;
+        let scope = match (repo.private, own_token_user) {
+            (false, _) => Some(CacheScope::Public),
+            (true, user) => user.map(CacheScope::User),
+        };
+        if let Some(scope) = scope {
+            let _ = cache::put(&key_for_repo(scope, owner, name), repo, METADATA_TTL).await;
+        }
     }
 
     Ok(fetched)

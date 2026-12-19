@@ -8,7 +8,7 @@ use serde::Serialize;
 
 use crate::models::{BranchRead, PrFileReview, Repository, RepositoryViewedGlob, StackMerge, User};
 use crate::services::comprehension::{ReadMark, summarize_comprehension};
-use crate::services::github_auth::GitHubSession;
+use crate::services::github_auth::{GitHubSession, RepositoryDenied};
 use crate::services::github_cache::{self, CacheScope};
 use crate::services::github_client::{self, GitHubApiError};
 use crate::services::viewed_settings::{ViewedSettings, normalize_globs};
@@ -188,56 +188,31 @@ pub(crate) async fn resolve_repository(
     name: &str,
     session: &mut GitHubSession,
 ) -> laravel::Result<(RepositoryView, CacheScope)> {
-    let user_id = session.user_id();
+    let (gh_repo, scope) = session
+        .repository_access(owner, name)
+        .await
+        .map_err(|denied| {
+            tracing::warn!(owner, name, ?denied, "Repository is not readable by this session");
+            denied.abort()
+        })?;
+
     if let Some(repository) = Repository::query()
         .filter(Repository::owner.eq(owner) & Repository::name.eq(name))
         .first()
         .await?
     {
-        let scope = match session
-            .call(|token| async move {
-                github_cache::get_repository(token.as_deref(), user_id, owner, name).await
-            })
-            .await
-        {
-            Ok(Some(gh_repo)) => CacheScope::for_repository(gh_repo.private, session.user_id()),
-            Ok(None) => CacheScope::Public,
-            Err(err) => {
-                tracing::warn!(owner, name, error = %err, "Failed to resolve GitHub repository metadata for tracked repo");
-                if session.using_user_token() {
-                    session.user_id().map_or(CacheScope::Public, CacheScope::User)
-                } else {
-                    CacheScope::Public
-                }
-            }
-        };
         return Ok((RepositoryView::from(repository), scope));
     }
 
-    match session
-        .call(|token| async move {
-            github_cache::get_repository(token.as_deref(), user_id, owner, name).await
-        })
-        .await
-    {
-        Ok(Some(gh_repo)) => {
-            let scope = CacheScope::for_repository(gh_repo.private, session.user_id());
-            let view = RepositoryView {
-                id: None,
-                owner: owner.to_string(),
-                name: name.to_string(),
-                default_branch: gh_repo.default_branch,
-                description: gh_repo.description,
-                html_url: gh_repo.html_url,
-            };
-            Ok((view, scope))
-        }
-        Ok(None) | Err(GitHubApiError::Status(404)) => Err(laravel::abort(404)),
-        Err(err) => {
-            tracing::warn!(owner, name, error = %err, "Failed to load repository from GitHub");
-            Err(laravel::abort(502))
-        }
-    }
+    let view = RepositoryView {
+        id: None,
+        owner: owner.to_string(),
+        name: name.to_string(),
+        default_branch: gh_repo.default_branch,
+        description: gh_repo.description,
+        html_url: gh_repo.html_url,
+    };
+    Ok((view, scope))
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -249,12 +224,9 @@ pub struct GitHubRepositoryListing {
 
 pub async fn index(auth: Auth<User>) -> laravel::Result<Page> {
     let user = auth.user().await?;
-    let session = GitHubSession::from_user(user).await;
+    let mut session = GitHubSession::from_user(user).await;
     let repositories = if session.user().is_some() {
-        Repository::query()
-            .order_by(Repository::name.asc())
-            .get()
-            .await?
+        visible_repositories(&mut session).await?
     } else {
         Vec::new()
     };
@@ -274,6 +246,19 @@ pub async fn index(auth: Auth<User>) -> laravel::Result<Page> {
             }
         },
     ))
+}
+
+/// Tracked repositories are shared by every user, so each user sees only those GitHub shows them:
+/// listing a private one would reveal that it exists, and its name, to people outside it.
+async fn visible_repositories(session: &mut GitHubSession) -> laravel::Result<Vec<Repository>> {
+    let tracked = Repository::query().order_by(Repository::name.asc()).get().await?;
+    let mut visible = Vec::with_capacity(tracked.len());
+    for repository in tracked {
+        if session.repository_access(&repository.owner, &repository.name).await.is_ok() {
+            visible.push(repository);
+        }
+    }
+    Ok(visible)
 }
 
 async fn load_github_repositories(mut session: GitHubSession, uid: u64) -> GitHubRepositoryListing {
@@ -307,21 +292,11 @@ pub async fn store(
 ) -> laravel::Result<Response> {
     let owner = input.owner.trim().to_string();
     let name = input.name.trim().to_string();
-    let user_id = user.id;
     let mut session = GitHubSession::from_user(Some(user)).await;
 
-    let gh_repo = match session
-        .call(|token| {
-            let owner = owner.clone();
-            let name = name.clone();
-            async move {
-                github_cache::get_repository(token.as_deref(), Some(user_id), &owner, &name).await
-            }
-        })
-        .await
-    {
-        Ok(Some(repo)) => repo,
-        Ok(None) | Err(GitHubApiError::Status(404)) => {
+    let gh_repo = match session.repository_access(&owner, &name).await {
+        Ok((repo, _)) => repo,
+        Err(RepositoryDenied::NotFound) => {
             return Ok((
                 StatusCode::UNPROCESSABLE_ENTITY,
                 Json(serde_json::json!({
@@ -332,7 +307,7 @@ pub async fn store(
             )
                 .into_response());
         }
-        Err(GitHubApiError::Status(401)) => {
+        Err(RepositoryDenied::Unavailable(GitHubApiError::Status(401))) => {
             return Ok((
                 StatusCode::UNAUTHORIZED,
                 Json(serde_json::json!({
@@ -341,8 +316,8 @@ pub async fn store(
             )
                 .into_response());
         }
-        Err(err) => {
-            tracing::warn!(owner = %owner, name = %name, error = %err, "Failed to verify repository with GitHub");
+        Err(RepositoryDenied::Unavailable(_)) => {
+            tracing::warn!(owner = %owner, name = %name, "Failed to verify repository with GitHub");
             return Ok((
                 StatusCode::BAD_GATEWAY,
                 Json(serde_json::json!({
@@ -375,11 +350,50 @@ pub async fn store(
     Ok(Json(repository).into_response())
 }
 
+/// A tracked repository's id reaches the per-user routes (comments, read marks). Answering for one
+/// the user can't see on GitHub would let anyone count tracked repositories and probe their ids.
+pub(crate) async fn authorize_reader(user: &User, repository: &Repository) -> laravel::Result<()> {
+    let mut session = GitHubSession::from_user(Some(user.clone())).await;
+    session
+        .repository_access(&repository.owner, &repository.name)
+        .await
+        .map(|_| ())
+        .map_err(RepositoryDenied::abort)
+}
+
+/// Tracked repositories and their settings are shared by everyone who reviews them, so only
+/// someone who can push to the repository on GitHub may change or remove them. Someone who can't
+/// see the repository gets the same 404 as for an id that doesn't exist.
+async fn authorize_maintainer(user: User, repository: &Repository) -> laravel::Result<()> {
+    authorize_reader(&user, repository).await?;
+    let mut session = GitHubSession::from_user(Some(user)).await;
+    let (owner, name) = (repository.owner.as_str(), repository.name.as_str());
+    let can_push = session
+        .call_authenticated(|token| async move { github_client::can_push(&token, owner, name).await })
+        .await;
+    match can_push {
+        Ok(true) => Ok(()),
+        Ok(false) => Err(laravel::abort_with(
+            403,
+            "Only people who can push to this repository on GitHub can change it here.",
+        )),
+        Err(GitHubApiError::Status(401)) => Err(laravel::abort_with(
+            403,
+            "Connect GitHub to change this repository.",
+        )),
+        Err(err) => {
+            tracing::warn!(owner, name, error = %err, "Failed to check repository permissions on GitHub");
+            Err(laravel::abort(502))
+        }
+    }
+}
+
 pub async fn update_settings(
+    Authenticated(user): Authenticated<User>,
     mut repository: Repository,
-    Authenticated(_user): Authenticated<User>,
     Valid(input): Valid<UpdateRepositorySettings>,
 ) -> laravel::Result<Json<serde_json::Value>> {
+    authorize_maintainer(user, &repository).await?;
     let patterns = normalize_globs(&input.viewed_globs)?;
 
     let default_branch = input.default_branch.trim().to_string();
@@ -430,9 +444,10 @@ pub async fn update_settings(
 }
 
 pub async fn destroy(
+    Authenticated(user): Authenticated<User>,
     repository: Repository,
-    Authenticated(_user): Authenticated<User>,
 ) -> laravel::Result<StatusCode> {
+    authorize_maintainer(user, &repository).await?;
     repository.delete().await?;
 
     Ok(StatusCode::NO_CONTENT)
@@ -862,15 +877,7 @@ pub async fn pull_show(
     let stack = detect_pull_stack(&pull, &open_pulls);
 
     let user_id = session.user_id();
-    let gh_repo = session
-        .call(|token| {
-            let owner = owner.clone();
-            let name = name.clone();
-            async move { github_cache::get_repository(token.as_deref(), user_id, &owner, &name).await }
-        })
-        .await
-        .ok()
-        .flatten();
+    let gh_repo = session.repository_access(&owner, &name).await.ok().map(|(repo, _)| repo);
     let merge_methods = gh_repo
         .as_ref()
         .map(|gh_repo| gh_repo.merge_methods())

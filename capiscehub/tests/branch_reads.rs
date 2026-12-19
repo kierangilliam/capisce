@@ -1,5 +1,14 @@
 use app::models::{BranchRead, Repository, User};
+use laravel::http::client::{self, HttpFake};
 use laravel::testing::prelude::*;
+
+/// The repositories are public on GitHub, so everyone may review them.
+fn public_github() -> HttpFake {
+    client::fake().with(
+        "api.github.com/repos/*",
+        json!({ "default_branch": "main", "private": false, "html_url": "" }),
+    )
+}
 
 async fn mark_read(app: &Application, user: &User, repository: &Repository, path: &str) {
     app.post(format!("/api/repositories/{}/reads", repository.id))
@@ -24,6 +33,7 @@ async fn read_paths(repository: &Repository) -> Vec<String> {
 
 #[laravel::test]
 async fn unmarks_only_the_given_files(app: Application) {
+    let _github = public_github();
     let user = User::factory().create().await.unwrap();
     let repository = Repository::factory().create().await.unwrap();
     for path in ["README.md", "src/lib.rs", "src/main.rs"] {
@@ -44,6 +54,7 @@ async fn unmarks_only_the_given_files(app: Application) {
 
 #[laravel::test]
 async fn leaves_other_users_and_branches_alone(app: Application) {
+    let _github = public_github();
     let user = User::factory().create().await.unwrap();
     let other = User::factory().create().await.unwrap();
     let repository = Repository::factory().create().await.unwrap();

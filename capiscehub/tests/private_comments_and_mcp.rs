@@ -1,10 +1,20 @@
 use app::models::{AgentToken, Comment, Repository, User};
 use app::services::github_client::sha256_hex;
 use laravel::model::{create, update};
+use laravel::http::client::{self, HttpFake};
 use laravel::testing::prelude::*;
+
+/// The repositories are public on GitHub, so everyone may review them.
+fn public_github() -> HttpFake {
+    client::fake().with(
+        "api.github.com/repos/*",
+        json!({ "default_branch": "main", "private": false, "html_url": "" }),
+    )
+}
 
 #[laravel::test]
 async fn private_comments_are_scoped_to_user_and_accessible_via_mcp(app: Application) {
+    let _github = public_github();
     let alice = User::factory().create().await.unwrap();
     let bob = User::factory().create().await.unwrap();
     let repo = create!(Repository {
@@ -115,6 +125,7 @@ async fn private_comments_are_scoped_to_user_and_accessible_via_mcp(app: Applica
 
 #[laravel::test]
 async fn pull_request_comments_keep_their_diff_side_and_reach_the_agent_with_pr_context(app: Application) {
+    let _github = public_github();
     let alice = User::factory().create().await.unwrap();
     let repo = create!(Repository {
         owner: "acme",

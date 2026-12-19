@@ -38,6 +38,11 @@ pub async fn store(
     Query(params): Query<AuthorizationParams>,
     request: Request,
 ) -> laravel::Result<Response> {
+    // Only the consent page's own script sends this header. A plain HTML form cannot, so a form
+    // planted in rendered repository Markdown can never approve an app as the viewer.
+    if request.header("x-inertia").is_none() {
+        return Err(laravel::abort(403));
+    }
     let decision: Decision = request.parse()?;
     let destination = match oauth::validate_authorization(&params).await? {
         Ok(authorization) => oauth::decide(&authorization, user.id, decision.approve).await?,

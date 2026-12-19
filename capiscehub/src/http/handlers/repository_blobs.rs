@@ -27,29 +27,19 @@ pub async fn resolve_scope(
     owner: &str,
     name: &str,
 ) -> laravel::Result<CacheScope> {
-    let user_id = session.user_id();
-    match session
-        .call(|token| async move {
-            github_cache::get_repository(token.as_deref(), user_id, owner, name).await
-        })
+    session
+        .repository_access(owner, name)
         .await
-    {
-        Ok(Some(gh_repo)) => Ok(CacheScope::for_repository(gh_repo.private, session.user_id())),
-        Ok(None) | Err(GitHubApiError::Status(404)) => Err(laravel::abort(404)),
-        Err(err) => {
-            tracing::warn!(owner, name, error = %err, "Failed to resolve GitHub repository scope for blob request");
-            if session.using_user_token() {
-                Ok(session.user_id().map_or(CacheScope::Public, CacheScope::User))
-            } else {
-                Ok(CacheScope::Public)
-            }
-        }
-    }
+        .map(|(_, scope)| scope)
+        .map_err(|denied| {
+            tracing::warn!(owner, name, ?denied, "Repository is not readable by this session");
+            denied.abort()
+        })
 }
 
 pub async fn show(
-    repository: Repository,
     Authenticated(user): Authenticated<User>,
+    repository: Repository,
     Query(query): Query<BlobQuery>,
 ) -> laravel::Result<Json<CachedBlob>> {
     let Some(path) = query.path.filter(|value| !value.is_empty()) else {
@@ -163,10 +153,10 @@ pub async fn raw_by_slug(
     let user = auth.user().await?;
     let mut session = GitHubSession::from_user(user).await;
 
-    let scope = resolve_scope(&mut session, &owner, &name).await?;
+    let mut scope = resolve_scope(&mut session, &owner, &name).await?;
     let git_ref = query.git_ref.unwrap_or_else(|| "main".to_string());
     let bytes = session
-        .call(|token| {
+        .call_scoped(&mut scope, |_, token| {
             let owner = owner.clone();
             let name = name.clone();
             let git_ref = git_ref.clone();

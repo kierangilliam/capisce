@@ -210,3 +210,21 @@ async fn signed_in_user_can_reconnect_github_via_oauth_redirect(
 
     Ok(())
 }
+
+#[laravel::test]
+async fn another_github_account_with_the_same_email_cannot_take_over_a_user(
+    app: Application,
+) -> laravel::Result<()> {
+    let user = User::factory().create().await?;
+    let _social = social::fake().with(
+        Provider::GITHUB,
+        social::User::fake("someone-else").verified_email(&user.email),
+    );
+
+    app.get("/auth/github/callback").await.assert_redirect();
+
+    let unchanged = User::find_or_fail(user.id).await?;
+    assert_eq!(unchanged.provider_id, user.provider_id);
+    assert!(unchanged.github_token.is_none());
+    Ok(())
+}

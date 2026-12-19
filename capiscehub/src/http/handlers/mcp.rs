@@ -183,12 +183,16 @@ async fn tool_list_comments(user_id: u64, args: &Value) -> Result<Value, String>
     let name = args.get("name").and_then(Value::as_str).ok_or("missing name")?;
     let unresolved_only = args.get("unresolved_only").and_then(Value::as_bool).unwrap_or(true);
 
-    let repository = Repository::query()
+    // An untracked repository answers like one with no comments: an error would tell anyone with
+    // a token which repositories, private ones included, other users track.
+    let Some(repository) = Repository::query()
         .filter(Repository::owner.eq(owner) & Repository::name.eq(name))
         .first()
         .await
         .map_err(|error| error.to_string())?
-        .ok_or_else(|| format!("repository {owner}/{name} not found"))?;
+    else {
+        return Ok(json!({ "repository": format!("{owner}/{name}"), "comments": [] }));
+    };
 
     let mut builder = Comment::query()
         .filter(Comment::repository_id.eq(repository.id) & Comment::user_id.eq(user_id))
@@ -323,16 +327,10 @@ async fn visible_repository(user_id: u64, slug: &str, git_ref: Option<&str>) -> 
     let user = User::find(user_id).await.map_err(|error| error.to_string())?;
     let mut session = GitHubSession::from_user(user).await;
     let not_visible = || format!("repository {slug} not found or not accessible");
-    let scope = repository_blobs::resolve_scope(&mut session, owner, name)
-        .await
-        .map_err(|_| not_visible())?;
+    let (gh_repo, scope) = session.repository_access(owner, name).await.map_err(|_| not_visible())?;
     let git_ref = match git_ref.filter(|value| !value.is_empty()) {
         Some(git_ref) => git_ref.to_string(),
-        None => github_cache::get_repository(session.token(), session.user_id(), owner, name)
-            .await
-            .ok()
-            .flatten()
-            .map_or_else(|| "main".to_string(), |repo| repo.default_branch),
+        None => gh_repo.default_branch,
     };
     Ok(VisibleRepository {
         session,

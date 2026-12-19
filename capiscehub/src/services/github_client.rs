@@ -255,7 +255,47 @@ struct PullDetailApiItem {
     base: PullBranchRef,
 }
 
+/// The API URL of a repository. Every piece a caller passes in goes through `segment`, `segments`
+/// or `query_value`: a raw `..`, `?` or `#` would point the request at another repository or
+/// endpoint than the one whose visibility was checked.
+fn repo_url(owner: &str, name: &str) -> Result<String, GitHubApiError> {
+    Ok(format!("{GITHUB_API}/repos/{}/{}", segment(owner)?, segment(name)?))
+}
+
+/// One percent-encoded path segment. `.` and `..` are refused, not encoded: URL parsing reads
+/// `%2e%2e` as `..` too.
+fn segment(value: &str) -> Result<String, GitHubApiError> {
+    if matches!(value, "" | "." | "..") {
+        return Err(GitHubApiError::Status(404));
+    }
+    let mut encoded = String::with_capacity(value.len());
+    for byte in value.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
+            encoded.push(byte as char);
+        } else {
+            encoded.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    Ok(encoded)
+}
+
+/// A `/`-separated path (a file path, or a branch name with slashes), each part a `segment`.
+fn segments(value: &str) -> Result<String, GitHubApiError> {
+    Ok(value.split('/').map(segment).collect::<Result<Vec<_>, _>>()?.join("/"))
+}
+
+fn query_value(value: &str) -> String {
+    url::form_urlencoded::byte_serialize(value.as_bytes()).collect()
+}
+
+/// A token for signed-out reads, honored only in local development, where it lends the developer's
+/// own GitHub login to raise the rate limit. A deployed server never holds a shared token: one that
+/// could see private repositories would be a standing way for a mistake to leak them, so signed-out
+/// visitors there read GitHub anonymously and see only what GitHub shows everyone.
 pub fn public_token() -> Option<String> {
+    if std::env::var("APP_ENV").as_deref() != Ok("local") {
+        return None;
+    }
     std::env::var("GITHUB_PUBLIC_TOKEN")
         .ok()
         .map(|value| value.trim().to_string())
@@ -284,7 +324,7 @@ pub async fn get_repository(
     owner: &str,
     name: &str,
 ) -> Result<Option<GitHubRepository>, GitHubApiError> {
-    let url = format!("{GITHUB_API}/repos/{owner}/{name}");
+    let url = repo_url(owner, name)?;
     let response = send_get(&url, token, "application/vnd.github+json").await?;
 
     let status = response.status().as_u16();
@@ -302,13 +342,41 @@ pub async fn get_repository(
     Ok(Some(parsed))
 }
 
+/// Whether `token`'s user can push to the repository. Read fresh every time: GitHub reports the
+/// permissions of whoever asks, so the answer must never come from a cache another user filled.
+pub async fn can_push(token: &str, owner: &str, name: &str) -> Result<bool, GitHubApiError> {
+    #[derive(Deserialize)]
+    struct Permissions {
+        #[serde(default)]
+        push: bool,
+    }
+    #[derive(Deserialize)]
+    struct WithPermissions {
+        permissions: Option<Permissions>,
+    }
+
+    let url = repo_url(owner, name)?;
+    let response = send_get(&url, Some(token), "application/vnd.github+json").await?;
+    let status = response.status().as_u16();
+    if status == 404 {
+        return Ok(false);
+    }
+    if !response.successful() {
+        return Err(GitHubApiError::Status(status));
+    }
+    let parsed: WithPermissions = response
+        .json()
+        .map_err(|error| GitHubApiError::Request(error.to_string()))?;
+    Ok(parsed.permissions.is_some_and(|permissions| permissions.push))
+}
+
 pub async fn resolve_branch_sha(
     token: Option<&str>,
     owner: &str,
     name: &str,
     branch: &str,
 ) -> Result<String, GitHubApiError> {
-    let url = format!("{GITHUB_API}/repos/{owner}/{name}/git/ref/heads/{branch}");
+    let url = format!("{base}/git/ref/heads/{branch}", base = repo_url(owner, name)?, branch = segments(branch)?);
     let response = send_get(&url, token, "application/vnd.github+json").await?;
 
     let status = response.status().as_u16();
@@ -334,8 +402,12 @@ pub async fn get_merge_base(
     head_sha: &str,
 ) -> Result<String, GitHubApiError> {
     // `per_page=1` keeps GitHub from listing every commit in the range; only the merge base is read.
-    let url =
-        format!("{GITHUB_API}/repos/{owner}/{name}/compare/{base_sha}...{head_sha}?per_page=1");
+    let url = format!(
+        "{base}/compare/{base_sha}...{head_sha}?per_page=1",
+        base = repo_url(owner, name)?,
+        base_sha = segment(base_sha)?,
+        head_sha = segment(head_sha)?,
+    );
     let response = send_get(&url, token, "application/vnd.github+json").await?;
 
     let status = response.status().as_u16();
@@ -365,7 +437,7 @@ pub async fn get_tree(
     name: &str,
     sha: &str,
 ) -> Result<GitTree, GitHubApiError> {
-    let url = format!("{GITHUB_API}/repos/{owner}/{name}/git/trees/{sha}?recursive=1");
+    let url = format!("{base}/git/trees/{sha}?recursive=1", base = repo_url(owner, name)?, sha = segment(sha)?);
     let response = send_get(&url, token, "application/vnd.github+json").await?;
 
     let status = response.status().as_u16();
@@ -398,7 +470,13 @@ pub async fn read_file(
     git_ref: &str,
     path: &str,
 ) -> Result<Option<String>, GitHubApiError> {
-    let url = format!("{GITHUB_API}/repos/{owner}/{name}/contents/{path}?ref={git_ref}");
+    let url = format!(
+        "{base}/contents/{path}?ref={git_ref}",
+        base = repo_url(owner,
+        name)?,
+        path = segments(path)?,
+        git_ref = query_value(git_ref),
+    );
     let response = send_get(&url, token, "application/vnd.github.raw+json").await?;
 
     let status = response.status().as_u16();
@@ -419,7 +497,13 @@ pub async fn read_file_bytes(
     git_ref: &str,
     path: &str,
 ) -> Result<Option<Vec<u8>>, GitHubApiError> {
-    let url = format!("{GITHUB_API}/repos/{owner}/{name}/contents/{path}?ref={git_ref}");
+    let url = format!(
+        "{base}/contents/{path}?ref={git_ref}",
+        base = repo_url(owner,
+        name)?,
+        path = segments(path)?,
+        git_ref = query_value(git_ref),
+    );
     let response = send_get(&url, token, "application/vnd.github.raw+json").await?;
 
     let status = response.status().as_u16();
@@ -444,7 +528,7 @@ pub async fn list_pulls(
         "all" => "all",
         _ => "open",
     };
-    let url = format!("{GITHUB_API}/repos/{owner}/{name}/pulls?state={api_state}&per_page=50");
+    let url = format!("{base}/pulls?state={api_state}&per_page=50", base = repo_url(owner, name)?);
     let response = send_get(&url, token, "application/vnd.github+json").await?;
 
     let status = response.status().as_u16();
@@ -492,7 +576,7 @@ pub async fn get_pull(
     name: &str,
     number: u64,
 ) -> Result<Option<GitHubPullDetail>, GitHubApiError> {
-    let url = format!("{GITHUB_API}/repos/{owner}/{name}/pulls/{number}");
+    let url = format!("{base}/pulls/{number}", base = repo_url(owner, name)?);
     // `full` adds `body_html`, whose attachment URLs are signed for a few minutes.
     let response = send_get(&url, token, "application/vnd.github.full+json").await?;
 
@@ -540,7 +624,7 @@ pub async fn list_pull_files(
     name: &str,
     number: u64,
 ) -> Result<Vec<GitHubPullFile>, GitHubApiError> {
-    let url = format!("{GITHUB_API}/repos/{owner}/{name}/pulls/{number}/files?per_page=100");
+    let url = format!("{base}/pulls/{number}/files?per_page=100", base = repo_url(owner, name)?);
     let response = send_get(&url, token, "application/vnd.github+json").await?;
 
     let status = response.status().as_u16();
@@ -578,7 +662,7 @@ pub async fn list_pull_comments(
     name: &str,
     number: u64,
 ) -> Result<Vec<GitHubPullComment>, GitHubApiError> {
-    let url = format!("{GITHUB_API}/repos/{owner}/{name}/pulls/{number}/comments?per_page=100");
+    let url = format!("{base}/pulls/{number}/comments?per_page=100", base = repo_url(owner, name)?);
     let response = send_get(&url, token, "application/vnd.github+json").await?;
 
     let status = response.status().as_u16();
@@ -608,12 +692,12 @@ pub async fn create_pull_comment(
 ) -> Result<GitHubPullComment, GitHubApiError> {
     let (url, payload) = if let Some(reply_id) = in_reply_to {
         (
-            format!("{GITHUB_API}/repos/{owner}/{name}/pulls/{number}/comments/{reply_id}/replies"),
+            format!("{base}/pulls/{number}/comments/{reply_id}/replies", base = repo_url(owner, name)?),
             serde_json::json!({ "body": body }),
         )
     } else {
         (
-            format!("{GITHUB_API}/repos/{owner}/{name}/pulls/{number}/comments"),
+            format!("{base}/pulls/{number}/comments", base = repo_url(owner, name)?),
             serde_json::json!({
                 "body": body,
                 "commit_id": commit_id,
@@ -724,7 +808,7 @@ pub async fn merge_pull(
     merge_method: &str,
     expected_head_sha: &str,
 ) -> Result<PullMergeOutcome, GitHubApiError> {
-    let url = format!("{GITHUB_API}/repos/{owner}/{name}/pulls/{number}/merge");
+    let url = format!("{base}/pulls/{number}/merge", base = repo_url(owner, name)?);
     let sent = send_write(
         client::put(&url),
         token,
@@ -822,7 +906,7 @@ pub async fn merge_pull_async(
     merge_method: &str,
     expected_head_sha: &str,
 ) -> Result<AsyncMergeOutcome, GitHubApiError> {
-    let url = format!("{GITHUB_API}/repos/{owner}/{name}/pulls/{number}/merge-async");
+    let url = format!("{base}/pulls/{number}/merge-async", base = repo_url(owner, name)?);
     let sent = send_write(
         client::put(&url),
         token,
@@ -847,7 +931,7 @@ pub async fn get_async_merge(
     number: u64,
     uuid: &str,
 ) -> Result<AsyncMerge, GitHubApiError> {
-    let url = format!("{GITHUB_API}/repos/{owner}/{name}/pulls/{number}/merge-async/{uuid}");
+    let url = format!("{base}/pulls/{number}/merge-async/{uuid}", base = repo_url(owner, name)?);
     let sent = send_write(client::get(&url), token, STACKS_API_VERSION, None).await?;
     if !sent.successful() {
         return Err(GitHubApiError::Status(sent.status));
@@ -915,7 +999,7 @@ pub async fn get_pull_stack(
     name: &str,
     number: u64,
 ) -> Result<Option<NativeStack>, GitHubApiError> {
-    let url = format!("{GITHUB_API}/repos/{owner}/{name}/stacks?pull_request={number}");
+    let url = format!("{base}/stacks?pull_request={number}", base = repo_url(owner, name)?);
     let sent = send_write(client::get(&url), token, STACKS_API_VERSION, None).await?;
     if matches!(sent.status, 404 | 410 | 422) {
         return Ok(None);
@@ -983,7 +1067,7 @@ pub async fn update_pull_base(
     number: u64,
     base: &str,
 ) -> Result<WriteOutcome, GitHubApiError> {
-    let url = format!("{GITHUB_API}/repos/{owner}/{name}/pulls/{number}");
+    let url = format!("{base}/pulls/{number}", base = repo_url(owner, name)?);
     let body = serde_json::json!({ "base": base });
     Ok(send_write(client::patch(&url), token, REST_API_VERSION, Some(body)).await?.into())
 }
@@ -996,7 +1080,7 @@ pub async fn update_pull_state(
     number: u64,
     state: &str,
 ) -> Result<WriteOutcome, GitHubApiError> {
-    let url = format!("{GITHUB_API}/repos/{owner}/{name}/pulls/{number}");
+    let url = format!("{base}/pulls/{number}", base = repo_url(owner, name)?);
     let body = serde_json::json!({ "state": state });
     Ok(send_write(client::patch(&url), token, REST_API_VERSION, Some(body)).await?.into())
 }
@@ -1009,7 +1093,7 @@ pub async fn update_pull_branch(
     number: u64,
     expected_head_sha: &str,
 ) -> Result<WriteOutcome, GitHubApiError> {
-    let url = format!("{GITHUB_API}/repos/{owner}/{name}/pulls/{number}/update-branch");
+    let url = format!("{base}/pulls/{number}/update-branch", base = repo_url(owner, name)?);
     let body = serde_json::json!({ "expected_head_sha": expected_head_sha });
     Ok(send_write(client::put(&url), token, REST_API_VERSION, Some(body)).await?.into())
 }
@@ -1020,7 +1104,7 @@ pub async fn delete_branch(
     name: &str,
     branch: &str,
 ) -> Result<WriteOutcome, GitHubApiError> {
-    let url = format!("{GITHUB_API}/repos/{owner}/{name}/git/refs/heads/{branch}");
+    let url = format!("{base}/git/refs/heads/{branch}", base = repo_url(owner, name)?, branch = segments(branch)?);
     Ok(send_write(client::delete(&url), token, REST_API_VERSION, None).await?.into())
 }
 

@@ -1,6 +1,7 @@
 use laravel::model::create;
 use laravel::prelude::*;
 
+use crate::http::handlers::repositories::authorize_reader;
 use crate::models::{Comment, Repository, User};
 
 #[laravel::query]
@@ -32,10 +33,11 @@ pub struct NewComment {
 }
 
 pub async fn index(
-    repository: Repository,
     Authenticated(user): Authenticated<User>,
+    repository: Repository,
     Query(query): Query<CommentQuery>,
 ) -> laravel::Result<Json<Vec<Comment>>> {
+    authorize_reader(&user, &repository).await?;
     let mut builder = Comment::query()
         .filter(Comment::repository_id.eq(repository.id) & Comment::user_id.eq(user.id))
         .order_by(Comment::created_at.asc());
@@ -71,10 +73,11 @@ pub async fn index(
 }
 
 pub async fn store(
-    repository: Repository,
     Authenticated(user): Authenticated<User>,
+    repository: Repository,
     Valid(input): Valid<NewComment>,
 ) -> laravel::Result<Json<Comment>> {
+    authorize_reader(&user, &repository).await?;
     let comment = create!(Comment {
         repository_id: repository.id,
         user_id: user.id,

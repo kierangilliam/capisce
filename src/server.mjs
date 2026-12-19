@@ -220,8 +220,45 @@ async function handle_notes(request, response, id) {
   return send(response, 405, { error: "Use GET, POST, PATCH or DELETE." });
 }
 
+const LOCAL_HOSTS = ["localhost", "127.0.0.1", "[::1]"];
+
+/**
+ * Why a request must be refused, if it must. The server answers only on this machine, and a web page open in the
+ * reader's browser must not reach it: a page that rebinds its own domain to 127.0.0.1 arrives with a foreign Host
+ * header, and a page that posts here from another site says so in Origin and Sec-Fetch-Site. Agents and curl send
+ * neither header, so they still get in.
+ */
+function foreign_request(request) {
+  const host = request.headers.host ?? "";
+  if (!LOCAL_HOSTS.includes(host.replace(/:\d+$/, ""))) {
+    return "This server only answers on localhost.";
+  }
+  if (request.method === "GET" || request.method === "HEAD") {
+    return undefined;
+  }
+  const site = request.headers["sec-fetch-site"];
+  const origin = request.headers.origin;
+  const cross_site = site !== undefined && site !== "same-origin" && site !== "none";
+  if (cross_site || (origin !== undefined && !same_host(origin, host))) {
+    return "Only this page can change its comments and notes.";
+  }
+  return undefined;
+}
+
+function same_host(origin, host) {
+  try {
+    return new URL(origin).host === host;
+  } catch {
+    return false;
+  }
+}
+
 const server = createServer(async (request, response) => {
   const path = new URL(request.url, "http://localhost").pathname;
+  const refused = foreign_request(request);
+  if (refused !== undefined) {
+    return send(response, 403, { error: refused });
+  }
   try {
     const reply_match = /^\/api\/comments\/([\w-]+)\/replies$/.exec(path);
     if (reply_match !== null && request.method === "POST") {

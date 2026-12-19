@@ -20,6 +20,7 @@ pub async fn authorization_server(request: Request) -> Json<Value> {
         "authorization_endpoint": format!("{origin}/oauth/authorize"),
         "token_endpoint": format!("{origin}/api/oauth/token"),
         "registration_endpoint": format!("{origin}/api/oauth/register"),
+        "revocation_endpoint": format!("{origin}/api/oauth/revoke"),
         "response_types_supported": ["code"],
         "grant_types_supported": ["authorization_code", "refresh_token"],
         "code_challenge_methods_supported": ["S256"],

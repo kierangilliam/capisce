@@ -812,57 +812,12 @@ pub async fn pull_show(
     let viewed_settings = ViewedSettings::load(repository.id).await?;
     let auto_viewed_paths = viewed_settings.auto_viewed_paths(&files);
 
-    let mut viewed_paths: Vec<String> = Vec::new();
-    let mut changed_since_viewed_shas: HashMap<String, String> = HashMap::new();
-    let mut changed_since_viewed_base_shas: HashMap<String, String> = HashMap::new();
-    let mut pull_node_id: Option<String> = None;
-
-    if let Some(uid) = session.user_id() {
-        let mut gh_viewed: Option<Vec<String>> = None;
-        if let Ok(gh) = session
-            .call_authenticated(|token| {
-                let owner = owner.clone();
-                let name = name.clone();
-                let head = pull.head_sha.clone();
-                async move {
-                    github_cache::get_pull_viewed_files(uid, &token, &owner, &name, number, Some(&head))
-                        .await
-                }
-            })
-            .await
-        {
-            pull_node_id = gh.node_id;
-            gh_viewed = Some(gh.viewed);
-        }
-
-        if let Some(repo_id) = repository.id {
-            let db_reviews = PrFileReview::query()
-                .filter(
-                    PrFileReview::repository_id.eq(repo_id)
-                        & PrFileReview::user_id.eq(uid)
-                        & PrFileReview::pull_number.eq(number as i64),
-                )
-                .get()
-                .await?;
-            // Viewed at an older head: GitHub keeps a file viewed when the push left it untouched, so
-            // only a file GitHub no longer reports viewed (or with no GitHub state) changed since.
-            for review in db_reviews {
-                let still_viewed_on_github = gh_viewed.as_ref().is_some_and(|paths| paths.contains(&review.path));
-                if review.viewed_sha == pull.head_sha || still_viewed_on_github {
-                    viewed_paths.push(review.path);
-                } else {
-                    if let Some(base_sha) = review.viewed_base_sha.filter(|sha| *sha != pull.base_sha) {
-                        changed_since_viewed_base_shas.insert(review.path.clone(), base_sha);
-                    }
-                    changed_since_viewed_shas.insert(review.path, review.viewed_sha);
-                }
-            }
-        }
-
-        viewed_paths.extend(gh_viewed.unwrap_or_default());
-        viewed_paths.sort();
-        viewed_paths.dedup();
-    }
+    let PullViewedState {
+        viewed_paths,
+        changed_since_viewed_shas,
+        changed_since_viewed_base_shas,
+        pull_node_id,
+    } = load_pull_viewed_state(&mut session, repository.id, &owner, &name, &pull).await?;
 
     let open_pulls = session
         .call_scoped(&mut scope, |scope, token| {
@@ -909,6 +864,83 @@ pub async fn pull_show(
             github_connected,
         },
     ))
+}
+
+/// The files the signed-in user has viewed at the pull's current head (on GitHub or here), and the
+/// ones they viewed at an older head that have changed since.
+pub struct PullViewedState {
+    pub viewed_paths: Vec<String>,
+    pub changed_since_viewed_shas: HashMap<String, String>,
+    pub changed_since_viewed_base_shas: HashMap<String, String>,
+    pub pull_node_id: Option<String>,
+}
+
+pub async fn load_pull_viewed_state(
+    session: &mut GitHubSession,
+    repository_id: Option<u64>,
+    owner: &str,
+    name: &str,
+    pull: &github_client::GitHubPullDetail,
+) -> laravel::Result<PullViewedState> {
+    let number = pull.number;
+    let mut viewed_paths: Vec<String> = Vec::new();
+    let mut changed_since_viewed_shas: HashMap<String, String> = HashMap::new();
+    let mut changed_since_viewed_base_shas: HashMap<String, String> = HashMap::new();
+    let mut pull_node_id: Option<String> = None;
+
+    if let Some(uid) = session.user_id() {
+        let mut gh_viewed: Option<Vec<String>> = None;
+        if let Ok(gh) = session
+            .call_authenticated(|token| {
+                let owner = owner.to_string();
+                let name = name.to_string();
+                let head = pull.head_sha.clone();
+                async move {
+                    github_cache::get_pull_viewed_files(uid, &token, &owner, &name, number, Some(&head))
+                        .await
+                }
+            })
+            .await
+        {
+            pull_node_id = gh.node_id;
+            gh_viewed = Some(gh.viewed);
+        }
+
+        if let Some(repo_id) = repository_id {
+            let db_reviews = PrFileReview::query()
+                .filter(
+                    PrFileReview::repository_id.eq(repo_id)
+                        & PrFileReview::user_id.eq(uid)
+                        & PrFileReview::pull_number.eq(number as i64),
+                )
+                .get()
+                .await?;
+            // Viewed at an older head: GitHub keeps a file viewed when the push left it untouched, so
+            // only a file GitHub no longer reports viewed (or with no GitHub state) changed since.
+            for review in db_reviews {
+                let still_viewed_on_github = gh_viewed.as_ref().is_some_and(|paths| paths.contains(&review.path));
+                if review.viewed_sha == pull.head_sha || still_viewed_on_github {
+                    viewed_paths.push(review.path);
+                } else {
+                    if let Some(base_sha) = review.viewed_base_sha.filter(|sha| *sha != pull.base_sha) {
+                        changed_since_viewed_base_shas.insert(review.path.clone(), base_sha);
+                    }
+                    changed_since_viewed_shas.insert(review.path, review.viewed_sha);
+                }
+            }
+        }
+
+        viewed_paths.extend(gh_viewed.unwrap_or_default());
+        viewed_paths.sort();
+        viewed_paths.dedup();
+    }
+
+    Ok(PullViewedState {
+        viewed_paths,
+        changed_since_viewed_shas,
+        changed_since_viewed_base_shas,
+        pull_node_id,
+    })
 }
 
 /// The user's most recent stack merge that includes this pull request, so a reload keeps showing its progress.

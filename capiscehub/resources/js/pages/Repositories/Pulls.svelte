@@ -8,6 +8,10 @@
     import PullPreview from '@/components/PullPreview.svelte';
     import RepositorySettingsModal from '@/components/RepositorySettingsModal.svelte';
     import ShortcutHint from '@/components/ShortcutHint.svelte';
+    import ViewedDonut from '@/components/ViewedDonut.svelte';
+    import { create_load_queue } from '@/lib/load_queue';
+    import { pull_api_base } from '@/lib/merge_state';
+    import { row_status, viewed_storage_key, type PullReviewProgress, type PullRowStatus } from '@/lib/pull_progress';
     import { group_pull_stacks, group_rows_by_day, row_updated_at, type PullListRow } from '@/lib/pr_stacks';
     import { tidy_menu, type MenuEntry } from '@/lib/menu';
     import { viewport } from '@/lib/viewport.svelte';
@@ -251,6 +255,58 @@
         return target instanceof HTMLElement && Boolean(target.closest('a, button'));
     }
 
+    // Each open pull request's viewed files and conflicts, fetched a few at a time in screen order.
+    let progress = $state<Record<number, PullReviewProgress>>({});
+    const progress_queue = create_load_queue({ concurrency: 4 });
+
+    function wants_progress(pull: GitHubPullRequest): boolean {
+        return pull.state === 'open' && !pull.merged;
+    }
+
+    // Every open pull request on screen, a collapsed stack's members included (its row sums them up).
+    let progress_wanted = $derived(
+        days.flatMap((day) => day.rows.flatMap((row) => (row.kind === 'pull' ? [row.pull] : row.pulls))).filter(wants_progress),
+    );
+
+    $effect(() => {
+        progress_wanted.forEach((pull, index) => {
+            const number = pull.number;
+            if (progress[number]) return;
+            progress_queue.want(String(number), index, async () => {
+                const response = await fetch(`${pull_api_base(repository, number)}/review-progress`, {
+                    headers: { accept: 'application/json' },
+                });
+                if (response.ok) progress[number] = (await response.json()) as PullReviewProgress;
+            });
+        });
+    });
+
+    function read_stored_viewed(number: number, head_sha: string): Record<string, boolean> {
+        if (user) return {};
+        try {
+            const raw = localStorage.getItem(viewed_storage_key(repository.owner, repository.name, number, head_sha));
+            return raw ? (JSON.parse(raw) as Record<string, boolean>) : {};
+        } catch {
+            return {};
+        }
+    }
+
+    function status_of(number: number): PullRowStatus | null {
+        const loaded = progress[number];
+        return loaded ? row_status(loaded, read_stored_viewed(number, loaded.head_sha)) : null;
+    }
+
+    // A stack's files and viewed files summed over its open members, once they've all loaded.
+    function stack_status(stack: GitHubPullRequest[]): PullRowStatus | null {
+        const statuses = stack.filter(wants_progress).map((pull) => status_of(pull.number));
+        if (statuses.length === 0 || statuses.some((status) => !status)) return null;
+        return (statuses as PullRowStatus[]).reduce((sum, status) => ({
+            viewed: sum.viewed + status.viewed,
+            total: sum.total + status.total,
+            conflicts: sum.conflicts || status.conflicts,
+        }));
+    }
+
     function stack_authors(stack: GitHubPullRequest[]): string {
         return [...new Set(stack.map((pull) => pull.user_login))].join(', ');
     }
@@ -373,6 +429,8 @@
                                 {:else}
                                     {@const open = stack_open(row)}
                                     {@const slot = jump_index.get(row.key)}
+                                    {@const tracked = row.pulls.some(wants_progress)}
+                                    {@const status = tracked ? stack_status(row.pulls) : null}
                                     <li
                                         class="pr-row stack-row"
                                         class:open
@@ -401,6 +459,12 @@
                                             </span>
                                             <span class="pr-title">{row.pulls[0].title}</span>
                                             <span class="pr-spacer"></span>
+                                            {#if !open && status?.conflicts}
+                                                <span class="conflicts" title="Pull requests in this stack conflict with their base">
+                                                    Conflicts
+                                                </span>
+                                            {/if}
+                                            {#if !open && tracked}<ViewedDonut {status} />{/if}
                                             <span class="stack-caret" class:open aria-hidden="true">›</span>
                                         </button>
                                         <div class="pr-meta">
@@ -453,6 +517,7 @@
 {#snippet pull_row(pull: GitHubPullRequest)}
     {@const badge = state_label(pull)}
     {@const slot = jump_index.get(`pull-${pull.number}`)}
+    {@const status = wants_progress(pull) ? status_of(pull.number) : null}
     <div class="pr-main">
         <span class="badge-anchor">
             <span class="state-badge {badge.toLowerCase()}">{badge}</span>
@@ -467,6 +532,12 @@
             {pull.title}
         </a>
         <span class="pr-spacer"></span>
+        {#if status?.conflicts}
+            <span class="conflicts" title="This branch has conflicts with {pull.base_ref} that must be resolved">
+                Conflicts
+            </span>
+        {/if}
+        {#if wants_progress(pull)}<ViewedDonut {status} />{/if}
         <a href={pull.html_url} target="_blank" rel="noreferrer" class="gh-link" title="Open on GitHub">
             GitHub ↗
         </a>
@@ -672,6 +743,22 @@
         color: var(--text);
     }
     .pr-spacer { flex: 1; }
+    /* Conflicts only show on the row under the pointer or the keyboard focus; the chip keeps its
+       space when hidden so the title doesn't reflow as it appears. */
+    .conflicts {
+        visibility: hidden;
+        padding: 2px 8px;
+        border-radius: 2em;
+        background: #ffebe9;
+        color: var(--danger);
+        font-size: 11px;
+        font-weight: 600;
+        white-space: nowrap;
+    }
+    .pr-row:hover > .pr-main .conflicts,
+    .pr-row.focused > .pr-main .conflicts,
+    .stack-row:hover > .stack-summary .conflicts,
+    .stack-row.focused > .stack-summary .conflicts { visibility: visible; }
     .gh-link {
         font-size: 12px;
         color: var(--muted);

@@ -35,6 +35,8 @@ pub struct FakePull {
     pub conflicts_on_update: bool,
     /// The merge endpoint answers with this status and message instead of merging.
     pub merge_rejection: Option<(u16, String)>,
+    /// The files it changes, as (path, status).
+    pub files: Vec<(String, String)>,
 }
 
 impl FakePull {
@@ -52,6 +54,7 @@ impl FakePull {
             unknown_mergeable_reads: 0,
             conflicts_on_update: false,
             merge_rejection: None,
+            files: vec![("src/lib.rs".to_string(), "modified".to_string())],
         }
     }
 }
@@ -162,7 +165,7 @@ fn pull_json(pull: &FakePull, mergeable: Option<bool>) -> serde_json::Value {
         "updated_at": "2026-12-07T12:00:00Z",
         "additions": 1,
         "deletions": 0,
-        "changed_files": 1,
+        "changed_files": pull.files.len(),
         "user": { "login": "alice" },
         "head": { "ref": pull.head_ref, "sha": pull.head_sha },
         "base": { "ref": pull.base_ref, "sha": sha('0') },
@@ -240,6 +243,19 @@ fn respond(state: &Mutex<State>, request: &Request) -> FakeResponse {
                 pull.mergeable
             };
             client::response().json(pull_json(pull, mergeable))
+        }
+        (Method::GET, ["pulls", number, "files"]) => {
+            let Some(pull) = state.pulls.get(&number.parse().unwrap()) else {
+                return error(404, "Not Found");
+            };
+            let files: Vec<_> = pull
+                .files
+                .iter()
+                .map(|(path, status)| {
+                    json!({ "filename": path, "status": status, "additions": 1, "deletions": 1, "changes": 2 })
+                })
+                .collect();
+            client::response().json(json!(files))
         }
         (Method::PATCH, ["pulls", number]) => {
             let pull = state.pulls.get_mut(&number.parse().unwrap()).unwrap();

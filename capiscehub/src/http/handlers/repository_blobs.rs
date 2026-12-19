@@ -134,6 +134,7 @@ fn content_type_for_path(path: &str) -> &'static str {
         "webp" => "image/webp",
         "svg" => "image/svg+xml",
         "ico" => "image/x-icon",
+        "bmp" => "image/bmp",
         "avif" => "image/avif",
         "mp4" => "video/mp4",
         "webm" => "video/webm",

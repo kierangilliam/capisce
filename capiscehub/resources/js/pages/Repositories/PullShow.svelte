@@ -9,6 +9,7 @@
     import Spinner from '@/components/focus/Spinner.svelte';
     import IdeFileView from '@/components/IdeFileView.svelte';
     import FlavorNotice from '@/components/FlavorNotice.svelte';
+    import ImageDiff from '@/components/ImageDiff.svelte';
     import ImageLightbox from '@/components/ImageLightbox.svelte';
     import IdeOverlays from '@/components/IdeOverlays.svelte';
     import MergeButton from '@/components/MergeButton.svelte';
@@ -31,6 +32,7 @@
     import { build_file_tree, collect_dir_files, tree_file_order, type TreeFileItem } from '@/lib/file_tree';
     import { flavor, flavor_commands, flavor_menu_entry } from '@/lib/flavor.svelte';
     import { xsrf_headers } from '@/lib/http';
+    import { is_image_path, is_svg_path } from '@/lib/image_diff';
     import { zoomable_images } from '@/lib/lightbox.svelte';
     import { create_load_queue } from '@/lib/load_queue';
     import type { RenderedFile } from '@/lib/rendered';
@@ -393,7 +395,20 @@
         return blob_cache[`${sha}:${path}`] !== undefined && render_known(sha, path);
     }
 
+    /** Raster images are drawn from their raw bytes instead of diffed as text. */
+    function is_raster_image(file: GitHubPullFile): boolean {
+        return is_image_path(file.filename) && !is_svg_path(file.filename);
+    }
+
+    function image_sides(file: GitHubPullFile) {
+        return {
+            base: has_base(file) ? { git_ref: pull.base_sha, path: file.previous_filename ?? file.filename } : null,
+            head: file.status === 'removed' ? null : { git_ref: pull.head_sha, path: file.filename },
+        };
+    }
+
     function needs_load(file: GitHubPullFile, base_override?: string): boolean {
+        if (is_raster_image(file)) return false;
         // The blob response carries the server-rendered pseudocode, so the blobs are all a file needs.
         return file_blobs(file, base_override).some((blob) => !blob_loaded(blob.sha, blob.path));
     }
@@ -2444,7 +2459,9 @@
                     {/if}
                 </div>
                 <div class="diff-scroll" bind:this={diff_scroll_el}>
-                    {#if active_file.status === 'removed'}
+                    {#if is_image_path(active_file.filename) && (is_raster_image(active_file) || active_file.status === 'removed')}
+                        <ImageDiff owner={repository.owner} name={repository.name} {...image_sides(active_file)} />
+                    {:else if active_file.status === 'removed'}
                         <p class="empty">This file was deleted in this PR.</p>
                     {:else if loading_files[active_file.filename] && !head_raw}
                         <div class="loading-skeleton" role="status" aria-label="Loading file">
@@ -2457,6 +2474,9 @@
                             <p class="since-banner transform-error" title={transform_error}>
                                 Couldn't render pseudocode: {transform_error}. Showing {language}.
                             </p>
+                        {/if}
+                        {#if is_svg_path(active_file.filename) && !is_context}
+                            <ImageDiff owner={repository.owner} name={repository.name} {...image_sides(active_file)} />
                         {/if}
                         <IdeFileView
                             filename={active_file.filename}
@@ -2702,6 +2722,8 @@
                                             Load diff
                                         </button>
                                     </div>
+                                {:else if is_raster_image(file)}
+                                    <ImageDiff owner={repository.owner} name={repository.name} {...image_sides(file)} />
                                 {:else if built && built.hunks.length > 0}
                                     {@const transform_error = pseudocode_error(file, since_active ? since_sha : undefined)}
                                     <div
@@ -2709,6 +2731,9 @@
                                         data-pseudocode={built.pseudocode ? 'true' : undefined}
                                         style:--estimated-height="{estimated_diff_height(file)}px"
                                     >
+                                        {#if is_svg_path(file.filename)}
+                                            <ImageDiff owner={repository.owner} name={repository.name} {...image_sides(file)} />
+                                        {/if}
                                         {#if transform_error}
                                             <p class="since-banner transform-error" title={transform_error}>
                                                 Couldn't render pseudocode: {transform_error}. Showing the {language} diff.

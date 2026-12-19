@@ -1,6 +1,6 @@
 use std::sync::{Arc, Mutex};
 
-use app::models::{PrFileReview, Repository, User};
+use app::models::{PrFileReview, Repository, RepositoryViewedGlob, User};
 use app::services::github_cache::{CacheScope, key_for_pull};
 use laravel::cache;
 use laravel::auth::social::Token;
@@ -322,6 +322,67 @@ async fn viewed_state_cached_at_an_older_head_is_refetched(app: Application) -> 
         .equals("pull.head_sha", NEW_HEAD)
         .equals("viewed_paths", json!(["src/main.rs"]))
         .equals("changed_since_viewed_shas", json!({ "src/lib.rs": HEAD }));
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn un_marking_a_viewed_by_default_file_keeps_it_unviewed(app: Application) -> laravel::Result<()> {
+    let user = signed_in_user().await?;
+    let mut repo = create!(Repository {
+        owner: "acme",
+        name: "demo",
+        default_branch: "main"
+    })
+    .await?;
+    update!(repo { viewed_settings_configured: true }).await?;
+    create!(RepositoryViewedGlob {
+        repository_id: repo.id,
+        pattern: "tests/**".to_string(),
+    })
+    .await?;
+    let _http = client::fake()
+        .with(
+            "api.github.com/repos/acme/demo/pulls/42/files*",
+            json!([
+                { "filename": "src/lib.rs", "status": "modified", "additions": 1, "deletions": 0, "changes": 1, "patch": "@@ -1 +1 @@\n-a\n+b" },
+                { "filename": "tests/lib.rs", "status": "modified", "additions": 1, "deletions": 0, "changes": 1, "patch": "@@ -1 +1 @@\n-a\n+b" }
+            ]),
+        )
+        .with("api.github.com/repos/acme/demo/pulls/42", pull_json(42, "feature", "main"))
+        .with("api.github.com/repos/acme/demo/pulls?*", json!([pull_json(42, "feature", "main")]))
+        .with("api.github.com/repos/acme/demo", repo_json())
+        .with("api.github.com/graphql", viewed_json(&[]));
+
+    app.get("/acme/demo/pull/42")
+        .acting_as(&user)
+        .await
+        .assert_inertia()
+        .equals("auto_viewed_paths", json!(["tests/lib.rs"]));
+
+    app.post("/api/github/acme/demo/pull/42/viewed")
+        .acting_as(&user)
+        .json(json!({ "paths": ["tests/lib.rs"], "viewed": false, "head_sha": HEAD, "pull_node_id": "PR_42" }))
+        .await
+        .assert_ok();
+    app.get("/acme/demo/pull/42")
+        .acting_as(&user)
+        .await
+        .assert_inertia()
+        .equals("auto_viewed_paths", json!([]))
+        .equals("viewed_paths", json!([]));
+
+    app.post("/api/github/acme/demo/pull/42/viewed")
+        .acting_as(&user)
+        .json(json!({ "paths": ["tests/lib.rs"], "viewed": true, "head_sha": HEAD, "pull_node_id": "PR_42" }))
+        .await
+        .assert_ok();
+    app.get("/acme/demo/pull/42")
+        .acting_as(&user)
+        .await
+        .assert_inertia()
+        .equals("auto_viewed_paths", json!(["tests/lib.rs"]))
+        .equals("viewed_paths", json!(["tests/lib.rs"]));
 
     Ok(())
 }

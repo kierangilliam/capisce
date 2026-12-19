@@ -55,6 +55,7 @@ pub async fn show(
     let viewed_settings = ViewedSettings::load(repository.id).await?;
     let viewed = load_pull_viewed_state(&mut session, repository.id, &owner, &name, &pull).await?;
     let mut viewed_paths = viewed_settings.auto_viewed_paths(&files);
+    viewed_paths.retain(|path| !viewed.unviewed_paths.contains(path));
     viewed_paths.extend(viewed.viewed_paths);
     viewed_paths.retain(|path| files.iter().any(|file| &file.filename == path));
     viewed_paths.sort();

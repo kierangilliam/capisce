@@ -731,11 +731,13 @@
         initialized_for = pull.number;
 
         const initial: Record<string, boolean> = {};
+        for (const path of auto_viewed_paths) initial[path] = true;
+        for (const path of viewed_paths) initial[path] = true;
+        // Signed out, the saved choice wins over "viewed by default" globs, so an un-marked file stays unviewed.
+        // Signed in, the server already leaves un-marked files out of `auto_viewed_paths`.
         if (!user) {
             Object.assign(initial, read_ls<Record<string, boolean>>(viewed_storage_key, {}));
         }
-        for (const path of auto_viewed_paths) initial[path] = true;
-        for (const path of viewed_paths) initial[path] = true;
         viewed = initial;
         changed_since = { ...changed_since_viewed_shas };
 

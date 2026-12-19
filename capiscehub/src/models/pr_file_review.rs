@@ -12,6 +12,9 @@ pub struct PrFileReview {
     pub path: String,
     pub viewed_sha: String,
     pub viewed_base_sha: Option<String>,
+    /// The reviewer un-marked this file: it stays unviewed even when a "viewed by default" glob matches it.
+    #[default]
+    pub unviewed: bool,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
 

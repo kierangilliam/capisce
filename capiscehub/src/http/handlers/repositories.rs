@@ -810,14 +810,16 @@ pub async fn pull_show(
     let (pull, files) = pull_and_files?;
 
     let viewed_settings = ViewedSettings::load(repository.id).await?;
-    let auto_viewed_paths = viewed_settings.auto_viewed_paths(&files);
-
     let PullViewedState {
         viewed_paths,
+        unviewed_paths,
         changed_since_viewed_shas,
         changed_since_viewed_base_shas,
         pull_node_id,
     } = load_pull_viewed_state(&mut session, repository.id, &owner, &name, &pull).await?;
+    // A file the reviewer un-marked stays unviewed even when a "viewed by default" glob matches it.
+    let mut auto_viewed_paths = viewed_settings.auto_viewed_paths(&files);
+    auto_viewed_paths.retain(|path| !unviewed_paths.contains(path));
 
     let open_pulls = session
         .call_scoped(&mut scope, |scope, token| {
@@ -870,6 +872,8 @@ pub async fn pull_show(
 /// ones they viewed at an older head that have changed since.
 pub struct PullViewedState {
     pub viewed_paths: Vec<String>,
+    /// Files the reviewer explicitly un-marked, which override "viewed by default" globs.
+    pub unviewed_paths: Vec<String>,
     pub changed_since_viewed_shas: HashMap<String, String>,
     pub changed_since_viewed_base_shas: HashMap<String, String>,
     pub pull_node_id: Option<String>,
@@ -884,6 +888,7 @@ pub async fn load_pull_viewed_state(
 ) -> laravel::Result<PullViewedState> {
     let number = pull.number;
     let mut viewed_paths: Vec<String> = Vec::new();
+    let mut unviewed_paths: Vec<String> = Vec::new();
     let mut changed_since_viewed_shas: HashMap<String, String> = HashMap::new();
     let mut changed_since_viewed_base_shas: HashMap<String, String> = HashMap::new();
     let mut pull_node_id: Option<String> = None;
@@ -918,6 +923,10 @@ pub async fn load_pull_viewed_state(
             // Viewed at an older head: GitHub keeps a file viewed when the push left it untouched, so
             // only a file GitHub no longer reports viewed (or with no GitHub state) changed since.
             for review in db_reviews {
+                if review.unviewed {
+                    unviewed_paths.push(review.path);
+                    continue;
+                }
                 let still_viewed_on_github = gh_viewed.as_ref().is_some_and(|paths| paths.contains(&review.path));
                 if review.viewed_sha == pull.head_sha || still_viewed_on_github {
                     viewed_paths.push(review.path);
@@ -937,6 +946,7 @@ pub async fn load_pull_viewed_state(
 
     Ok(PullViewedState {
         viewed_paths,
+        unviewed_paths,
         changed_since_viewed_shas,
         changed_since_viewed_base_shas,
         pull_node_id,
@@ -985,26 +995,26 @@ pub async fn pull_mark_viewed(
                 .first()
                 .await?;
 
-            if input.viewed {
-                if let Some(mut review) = existing {
-                    update!(review {
-                        viewed_sha: input.head_sha.clone(),
-                        viewed_base_sha: input.base_sha.clone(),
-                    })
-                    .await?;
-                } else {
-                    create!(PrFileReview {
-                        repository_id,
-                        user_id,
-                        pull_number: number as i64,
-                        path: path.clone(),
-                        viewed_sha: input.head_sha.clone(),
-                        viewed_base_sha: input.base_sha.clone(),
-                    })
-                    .await?;
-                }
-            } else if let Some(review) = existing {
-                review.delete().await?;
+            // Un-marking keeps a row flagged `unviewed` so a "viewed by default" glob can't re-mark the file.
+            let unviewed = !input.viewed;
+            if let Some(mut review) = existing {
+                update!(review {
+                    viewed_sha: input.head_sha.clone(),
+                    viewed_base_sha: input.base_sha.clone(),
+                    unviewed: unviewed,
+                })
+                .await?;
+            } else {
+                create!(PrFileReview {
+                    repository_id,
+                    user_id,
+                    pull_number: number as i64,
+                    path: path.clone(),
+                    viewed_sha: input.head_sha.clone(),
+                    viewed_base_sha: input.base_sha.clone(),
+                    unviewed: unviewed,
+                })
+                .await?;
             }
         }
     }

@@ -42,14 +42,20 @@ async fn register(app: &Application) -> String {
     registered["client_id"].as_str().unwrap().to_string()
 }
 
-async fn approve(app: &Application, user: &User, client_id: &str) -> String {
+/// Answers the consent screen the way its page does: an Inertia visit, which a plain form can't make.
+async fn decide(app: &Application, user: &User, client_id: &str, approve: bool) -> String {
     let response = app
         .post(authorize_url(client_id))
         .acting_as(user)
-        .form([("approve", "true")])
+        .header("X-Inertia", "true")
+        .json(json!({ "approve": approve }))
         .await;
-    response.assert_redirect();
-    let location = response.header("location").unwrap().to_string();
+    response.assert_status(409);
+    response.header("x-inertia-location").unwrap().to_string()
+}
+
+async fn approve(app: &Application, user: &User, client_id: &str) -> String {
+    let location = decide(app, user, client_id, true).await;
     assert!(location.starts_with(REDIRECT_URI), "{location}");
     assert_eq!(query_param(&location, "state").as_deref(), Some("xyz"));
     query_param(&location, "code").expect("an authorization code")
@@ -194,14 +200,22 @@ async fn denying_access_sends_the_agent_an_error(app: Application) {
     let user = User::factory().create().await.unwrap();
     let client_id = register(&app).await;
 
-    let response = app
-        .post(authorize_url(&client_id))
+    let location = decide(&app, &user, &client_id, false).await;
+    assert_eq!(query_param(&location, "error").as_deref(), Some("access_denied"));
+    assert_eq!(query_param(&location, "code"), None);
+}
+
+#[laravel::test]
+async fn a_plain_form_post_cannot_approve_an_app(app: Application) {
+    let user = User::factory().create().await.unwrap();
+    let client_id = register(&app).await;
+
+    app.post(authorize_url(&client_id))
         .acting_as(&user)
-        .form([("approve", "false")])
-        .await;
-    let location = response.header("location").unwrap();
-    assert_eq!(query_param(location, "error").as_deref(), Some("access_denied"));
-    assert_eq!(query_param(location, "code"), None);
+        .header("Sec-Fetch-Site", "same-origin")
+        .form([("approve", "true")])
+        .await
+        .assert_status(403);
 }
 
 #[laravel::test]
@@ -249,4 +263,82 @@ async fn notifications_and_pings_get_protocol_replies(app: Application) {
     assert_eq!(initialized["result"]["protocolVersion"], "2025-06-18");
 
     app.get("/api/mcp").await.assert_status(405);
+}
+
+async fn refresh(app: &Application, refresh_token: &str, client_id: Option<&str>) -> laravel::testing::TestResponse {
+    let mut form = vec![("grant_type", "refresh_token"), ("refresh_token", refresh_token)];
+    if let Some(client_id) = client_id {
+        form.push(("client_id", client_id));
+    }
+    app.post("/api/oauth/token").form(form).await
+}
+
+async fn connect(app: &Application, user: &User) -> (String, serde_json::Value) {
+    let client_id = register(app).await;
+    let code = approve(app, user, &client_id).await;
+    let tokens = exchange(app, &client_id, &code).await;
+    (client_id, tokens)
+}
+
+#[laravel::test]
+async fn a_refresh_token_only_works_for_the_app_it_was_issued_to(app: Application) {
+    let user = User::factory().create().await.unwrap();
+    let (client_id, tokens) = connect(&app, &user).await;
+    let other_client = register(&app).await;
+    let refresh_token = tokens["refresh_token"].as_str().unwrap();
+
+    refresh(&app, refresh_token, None).await.assert_bad_request().assert_json_path("error", "invalid_grant");
+    refresh(&app, refresh_token, Some(&other_client)).await.assert_bad_request();
+    refresh(&app, refresh_token, Some(&client_id)).await.assert_ok();
+}
+
+#[laravel::test]
+async fn an_agent_left_unused_for_a_month_has_to_ask_again(app: Application) {
+    let user = User::factory().create().await.unwrap();
+    let (client_id, tokens) = connect(&app, &user).await;
+
+    let mut token = AgentToken::first_where(AgentToken::user_id.eq(user.id)).await.unwrap().unwrap();
+    update!(token { updated_at: laravel::now().minus((31 * 24).hours()) }).await.unwrap();
+
+    refresh(&app, tokens["refresh_token"].as_str().unwrap(), Some(&client_id)).await.assert_bad_request();
+    assert!(AgentToken::first_where(AgentToken::user_id.eq(user.id)).await.unwrap().is_none());
+}
+
+#[laravel::test]
+async fn an_agent_has_to_ask_again_three_months_after_it_was_approved(app: Application) {
+    let user = User::factory().create().await.unwrap();
+    let (client_id, tokens) = connect(&app, &user).await;
+
+    let mut token = AgentToken::first_where(AgentToken::user_id.eq(user.id)).await.unwrap().unwrap();
+    update!(token { created_at: laravel::now().minus((91 * 24).hours()) }).await.unwrap();
+
+    refresh(&app, tokens["refresh_token"].as_str().unwrap(), Some(&client_id)).await.assert_bad_request();
+}
+
+#[laravel::test]
+async fn an_agent_can_revoke_its_own_tokens(app: Application) {
+    let user = User::factory().create().await.unwrap();
+    let (client_id, tokens) = connect(&app, &user).await;
+    let access_token = tokens["access_token"].as_str().unwrap();
+
+    app.post("/api/oauth/revoke").form([("token", tokens["refresh_token"].as_str().unwrap())]).await.assert_ok();
+    // Unknown tokens get the same answer, so the endpoint can't be used to test whether one exists.
+    app.post("/api/oauth/revoke").form([("token", "not-a-token")]).await.assert_ok();
+
+    app.post("/api/mcp").token(access_token).json(tools_list()).await.assert_unauthorized();
+    refresh(&app, tokens["refresh_token"].as_str().unwrap(), Some(&client_id)).await.assert_bad_request();
+}
+
+#[laravel::test]
+async fn signing_out_disconnects_every_agent(app: Application) {
+    let user = User::factory().create().await.unwrap();
+    let other = User::factory().create().await.unwrap();
+    let (client_id, tokens) = connect(&app, &user).await;
+    let (_, others_tokens) = connect(&app, &other).await;
+
+    app.post("/logout").acting_as(&user).await;
+
+    app.post("/api/mcp").token(tokens["access_token"].as_str().unwrap()).json(tools_list()).await.assert_unauthorized();
+    refresh(&app, tokens["refresh_token"].as_str().unwrap(), Some(&client_id)).await.assert_bad_request();
+    app.post("/api/mcp").token(others_tokens["access_token"].as_str().unwrap()).json(tools_list()).await.assert_ok();
 }

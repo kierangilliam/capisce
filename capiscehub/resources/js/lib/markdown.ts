@@ -73,9 +73,15 @@ function rewrite_asset_urls(html: string, ctx: MarkdownAssetContext): string {
     return doc.body.innerHTML;
 }
 
+// Markdown comes from repository and pull request authors. A form in it would submit as the
+// viewer, from this origin, to any endpoint (merge, consent); styles could disguise the page.
+// GitHub strips all of these too.
+const FORBID_TAGS = ['form', 'input', 'button', 'select', 'option', 'optgroup', 'textarea', 'datalist', 'style'];
+const FORBID_ATTR = ['action', 'formaction', 'style'];
+
 export function render_markdown(source: string, ctx?: MarkdownAssetContext): string {
     const raw_html = marked.parse(source, { async: false });
-    const sanitized = DOMPurify.sanitize(raw_html);
+    const sanitized = DOMPurify.sanitize(raw_html, { FORBID_TAGS, FORBID_ATTR });
     return ctx ? rewrite_asset_urls(sanitized, ctx) : sanitized;
 }
 
@@ -84,7 +90,7 @@ export function render_markdown(source: string, ctx?: MarkdownAssetContext): str
  * for images and videos uploaded to GitHub appear, so it beats rendering the markdown ourselves.
  */
 export function render_github_html(html: string): string {
-    const sanitized = DOMPurify.sanitize(html, { ADD_ATTR: ['target'] });
+    const sanitized = DOMPurify.sanitize(html, { ADD_ATTR: ['target'], FORBID_TAGS, FORBID_ATTR });
     if (typeof DOMParser === 'undefined') return sanitized;
 
     const doc = new DOMParser().parseFromString(sanitized, 'text/html');

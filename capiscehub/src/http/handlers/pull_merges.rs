@@ -5,7 +5,7 @@ use serde::Serialize;
 
 use crate::http::handlers::repositories::{PullStack, detect_pull_stack};
 use crate::models::User;
-use crate::services::github_auth::GitHubSession;
+use crate::services::github_auth::{GitHubSession, RepositoryDenied};
 use crate::services::github_cache;
 use crate::services::github_client::{self, GitHubApiError, GitHubPullDetail};
 use crate::services::pull_merging::{self, MergeResult, PullMergeRequest};
@@ -54,7 +54,8 @@ pub async fn show(
     Params((owner, name, number)): Params<(String, String, u64)>,
     Authenticated(user): Authenticated<User>,
 ) -> laravel::Result<Json<PullMergeState>> {
-    let session = GitHubSession::from_user(Some(user)).await;
+    let mut session = GitHubSession::from_user(Some(user)).await;
+    session.repository_access(&owner, &name).await.map_err(RepositoryDenied::abort)?;
     let token = session.token().map(str::to_string);
     let pull = fetch_pull(token.as_deref(), &owner, &name, number).await?;
     let open_pulls = github_client::list_pulls(token.as_deref(), &owner, &name, "open").await;

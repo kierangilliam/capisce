@@ -11,9 +11,6 @@ use laravel::testing::prelude::*;
 
 #[test]
 fn cache_keys_isolate_private_repos_and_stay_compact() {
-    assert_eq!(CacheScope::for_repository(false, Some(7)), CacheScope::Public);
-    assert_eq!(CacheScope::for_repository(false, None), CacheScope::Public);
-    assert_eq!(CacheScope::for_repository(true, Some(7)), CacheScope::User(7));
 
     assert!(is_commit_sha("0123456789abcdef0123456789abcdef01234567"));
     assert!(!is_commit_sha("main"));

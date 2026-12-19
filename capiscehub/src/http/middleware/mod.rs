@@ -39,3 +39,10 @@ pub async fn ensure_onboarded(auth: Auth<User>, request: Request, next: Next) ->
     }
     Ok(next.run(request).await)
 }
+
+/// No page may be framed by another site: a framed consent or merge button can be clicked by a
+/// victim who sees only the attacker's page on top of it.
+#[middleware]
+pub async fn deny_framing(request: Request, next: Next) -> laravel::Result<Response> {
+    Ok(next.run(request).await.with_header("x-frame-options", "DENY"))
+}

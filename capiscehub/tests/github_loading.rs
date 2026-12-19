@@ -361,7 +361,7 @@ async fn repositories_page_renders_before_the_github_repository_list(app: Applic
         default_branch: "main"
     })
     .await?;
-    let _http = client::fake().with(
+    let _http = client::fake().with("api.github.com/repos/acme/demo", repo_json()).with(
         "api.github.com/user/repos*",
         json!([{
             "name": "other",

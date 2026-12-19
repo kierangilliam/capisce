@@ -1,8 +1,30 @@
 use app::models::{Repository, RepositoryViewedGlob, User};
 use app::services::github_client::GitHubPullFile;
 use app::services::viewed_settings::{DEFAULT_VIEWED_GLOBS, ViewedSettings};
-use laravel::model::create;
+use laravel::auth::social::Token;
+use laravel::http::client::{self, HttpFake};
+use laravel::model::{create, update};
 use laravel::testing::prelude::*;
+
+/// A signed-in user who can push to every repository on GitHub, which changing settings requires.
+async fn maintainer() -> (User, HttpFake) {
+    let mut user = User::factory().create().await.unwrap();
+    update!(user {
+        github_token: Some(Token {
+            access: "ghu_maintainer".to_string(),
+            refresh: None,
+            expires_at: None,
+            scopes: vec!["repo".to_string()],
+        })
+    })
+    .await
+    .unwrap();
+    let github = client::fake().with(
+        "api.github.com/repos/*",
+        json!({ "default_branch": "main", "private": false, "html_url": "", "permissions": { "push": true } }),
+    );
+    (user, github)
+}
 
 fn pull_file(filename: &str, status: &str) -> GitHubPullFile {
     GitHubPullFile {
@@ -18,7 +40,7 @@ fn pull_file(filename: &str, status: &str) -> GitHubPullFile {
 
 #[laravel::test]
 async fn saves_globs_and_the_deleted_files_option(app: Application) {
-    let user = User::factory().create().await.unwrap();
+    let (user, _github) = maintainer().await;
     let repository = Repository::factory().create().await.unwrap();
 
     let body = app
@@ -44,7 +66,7 @@ async fn saves_globs_and_the_deleted_files_option(app: Application) {
 
 #[laravel::test]
 async fn saves_the_style_blocks_option_and_keeps_it_when_left_out(app: Application) {
-    let user = User::factory().create().await.unwrap();
+    let (user, _github) = maintainer().await;
     let repository = Repository::factory().create().await.unwrap();
 
     let body = app
@@ -77,7 +99,7 @@ async fn saves_the_style_blocks_option_and_keeps_it_when_left_out(app: Applicati
 
 #[laravel::test]
 async fn saving_no_globs_turns_the_defaults_off(app: Application) {
-    let user = User::factory().create().await.unwrap();
+    let (user, _github) = maintainer().await;
     let repository = Repository::factory().create().await.unwrap();
 
     app.put(format!("/api/repositories/{}/settings", repository.id))
@@ -94,7 +116,7 @@ async fn saving_no_globs_turns_the_defaults_off(app: Application) {
 
 #[laravel::test]
 async fn rejects_invalid_globs_without_saving_anything(app: Application) {
-    let user = User::factory().create().await.unwrap();
+    let (user, _github) = maintainer().await;
     let repository = Repository::factory().create().await.unwrap();
 
     let body = app

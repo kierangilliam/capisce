@@ -15,6 +15,10 @@ use crate::models::{AgentToken, OAuthClient};
 use crate::services::github_client::sha256_hex;
 
 const ACCESS_TOKEN_SECONDS: i64 = 3600;
+/// An agent left unused this long has to ask the user again.
+const REFRESH_IDLE_DAYS: i64 = 30;
+/// However often it refreshes, an agent asks the user again this long after they approved it.
+const REFRESH_LIFETIME_DAYS: i64 = 90;
 
 /// The query string of an authorization request, read again when the user submits the consent form.
 #[laravel::query]
@@ -213,12 +217,19 @@ pub async fn issue_tokens(user_id: u64, client: &OAuthClient) -> laravel::Result
 }
 
 /// Swaps a refresh token for a new pair. The old refresh token stops working, so a leaked one is only good once.
+/// Only the app the token was issued to may use it, and it lapses after a month unused or three months in all.
 pub async fn refresh_tokens(refresh_token: &str, client_id: Option<&str>) -> laravel::Result<Option<TokenPair>> {
     let Some(mut token) = AgentToken::first_where(AgentToken::refresh_token_hash.eq(sha256_hex(refresh_token))).await?
     else {
         return Ok(None);
     };
-    if client_id.is_some_and(|client_id| token.client_id.as_deref() != Some(client_id)) {
+    if client_id.is_none() || token.client_id.as_deref() != client_id {
+        return Ok(None);
+    }
+    let idle = token.updated_at.plus((REFRESH_IDLE_DAYS * 24).hours()).is_past();
+    let too_old = token.created_at.plus((REFRESH_LIFETIME_DAYS * 24).hours()).is_past();
+    if idle || too_old {
+        token.delete().await?;
         return Ok(None);
     }
 
@@ -230,6 +241,25 @@ pub async fn refresh_tokens(refresh_token: &str, client_id: Option<&str>) -> lar
     })
     .await?;
     Ok(Some(pair))
+}
+
+/// Revokes the grant an access or refresh token belongs to (RFC 7009), so neither works again.
+/// Unknown tokens are ignored: the answer must not tell a caller whether a token existed.
+pub async fn revoke_token(token: &str) -> laravel::Result<()> {
+    let hash = sha256_hex(token.trim());
+    let found = AgentToken::first_where(AgentToken::token_hash.eq(&hash) | AgentToken::refresh_token_hash.eq(&hash)).await?;
+    if let Some(found) = found {
+        found.delete().await?;
+    }
+    Ok(())
+}
+
+/// Cuts off every agent the user has connected, for when they sign out.
+pub async fn revoke_user_tokens(user_id: u64) -> laravel::Result<()> {
+    for token in AgentToken::query().filter(AgentToken::user_id.eq(user_id)).get().await? {
+        token.delete().await?;
+    }
+    Ok(())
 }
 
 /// The user a bearer token belongs to, if it is known and has not expired.

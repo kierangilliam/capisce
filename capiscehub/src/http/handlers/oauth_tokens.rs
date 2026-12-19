@@ -1,4 +1,5 @@
-//! The token endpoint: trades an authorization code or a refresh token for a new access token.
+//! The token endpoint trades an authorization code or a refresh token for a new access token, and the revocation
+//! endpoint lets an agent give its tokens up.
 
 use laravel::prelude::*;
 use serde_json::json;
@@ -70,6 +71,20 @@ pub async fn store(request: Request) -> laravel::Result<Response> {
     };
 
     Ok(Json(pair.to_json()).with_headers([("cache-control", "no-store"), ("pragma", "no-cache")]))
+}
+
+#[laravel::input]
+pub struct RevocationRequest {
+    token: Option<String>,
+}
+
+/// RFC 7009: the answer is 200 whether or not the token was known.
+pub async fn revoke(request: Request) -> laravel::Result<Response> {
+    let Some(token) = request.parse::<RevocationRequest>().ok().and_then(|input| input.token) else {
+        return Ok(token_error("invalid_request", "Send the token to revoke."));
+    };
+    oauth::revoke_token(&token).await?;
+    Ok(StatusCode::OK.with_header("cache-control", "no-store"))
 }
 
 fn token_error(error: &str, description: &str) -> Response {

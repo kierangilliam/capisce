@@ -7,8 +7,8 @@ use laravel::time::SignedDuration;
 use serde::Deserialize;
 
 use crate::models::User;
-use crate::services::github_cache::CacheScope;
-use crate::services::github_client::{self, GitHubApiError};
+use crate::services::github_cache::{self, CacheScope};
+use crate::services::github_client::{self, GitHubApiError, GitHubRepository};
 
 const EXPIRY_LEEWAY_SECS: i64 = 60;
 
@@ -177,6 +177,24 @@ async fn try_refresh_user_token(user: &mut User, failed_access: &str) -> Option<
     None
 }
 
+/// Why a session may not read a repository.
+#[derive(Debug)]
+pub enum RepositoryDenied {
+    /// GitHub does not show it to this session, or only the shared public token can see it.
+    NotFound,
+    /// GitHub could not say whether this session may see it.
+    Unavailable(GitHubApiError),
+}
+
+impl RepositoryDenied {
+    pub fn abort(self) -> laravel::Error {
+        match self {
+            Self::NotFound => laravel::abort(404),
+            Self::Unavailable(_) => laravel::abort(502),
+        }
+    }
+}
+
 /// Manages a request's GitHub API credentials, refreshing expiring GitHub App user
 /// tokens automatically and falling back cleanly on `401 Unauthorized`.
 pub struct GitHubSession {
@@ -312,8 +330,43 @@ impl GitHubSession {
         }
     }
 
-    /// Runs a cache-scoped GitHub read, switching `scope` to `CacheScope::Public`
-    /// if the user's token is invalidated and the call falls back to public access.
+    /// Opens `owner/name` for this session: its metadata and the cache scope its reads use. A
+    /// private repository is readable only with the user's own token, never with the shared public
+    /// token, which may see repositories this user cannot. When GitHub can't answer, the answer is no.
+    pub async fn repository_access(
+        &mut self,
+        owner: &str,
+        name: &str,
+    ) -> Result<(GitHubRepository, CacheScope), RepositoryDenied> {
+        let own = self.own_token_user_id().zip(self.access_token.clone());
+        let fetched = self
+            .call(|token| {
+                let own = own.clone();
+                async move {
+                    let own_token_user = own
+                        .filter(|(_, own_token)| token.as_deref() == Some(own_token))
+                        .map(|(id, _)| id);
+                    github_cache::get_repository(token.as_deref(), own_token_user, owner, name).await
+                }
+            })
+            .await;
+        let own_scope = self.own_token_user_id().map(CacheScope::User);
+        match fetched {
+            Ok(Some(repo)) if !repo.private => Ok((repo, CacheScope::Public)),
+            Ok(Some(repo)) => own_scope.map(|scope| (repo, scope)).ok_or(RepositoryDenied::NotFound),
+            Ok(None) | Err(GitHubApiError::Status(404)) => Err(RepositoryDenied::NotFound),
+            Err(err) => Err(RepositoryDenied::Unavailable(err)),
+        }
+    }
+
+    /// The signed-in user, when this session reads GitHub with that user's own token.
+    pub fn own_token_user_id(&self) -> Option<u64> {
+        self.using_user_token.then(|| self.user_id()).flatten()
+    }
+
+    /// Runs a cache-scoped GitHub read. When the user's token is invalidated, a public read
+    /// falls back to public access; a read in the user's scope does not, because the public
+    /// token must never read a private repository on a user's behalf.
     pub async fn call_scoped<T, F, Fut>(
         &mut self,
         scope: &mut CacheScope,
@@ -329,18 +382,27 @@ impl GitHubSession {
                     match op(*scope, self.access_token.clone()).await {
                         Err(GitHubApiError::Status(401)) => {
                             self.invalidate_user_token().await;
-                            *scope = CacheScope::Public;
-                            op(*scope, self.access_token.clone()).await
+                            self.public_retry(scope, op).await
                         }
                         other => other,
                     }
                 } else {
                     self.invalidate_user_token().await;
-                    *scope = CacheScope::Public;
-                    op(*scope, self.access_token.clone()).await
+                    self.public_retry(scope, op).await
                 }
             }
             other => other,
+        }
+    }
+
+    async fn public_retry<T, F, Fut>(&self, scope: &CacheScope, mut op: F) -> Result<T, GitHubApiError>
+    where
+        F: FnMut(CacheScope, Option<String>) -> Fut,
+        Fut: Future<Output = Result<T, GitHubApiError>>,
+    {
+        match scope {
+            CacheScope::Public => op(CacheScope::Public, self.access_token.clone()).await,
+            CacheScope::User(_) => Err(GitHubApiError::Status(401)),
         }
     }
 

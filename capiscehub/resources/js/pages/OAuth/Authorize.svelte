@@ -18,13 +18,19 @@
 
     let submitting = $state(false);
 
-    let redirect_host = $derived.by(() => {
+    let redirect_url = $derived.by(() => {
         try {
-            return redirect_uri ? new URL(redirect_uri).host : null;
+            return redirect_uri ? new URL(redirect_uri) : null;
         } catch {
             return null;
         }
     });
+    let redirect_host = $derived(redirect_url?.host ?? null);
+    // Coding agents listen on the user's own machine. An app that sends the user to a website instead
+    // could be anyone who registered under a familiar name.
+    let goes_to_website = $derived(
+        redirect_url !== null && !['localhost', '127.0.0.1', '[::1]'].includes(redirect_url.hostname),
+    );
 
     function decide(approve: boolean) {
         submitting = true;
@@ -54,9 +60,16 @@
                 <li>Read your private review comments, reply to them and resolve them</li>
                 <li>Read files from repositories your GitHub account can see, rendered as pseudocode</li>
             </ul>
-            {#if redirect_host}
-                <p class="redirect">You’ll be sent back to <code>{redirect_host}</code>.</p>
+            <p class="unverified">Capisce Hub hasn’t checked this name: the app chose it when it registered.</p>
+            {#if goes_to_website}
+                <p class="warning" role="alert">
+                    This app will send you to the website <code>{redirect_host}</code>, not back to a program on your computer.
+                    Allow it only if you started connecting from <code>{redirect_host}</code> yourself.
+                </p>
+            {:else if redirect_host}
+                <p class="redirect">You’ll be sent back to <code>{redirect_host}</code> on this computer.</p>
             {/if}
+            <p class="revoke-hint">You can disconnect every agent at any time by signing out of Capisce Hub.</p>
             <div class="actions">
                 <button type="button" class="secondary-btn" disabled={submitting} onclick={() => decide(false)}>Cancel</button>
                 <button type="button" class="primary-btn" disabled={submitting} onclick={() => decide(true)}>Allow</button>
@@ -118,10 +131,24 @@
     .scopes li + li {
         margin-top: 6px;
     }
-    .redirect {
-        margin: 0;
+    .redirect,
+    .unverified,
+    .revoke-hint {
+        margin: 0 0 8px;
         font-size: 12px;
         color: var(--muted);
+    }
+    .warning {
+        margin: 0 0 8px;
+        padding: 8px 10px;
+        border: 1px solid var(--danger);
+        border-radius: 8px;
+        font-size: 13px;
+        line-height: 1.45;
+        color: var(--danger);
+    }
+    .warning code {
+        font: 12px var(--mono);
     }
     .redirect code {
         font: 12px var(--mono);

@@ -5,6 +5,7 @@ use laravel::prelude::*;
 
 use crate::http::handlers::{repositories, welcome};
 use crate::models::User;
+use crate::services::oauth;
 
 #[laravel::auth::page(login)]
 pub async fn redirect() -> laravel::Result<Redirect> {
@@ -16,8 +17,17 @@ pub async fn redirect() -> laravel::Result<Redirect> {
 pub async fn callback(auth: Auth<User>) -> laravel::Result<Redirect> {
     let profile = social::user(Provider::GITHUB).await?;
 
-    let Some(user) = find_or_create_user(&profile).await? else {
-        return Ok(redirect!(welcome::show).with("status", "GitHub did not provide a verified email address."));
+    let user = match find_or_create_user(&profile).await? {
+        SignIn::User(user) => *user,
+        SignIn::NoVerifiedEmail => {
+            return Ok(redirect!(welcome::show).with("status", "GitHub did not provide a verified email address."));
+        }
+        SignIn::EmailTaken => {
+            return Ok(redirect!(welcome::show).with(
+                "status",
+                "Another GitHub account is already signed up with this email address. Sign in with that account.",
+            ));
+        }
     };
 
     auth.login(&user).remember(true).await?;
@@ -25,13 +35,25 @@ pub async fn callback(auth: Auth<User>) -> laravel::Result<Redirect> {
     Ok(Redirect::intended(repositories::index, ()))
 }
 
+/// Signing out also disconnects the user's coding agents, so it is the way to cut off one they no longer trust.
 pub async fn destroy(auth: Auth<User>) -> laravel::Result<Redirect> {
+    if let Some(user) = auth.user().await? {
+        oauth::revoke_user_tokens(user.id).await?;
+    }
     auth.logout().await?;
 
     Ok(redirect!(welcome::show))
 }
 
-async fn find_or_create_user(profile: &social::User) -> laravel::Result<Option<User>> {
+enum SignIn {
+    User(Box<User>),
+    NoVerifiedEmail,
+    /// The email belongs to a user who signs in with a different GitHub account. Linking it would
+    /// hand that user's comments, settings and agent tokens to whoever controls this account now.
+    EmailTaken,
+}
+
+async fn find_or_create_user(profile: &social::User) -> laravel::Result<SignIn> {
     let github_login = profile.raw["login"].as_str().map(str::to_string);
     let avatar_url = profile.avatar.clone();
 
@@ -48,14 +70,17 @@ async fn find_or_create_user(profile: &social::User) -> laravel::Result<Option<U
             github_token: Some(profile.token.clone()),
         })
         .await?;
-        return Ok(Some(existing));
+        return Ok(SignIn::User(Box::new(existing)));
     }
 
     let Some(email) = profile.verified_email() else {
-        return Ok(None);
+        return Ok(SignIn::NoVerifiedEmail);
     };
 
     if let Some(mut existing) = User::first_where(User::email.eq(email)).await? {
+        if existing.provider_id.is_some() {
+            return Ok(SignIn::EmailTaken);
+        }
         update!(existing {
             provider: Some(profile.provider.clone()),
             provider_id: Some(profile.id.clone()),
@@ -65,7 +90,7 @@ async fn find_or_create_user(profile: &social::User) -> laravel::Result<Option<U
             email_verified_at: Some(laravel::now()),
         })
         .await?;
-        return Ok(Some(existing));
+        return Ok(SignIn::User(Box::new(existing)));
     }
 
     let user = create!(User {
@@ -80,5 +105,5 @@ async fn find_or_create_user(profile: &social::User) -> laravel::Result<Option<U
     })
     .await?;
 
-    Ok(Some(user))
+    Ok(SignIn::User(Box::new(user)))
 }

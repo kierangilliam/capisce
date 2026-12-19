@@ -5,8 +5,8 @@ use laravel::time::Timestamp;
 use crate::models::{Comment, CommentPolicy, User};
 
 pub async fn store(
-    mut comment: Comment,
     Authenticated(user): Authenticated<User>,
+    mut comment: Comment,
 ) -> laravel::Result<Json<Comment>> {
     user.authorize(CommentPolicy::update, &comment).await?;
 
@@ -19,8 +19,8 @@ pub async fn store(
 }
 
 pub async fn destroy(
-    mut comment: Comment,
     Authenticated(user): Authenticated<User>,
+    mut comment: Comment,
 ) -> laravel::Result<Json<Comment>> {
     user.authorize(CommentPolicy::update, &comment).await?;
 

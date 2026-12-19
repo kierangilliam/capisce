@@ -1,6 +1,7 @@
 use laravel::model::{create, update};
 use laravel::prelude::*;
 
+use crate::http::handlers::repositories::authorize_reader;
 use crate::models::{BranchRead, Repository, User};
 
 #[laravel::input]
@@ -17,10 +18,11 @@ pub struct MarkBranchRead {
 }
 
 pub async fn store(
-    repository: Repository,
     Authenticated(user): Authenticated<User>,
+    repository: Repository,
     Valid(input): Valid<MarkBranchRead>,
 ) -> laravel::Result<Json<BranchRead>> {
+    authorize_reader(&user, &repository).await?;
     let item_key = input.item_key.unwrap_or_default();
     let source = input.source.unwrap_or_else(|| "manual".to_string());
 
@@ -70,10 +72,11 @@ pub struct UnmarkBranchReads {
 
 /// Unmarks files as read on a branch, so they count as unread again.
 pub async fn destroy(
-    repository: Repository,
     Authenticated(user): Authenticated<User>,
+    repository: Repository,
     Valid(input): Valid<UnmarkBranchReads>,
 ) -> laravel::Result<Json<serde_json::Value>> {
+    authorize_reader(&user, &repository).await?;
     let reads = BranchRead::query()
         .filter(
             BranchRead::repository_id.eq(repository.id)

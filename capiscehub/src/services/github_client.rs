@@ -288,7 +288,14 @@ fn query_value(value: &str) -> String {
     url::form_urlencoded::byte_serialize(value.as_bytes()).collect()
 }
 
+/// A token for signed-out reads, honored only in local development, where it lends the developer's
+/// own GitHub login to raise the rate limit. A deployed server never holds a shared token: one that
+/// could see private repositories would be a standing way for a mistake to leak them, so signed-out
+/// visitors there read GitHub anonymously and see only what GitHub shows everyone.
 pub fn public_token() -> Option<String> {
+    if std::env::var("APP_ENV").as_deref() != Ok("local") {
+        return None;
+    }
     std::env::var("GITHUB_PUBLIC_TOKEN")
         .ok()
         .map(|value| value.trim().to_string())

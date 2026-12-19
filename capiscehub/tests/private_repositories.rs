@@ -1,5 +1,5 @@
-//! The shared public token (GITHUB_PUBLIC_TOKEN) may be able to read private repositories, so a
-//! private repository is served only to a user whose own GitHub token can read it.
+//! A private repository is served only to a user whose own GitHub token can read it, never through
+//! a signed-out or unlinked session, even when a local GITHUB_PUBLIC_TOKEN could read it.
 
 use app::models::{Repository, User};
 use laravel::auth::social::Token;

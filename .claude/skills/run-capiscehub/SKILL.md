@@ -38,7 +38,7 @@ APP_URL=http://localhost:8091 GITHUB_PUBLIC_TOKEN=$(gh auth token) \
   "$CARGO_TARGET_DIR/debug/capiscehub" serve --port 8091
 ```
 
-- Signed-out reads use `GITHUB_PUBLIC_TOKEN`. Without it, GitHub allows 60 unauthenticated requests an hour, and one pull request page can use most of that. `gh auth token` lends the local `gh` login to this process only; never write it into `.env` or a file.
+- Signed-out reads use `GITHUB_PUBLIC_TOKEN`, which the app honors only with `APP_ENV=local` (the default in `.env.example`). Without it, GitHub allows 60 unauthenticated requests an hour, and one pull request page can use most of that. `gh auth token` lends the local `gh` login to this process only; never write it into `.env` or a file.
 - The database is SQLite, and cache, sessions and the queue all use it, so no Redis or other services are needed.
 - After changing frontend code, run `npx vp build` again and reload. After changing Rust, rebuild and restart the server.
 

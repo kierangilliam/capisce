@@ -383,7 +383,7 @@ async fn authorize_maintainer(user: User, repository: &Repository) -> laravel::R
         )),
         Err(err) => {
             tracing::warn!(owner, name, error = %err, "Failed to check repository permissions on GitHub");
-            Err(laravel::abort(502))
+            Err(err.unavailable())
         }
     }
 }
@@ -755,7 +755,7 @@ async fn load_pull_and_files(
         Ok(None) | Err(GitHubApiError::Status(404)) => return Err(laravel::abort(404)),
         Err(err) => {
             tracing::warn!(owner = %owner, name = %name, number, error = %err, "Failed to load pull request from GitHub");
-            return Err(laravel::abort(502));
+            return Err(err.unavailable());
         }
     };
 

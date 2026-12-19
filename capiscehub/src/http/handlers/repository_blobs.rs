@@ -70,7 +70,7 @@ pub async fn show(
             GitHubApiError::Status(404) => laravel::abort(404),
             other => {
                 tracing::warn!(owner = %repository.owner, name = %repository.name, path = %path, error = %other, "Failed to fetch repository blob from GitHub");
-                laravel::abort(502)
+                other.unavailable()
             }
         })?
         .ok_or_else(|| laravel::abort(404))?;
@@ -115,7 +115,7 @@ pub async fn read_visible_blob(
             GitHubApiError::Status(404) => laravel::abort(404),
             other => {
                 tracing::warn!(owner = %owner, name = %name, path = %path, error = %other, "Failed to fetch blob by slug from GitHub");
-                laravel::abort(502)
+                other.unavailable()
             }
         })?
         .ok_or_else(|| laravel::abort(404))
@@ -172,7 +172,7 @@ pub async fn raw_by_slug(
             GitHubApiError::Status(404) => laravel::abort(404),
             other => {
                 tracing::warn!(owner = %owner, name = %name, path = %path, error = %other, "Failed to fetch raw file from GitHub");
-                laravel::abort(502)
+                other.unavailable()
             }
         })?
         .ok_or_else(|| laravel::abort(404))?;

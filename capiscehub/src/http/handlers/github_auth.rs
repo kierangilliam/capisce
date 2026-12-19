@@ -7,8 +7,18 @@ use crate::http::handlers::{repositories, welcome};
 use crate::models::User;
 use crate::services::oauth;
 
+#[laravel::query]
+pub struct SignInQuery {
+    return_to: Option<String>,
+}
+
+/// Sends the user to GitHub. `return_to` brings them back to the page they signed in from; only a
+/// path on this site is accepted, so the link can't be used to send someone elsewhere.
 #[laravel::auth::page(login)]
-pub async fn redirect() -> laravel::Result<Redirect> {
+pub async fn redirect(session: Session, Query(query): Query<SignInQuery>) -> laravel::Result<Redirect> {
+    if let Some(path) = query.return_to.filter(|path| is_local_path(path)) {
+        session.put("url.intended", path);
+    }
     social::provider(Provider::GITHUB)
         .scopes(["read:user", "user:email", "repo"])
         .redirect()
@@ -43,6 +53,10 @@ pub async fn destroy(auth: Auth<User>) -> laravel::Result<Redirect> {
     auth.logout().await?;
 
     Ok(redirect!(welcome::show))
+}
+
+fn is_local_path(path: &str) -> bool {
+    path.starts_with('/') && !path.starts_with("//") && !path.contains('\\') && !path.chars().any(char::is_control)
 }
 
 enum SignIn {

@@ -1,22 +1,38 @@
 <script lang="ts">
     import { inertia, router } from '@inertiajs/svelte';
+    import MappingDemo, { type LanguageSample } from '@/components/landing/MappingDemo.svelte';
+    import NoiseDemo from '@/components/landing/NoiseDemo.svelte';
+    import ReviewDemo from '@/components/landing/ReviewDemo.svelte';
+    import { highlight_line } from '@/lib/highlight';
+    import type { MappedLine } from '@/lib/line_mapping';
+    import { shortcut_label } from '@/lib/shortcut_hints.svelte';
     import type { User } from '@/lib/types';
 
-    let { status, user }: { status?: string | null; user?: User | null } = $props();
+    type CustomSample = { script: string; before: MappedLine[]; after: MappedLine[] };
+
+    let {
+        status,
+        user,
+        samples,
+        custom,
+    }: { status?: string | null; user?: User | null; samples: LanguageSample[]; custom: CustomSample } = $props();
+
+    const SELF_HOSTING_GUIDE = 'https://github.com/kierangilliam/capisce/blob/main/docs/self-hosting.md';
+    const TRANSFORMS_GUIDE = 'https://github.com/kierangilliam/capisce/blob/main/capiscehub/docs/transforms.md';
+    const SHORTCUTS: { keys: string[]; label: string }[] = [
+        { keys: ['j', 'k'], label: 'Next and previous pull request or file' },
+        { keys: [shortcut_label('enter')], label: 'Open the pull request' },
+        { keys: ['l', 'h'], label: 'Expand and close a stack' },
+        { keys: [shortcut_label('shift+j'), shortcut_label('shift+k')], label: 'Next and previous change' },
+        { keys: ['v'], label: 'Mark viewed and move on' },
+        { keys: ['[', ']'], label: 'Down and up a stack' },
+        { keys: [shortcut_label('mod+.')], label: 'Switch between pseudocode and source' },
+        { keys: [shortcut_label('mod+k')], label: 'Command bar' },
+        { keys: [shortcut_label('safe+m')], label: 'Merge (press twice)' },
+    ];
 
     let repo_input = $state('');
     let repo_error = $state('');
-
-    let demo_show_raw = $state(false);
-    let demo_files = $state([
-        { path: 'README.md', read: true, changed: false, auto: false },
-        { path: 'sys/kern/src/task.rs', read: true, changed: true, auto: false },
-        { path: 'sys/kern/src/syscall.rs', read: false, changed: false, auto: false },
-        { path: 'Cargo.lock', read: true, changed: false, auto: true },
-    ]);
-
-    let demo_read_count = $derived(demo_files.filter((file) => file.read && !file.changed).length);
-    let demo_percent = $derived(Math.round((demo_read_count / demo_files.length) * 100));
 
     function parse_repo_slug(raw: string): string | null {
         const trimmed = raw.trim().replace(/\/+$/, '');
@@ -40,234 +56,244 @@
         repo_error = '';
         router.visit(`/${slug}`);
     }
-
-    function toggle_demo_file(index: number) {
-        demo_files = demo_files.map((file, current) => {
-            if (current !== index || file.auto) return file;
-            return { ...file, read: !file.read, changed: false };
-        });
-    }
 </script>
 
 <svelte:head>
     <title>Capisce Hub</title>
 </svelte:head>
 
+{#snippet code_lines(lines: string[], changed: number | null = null)}
+    <pre><code
+            >{#each lines as text, index (index)}<span class="line" class:changed={index === changed}
+                    >{@html highlight_line(text) || ' '}</span
+                >{/each}</code
+        ></pre>
+{/snippet}
+
+{#snippet sign_in()}
+    {#if user}
+        <a use:inertia href="/repositories" class="button">Your repositories</a>
+    {:else}
+        <a href="/auth/github/redirect" class="button">Sign in with GitHub</a>
+    {/if}
+{/snippet}
+
 <div class="hub-page">
     <header class="hub-nav">
         <div class="hub-nav-inner">
             <a use:inertia href="/" class="brand">Capisce Hub</a>
             <div class="nav-right">
-                <a href="https://capisce.software" class="nav-link">capisce.software</a>
-                {#if user}
-                    <a use:inertia href="/repositories" class="nav-cta">Go to console</a>
-                {:else}
-                    <a href="/auth/github/redirect" class="nav-cta">Sign in / Sign up</a>
-                {/if}
+                <a href={SELF_HOSTING_GUIDE} class="nav-link">Self-hosting</a>
+                <a href="https://github.com/kierangilliam/capisce" class="nav-link">GitHub</a>
+                {@render sign_in()}
             </div>
         </div>
     </header>
 
-    <main class="document">
+    <main>
         {#if status}
             <p class="status">{status}</p>
         {/if}
 
-        <p class="lead">
-            <a href="https://capisce.software">Capisce</a> Hub is a hosted code and pull request reader built for
-            understanding a codebase—with instant IDE browsing on <code>main</code>, custom
-            <code>.capisce/</code> views, comprehension tracking, and private notes for your coding agents.
-        </p>
-
-        <form class="open-repo" onsubmit={open_public_repo}>
-            <span class="panel-label">Open any public repository</span>
-            <div class="open-repo-row">
-                <span class="url-prefix">hub.capisce.software/</span>
-                <input
-                    type="text"
-                    placeholder="oxidecomputer/hubris"
-                    aria-label="GitHub repository owner and name or URL"
-                    bind:value={repo_input}
-                />
-                <button type="submit">Open</button>
+        <section class="hero">
+            <div class="hero-text">
+                <h1>Review faster. Review pseudocode.</h1>
+                <p class="lead">
+                    Capisce Hub deterministically turns source files into pseudocode, so you can focus your attention on
+                    core business logic.
+                </p>
             </div>
-            {#if repo_error}
-                <p class="open-repo-error">{repo_error}</p>
-            {/if}
-            <div class="examples">
-                Try:
-                <a use:inertia href="/oxidecomputer/hubris">oxidecomputer/hubris</a>
-                ·
-                <a use:inertia href="/kierangilliam/capisce">kierangilliam/capisce</a>
-            </div>
-        </form>
-
-        <p class="section-heading"><strong>Drop into any repository</strong></p>
-        <p>
-            Replace <code>github.com</code> with <code>hub.capisce.software</code> on any public repository. You land
-            straight in an IDE view on the default branch, opened to the rendered <code>README.md</code>, with the
-            repository’s open pull requests one click away in the top right.
-        </p>
-
-        <figure class="wide-panel">
-            <div class="panel-bar">
-                <span class="panel-bar-title">hub.capisce.software/oxidecomputer/hubris</span>
-                <span class="panel-bar-actions">
-                    <span class="chip">main</span>
-                    <a use:inertia href="/oxidecomputer/hubris/pulls" class="chip accent">Pull requests</a>
-                </span>
-            </div>
-            <div class="mini-ide">
-                <div class="mini-tree">
-                    <div class="tree-item active">README.md</div>
-                    <div class="tree-item">sys/kern/src/task.rs</div>
-                    <div class="tree-item">sys/kern/src/syscall.rs</div>
-                    <div class="tree-item muted">Cargo.lock</div>
+            <form class="open-repo" onsubmit={open_public_repo}>
+                <label for="open-repo-input">Open any public repository</label>
+                <div class="open-repo-row">
+                    <input
+                        id="open-repo-input"
+                        type="text"
+                        placeholder="owner/repo or GitHub URL"
+                        autocapitalize="off"
+                        autocomplete="off"
+                        spellcheck="false"
+                        aria-describedby={repo_error ? 'open-repo-error' : undefined}
+                        bind:value={repo_input}
+                    />
+                    <button type="submit" class="button">Open</button>
                 </div>
-                <div class="mini-doc">
-                    <div class="mini-doc-title">Hubris</div>
-                    <p>
-                        A microcontroller operating system designed for deeply-embedded systems with reliability
-                        requirements.
-                    </p>
-                    <p class="mini-doc-muted">
-                        Click any file in the explorer to open a tab, or click <strong>Pull requests</strong> in the
-                        upper right to inspect open work.
-                    </p>
-                </div>
-            </div>
-        </figure>
+                {#if repo_error}
+                    <p class="open-repo-error" id="open-repo-error" role="alert">{repo_error}</p>
+                {/if}
+                <p class="examples">
+                    Try <a use:inertia href="/oxidecomputer/hubris">oxidecomputer/hubris</a> or
+                    <a use:inertia href="/kierangilliam/capisce">kierangilliam/capisce</a>
+                </p>
+            </form>
+        </section>
 
-        <p class="section-heading"><strong>Comprehension across <code>main</code></strong></p>
-        <p>
-            Most code review tools forget what you read as soon as a pull request merges. Capisce Hub tracks which
-            files you have read on <code>main</code>, flags files that changed since you last read them, and lets
-            <code>.capisce/config.toml</code> mark lockfiles and generated code viewed automatically.
-        </p>
+        <MappingDemo {samples} />
 
-        <figure class="wide-panel">
-            <div class="panel-bar">
-                <span class="panel-bar-title">Comprehension · main</span>
-                <span class="panel-bar-title"><strong>{demo_percent}%</strong> ({demo_read_count}/{demo_files.length})</span>
+        <section class="facts">
+            <div>
+                <h2>A deterministic, <span class="nowrap">one-to-one</span> mapping</h2>
+                <p>
+                    Your code is parsed and mapped by rules, with no AI in the loop. Lifetimes, clones, error plumbing
+                    and type noise go away.
+                </p>
             </div>
-            <div class="demo-list">
-                {#each demo_files as file, index (file.path)}
-                    <button
-                        type="button"
-                        class="demo-file"
-                        class:is-read={file.read && !file.changed}
-                        onclick={() => toggle_demo_file(index)}
-                    >
-                        <input
-                            type="checkbox"
-                            checked={file.read && !file.changed}
-                            disabled={file.auto}
-                            tabindex="-1"
-                        />
-                        <span class="demo-path">{file.path}</span>
-                        {#if file.auto}
-                            <span class="demo-tag">auto-viewed</span>
-                        {:else if file.changed}
-                            <span class="demo-tag warn">changed since read</span>
-                        {:else if file.read}
-                            <span class="demo-tag ok">read</span>
-                        {:else}
-                            <span class="demo-tag">unread</span>
-                        {/if}
-                    </button>
+            <div>
+                <h2>In the syntax you read best</h2>
+                <p>
+                    Read Rust as Python, or Go as PHP. Rust, Go, TypeScript, JavaScript and Svelte work out of the box,
+                    and each can be shown in a Python, TypeScript or PHP flavor. Everyone on your
+                    team can pick their own flavor of pseudocode.
+                </p>
+            </div>
+        </section>
+
+        <section class="split custom">
+            <div class="text">
+                <h2>Make your own mappings</h2>
+                <p>
+                    You can customize or extend these mappings by creating your own mapper to match your codebase. In
+                    this example, we shorten logging calls.
+                </p>
+                <p><a href={TRANSFORMS_GUIDE}>How to write a mapping</a></p>
+            </div>
+            <figure class="panel">
+                <figcaption>.capisce/transforms/rust.js</figcaption>
+                {@render code_lines(custom.script.trimEnd().split('\n'))}
+            </figure>
+            <div class="before-after">
+                <figure class="panel">
+                    <figcaption>Default</figcaption>
+                    {@render code_lines(
+                        custom.before.map((line) => line.text),
+                        1,
+                    )}
+                </figure>
+                <figure class="panel">
+                    <figcaption>With your mapping</figcaption>
+                    {@render code_lines(
+                        custom.after.map((line) => line.text),
+                        1,
+                    )}
+                </figure>
+            </div>
+        </section>
+
+        <section class="review-section">
+            <div class="section-head">
+                <h2>A better place to review pull requests</h2>
+                <p>
+                    You can review PRs in Capisce Hub. Instead of a separate overview page and a /changes page that
+                    takes 3s to load, you’re dropped into a unified overview+diff viewer.
+                </p>
+            </div>
+            <ReviewDemo />
+            <ul class="shortcuts">
+                {#each SHORTCUTS as shortcut (shortcut.label)}
+                    <li>
+                        <span class="keys">{#each shortcut.keys as key (key)}<kbd>{key}</kbd>{/each}</span>
+                        {shortcut.label}
+                    </li>
                 {/each}
+            </ul>
+            <p class="caption">
+                Press <kbd>j</kbd> or <kbd>k</kbd> to take over the demo, or
+                <a use:inertia href="/kierangilliam/capisce/pulls?state=merged">try it on real pull requests</a>.
+            </p>
+        </section>
+
+        <section class="split">
+            <div class="text">
+                <h2>Skip the files you don’t need to read</h2>
+                <p>
+                    Tests, style blocks, lockfiles and generated code can start out viewed and folded away, leaving the
+                    changes you need to read.
+                </p>
             </div>
-        </figure>
+            <NoiseDemo />
+        </section>
 
-        <p class="section-heading"><strong>Custom <code>.capisce/</code> transforms</strong></p>
-        <p>
-            Repositories can ship small JavaScript transforms in <code>.capisce/</code> to compress boilerplate into
-            readable pseudo-code. Each transform runs inside an isolated sandbox, and you can toggle back to the raw
-            source at any time.
-        </p>
-
-        <figure class="wide-panel">
-            <div class="panel-bar">
-                <span class="panel-bar-title">
-                    {demo_show_raw ? 'Raw Rust · instances.rs' : 'Pseudocode · instances.rs (.capisce transform)'}
-                </span>
-                <button type="button" class="chip button" onclick={() => (demo_show_raw = !demo_show_raw)}>
-                    {demo_show_raw ? 'Show Pseudocode' : 'Show Raw'}
-                </button>
+        <section class="split agent">
+            <div class="text">
+                <h2>Leave comments for your agent</h2>
+                <p>
+                    Some review notes are between you and your coding agent, and a coworker never needs to see them. Send
+                    those to the agent and they stay in Capisce, off the GitHub thread.
+                </p>
+                <p>
+                    Your agent reads them over MCP, makes the change, replies and resolves them. When a comment is for a
+                    coworker, post it to GitHub from the same box.
+                </p>
             </div>
-            {#if demo_show_raw}
-                <pre class="demo-code"><code>pub async fn create_instance(
-    State(store): State&lt;Arc&lt;Mutex&lt;Store&gt;&gt;&gt;,
-    Path(project): Path&lt;String&gt;,
-    Json(req): Json&lt;NewInstance&gt;,
-) -&gt; Result&lt;Json&lt;Instance&gt;, ApiError&gt; &#123;
-    let mut guard = store.lock().map_err(|_| ApiError::Internal)?;
-    guard.check_quota(&amp;project, req.vcpus)?;
-    let instance = guard.insert_instance(&amp;project, req)?;
-    Ok(Json(instance))
-&#125;</code></pre>
-            {:else}
-                <pre class="demo-code"><code>fn create_instance(project, req):
-    lock store
-    check_quota(project, req.vcpus)
-    return insert_instance(project, req)</code></pre>
-            {/if}
-        </figure>
-
-        <p class="section-heading"><strong>Private agent comments &amp; MCP</strong></p>
-        <p>
-            Click any line to leave a private note for your coding agent without posting noisy comments on GitHub.
-            Point your agent at Capisce Hub’s built-in MCP endpoint so it can fetch your open notes, reply, and resolve
-            them as it updates the branch.
-        </p>
-
-        <figure class="wide-panel">
-            <div class="panel-bar">
-                <span class="panel-bar-title">Private note · sys/kern/src/task.rs:42</span>
-                <span class="panel-bar-title">MCP · POST /api/mcp</span>
+            <div>
+                <figure class="thread">
+                    <figcaption><span class="private">Private, for your agent</span> refund.rs, line 16</figcaption>
+                    <div class="note">
+                        <strong>You</strong>
+                        <p>If the email fails here the refund has already gone through. Send it from a job instead.</p>
+                    </div>
+                    <div class="note">
+                        <strong>Agent</strong>
+                        <p>
+                            Moved it to a <code>SendRefundNotice</code> job that retries three times, and added a test for
+                            a failed send.
+                        </p>
+                    </div>
+                </figure>
+                <figure class="terminal">
+                    <figcaption>Connect Claude Code, or any MCP client</figcaption>
+                    <pre><code>claude mcp add --transport http capisce https://hub.capisce.software/api/mcp</code></pre>
+                </figure>
             </div>
-            <div class="demo-comment-wrap">
-                <div class="demo-comment">
-                    <span class="demo-badge">Private note</span>
-                    <p>Can we split the priority check into a helper so the scheduler loop stays flat?</p>
-                </div>
-                <div class="demo-comment agent">
-                    <span class="demo-badge">Agent</span>
-                    <p>Extracted <code>select_runnable_task</code> and kept the fast path allocation-free.</p>
-                </div>
-            </div>
-        </figure>
+        </section>
 
-        <div class="footer-cta">
-            {#if user}
-                <a use:inertia href="/repositories" class="nav-cta">Go to console</a>
-            {:else}
-                <a href="/auth/github/redirect" class="nav-cta">Sign in with GitHub</a>
-            {/if}
-            <a href="https://github.com/kierangilliam/capisce" class="footer-link">Source on GitHub</a>
-        </div>
+        <section class="split host">
+            <div class="text">
+                <h2>Host it yourself</h2>
+                <p>
+                    Capisce Hub is open source. Run it on your own server as one container with SQLite, or point it at
+                    Postgres. People sign in with GitHub and see only the repositories they already have access to.
+                </p>
+                <p><a href={SELF_HOSTING_GUIDE}>Read the self-hosting guide</a></p>
+            </div>
+            <figure class="terminal">
+                <figcaption>Docker</figcaption>
+                <pre><code
+                        >docker run -p 8080:8080 \
+  -v capiscehub_data:/data \
+  --env-file .env \
+  ghcr.io/kierangilliam/capiscehub:latest</code
+                    ></pre>
+            </figure>
+        </section>
+
+        <footer>
+            <p>Or swap <code>github.com</code> for <code>hub.capisce.software</code> in any repository URL.</p>
+            {@render sign_in()}
+        </footer>
     </main>
 </div>
 
 <style>
     .hub-page {
         --paper: #f8fafc;
+        --sheet-white: #ffffff;
         --ink: #13203a;
-        --hub-muted: #5f6b80;
+        --hub-muted: #56627a;
         --rule: #d6deea;
         --rail: #cfd8e6;
         --ground: #edf1f7;
         --code-bg: #f1f4f9;
         --hub-accent: #2457d6;
-        --raised: #eff3f8;
         --edge: #c2cddf;
-        --sheet: min(1160px, calc(100vw - 88px));
+        --sheet: min(1200px, calc(100vw - 88px));
         --margin: 36px;
-        --serif: "Libre Baskerville", Baskerville, "Baskerville Old Face", Georgia, serif;
+        --inset: 48px;
+        --serif: 'Libre Baskerville', Baskerville, 'Baskerville Old Face', Georgia, serif;
 
         min-height: 100vh;
         color: var(--ink);
-        font: 15.5px/1.6 var(--serif);
+        font: 15px/1.7 var(--serif);
         background:
             linear-gradient(var(--edge), var(--edge)) calc(50% - var(--sheet) / 2) 0 / 1px 100% no-repeat,
             linear-gradient(var(--edge), var(--edge)) calc(50% + var(--sheet) / 2) 0 / 1px 100% no-repeat,
@@ -283,379 +309,368 @@
         top: 0;
         z-index: 20;
         border-bottom: 1px solid var(--rule);
-        background: rgba(248, 250, 252, 0.92);
-        backdrop-filter: blur(8px);
+        background: var(--paper);
         font-family: var(--sans);
     }
     .hub-nav-inner {
-        max-width: var(--sheet);
-        margin: 0 auto;
-        height: 54px;
-        padding: 0 20px;
         display: flex;
         align-items: center;
         justify-content: space-between;
         gap: 16px;
+        max-width: var(--sheet);
+        height: 56px;
+        margin: 0 auto;
+        padding: 0 var(--inset);
     }
     .brand {
-        font: 600 15px/1.2 'Geist', var(--sans);
-        letter-spacing: -0.02em;
         color: var(--ink);
+        font: 600 16px/1.2 'Geist', var(--sans);
+        letter-spacing: -0.02em;
+        white-space: nowrap;
+    }
+    .brand:hover {
         text-decoration: none;
     }
     .nav-right {
         display: flex;
         align-items: center;
-        gap: 16px;
+        gap: 20px;
     }
     .nav-link {
-        font-size: 13px;
         color: var(--hub-muted);
+        font-size: 13px;
     }
-    .nav-cta {
+    .button {
         display: inline-flex;
         align-items: center;
         justify-content: center;
-        height: 32px;
-        padding: 0 14px;
-        border-radius: 4px;
+        height: 36px;
+        padding: 0 16px;
+        border: 0;
+        border-radius: 6px;
         background: var(--ink);
         color: #fff;
         font: 600 13px/1 var(--sans);
-        text-decoration: none;
+        white-space: nowrap;
     }
-    .nav-cta:hover {
+    .button:hover {
         background: var(--hub-accent);
         text-decoration: none;
     }
 
-    .document {
-        max-width: 700px;
+    main {
+        max-width: var(--sheet);
         margin: 0 auto;
-        padding: 48px 20px 88px;
+        padding: 0 var(--inset);
     }
-    .lead {
-        font-size: 17px;
-        margin: 0 0 24px;
+    main p {
+        margin: 0;
+        text-wrap: pretty;
     }
-    .document p {
-        margin: 0 0 0.9em;
-    }
-    .document a:not(.nav-cta):not(.chip) {
+    main p a {
         color: inherit;
         text-decoration: underline;
-        text-underline-offset: 2px;
+        text-decoration-color: var(--hub-accent);
         text-decoration-thickness: 1px;
+        text-underline-offset: 3px;
     }
-    .document code {
-        font: 0.84em var(--mono);
+    main p a:hover {
+        color: var(--hub-accent);
+    }
+    :focus-visible {
+        outline: 2px solid var(--hub-accent);
+        outline-offset: 2px;
+    }
+    p code {
+        font: 0.87em var(--mono);
+    }
+    h1,
+    h2 {
+        margin: 0;
+        font-family: 'Geist', var(--sans);
+        font-weight: 600;
+        text-wrap: balance;
+    }
+    h1 {
+        max-width: 13em;
+        font-size: clamp(36px, 4.6vw, 58px);
+        line-height: 1.02;
+        letter-spacing: -0.045em;
+    }
+    h2 {
+        font-size: 28px;
+        line-height: 1.15;
+        letter-spacing: -0.03em;
+    }
+    figure {
+        margin: 0;
     }
     .status {
+        margin-top: 24px;
         padding: 8px 12px;
-        margin-bottom: 20px;
-        border: 1px solid var(--rule);
+        border: 1px solid #e8d58a;
+        border-radius: 6px;
         background: #fff8c5;
         color: #7c4a03;
         font: 13px/1.4 var(--sans);
     }
 
-    .open-repo {
-        margin: 24px 0 36px;
-        border: 1px solid var(--rule);
-        background: var(--paper);
+    .hero {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) 340px;
+        align-items: end;
+        gap: 32px 64px;
+        padding: 64px 0 36px;
     }
-    .panel-label {
+    .lead {
+        max-width: 36em;
+        margin-top: 20px;
+        font-size: 17px;
+    }
+    .open-repo {
+        font-family: var(--sans);
+        font-size: 13px;
+    }
+    .open-repo label {
         display: block;
-        padding: 6px 12px;
-        background: var(--raised);
-        border-bottom: 1px solid var(--rule);
-        color: var(--hub-muted);
-        font: 500 11px/1.4 var(--mono);
-        letter-spacing: 0.08em;
-        text-transform: uppercase;
+        margin-bottom: 8px;
+        font-weight: 600;
     }
     .open-repo-row {
         display: flex;
-        align-items: center;
-        gap: 0;
-        padding: 10px 12px;
-        font-family: var(--mono);
-    }
-    .url-prefix {
-        font-size: 13px;
-        color: var(--hub-muted);
-        white-space: nowrap;
-    }
-    .open-repo-row input {
-        flex: 1;
-        min-width: 0;
-        height: 32px;
-        padding: 0 8px;
-        border: none;
-        border-bottom: 1px solid var(--rule);
-        background: transparent;
-        font: 13px var(--mono);
-        color: var(--ink);
-        outline: none;
-    }
-    .open-repo-row input:focus {
-        border-bottom-color: var(--hub-accent);
-    }
-    .open-repo-row button {
-        margin-left: 10px;
-        height: 32px;
-        padding: 0 14px;
-        border: 1px solid var(--ink);
-        border-radius: 3px;
-        background: var(--ink);
-        color: #fff;
-        font: 600 12px var(--sans);
-    }
-    .open-repo-row button:hover {
-        background: var(--hub-accent);
-        border-color: var(--hub-accent);
-    }
-    .open-repo-error {
-        margin: 0;
-        padding: 0 12px 8px;
-        color: var(--danger);
-        font: 12px var(--sans);
-    }
-    .examples {
-        padding: 8px 12px;
-        border-top: 1px solid var(--rule);
-        background: var(--code-bg);
-        font: 12px var(--mono);
-        color: var(--hub-muted);
-    }
-
-    .section-heading {
-        margin-top: 36px;
-        margin-bottom: 8px;
-    }
-    .section-heading strong {
-        font: 600 1.35em/1.3 'Geist', system-ui, -apple-system, 'Segoe UI', sans-serif;
-        letter-spacing: -0.02em;
-    }
-
-    .wide-panel {
-        width: min(860px, calc(100vw - 32px));
-        margin: 16px 0 32px 50%;
-        transform: translateX(-50%);
-        border: 1px solid var(--rule);
-        background: var(--paper);
-        box-shadow: 0 1px 0 rgb(19 32 58 / 0.06), 0 10px 28px -14px rgb(19 32 58 / 0.25);
-    }
-    .panel-bar {
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        gap: 12px;
-        padding: 7px 12px;
-        background: var(--raised);
-        border-bottom: 1px solid var(--rule);
-        font: 500 11px/1.4 var(--mono);
-        color: var(--hub-muted);
-    }
-    .panel-bar-actions {
-        display: flex;
-        align-items: center;
         gap: 8px;
     }
-    .chip {
-        display: inline-flex;
-        align-items: center;
-        padding: 2px 8px;
-        border: 1px solid var(--rule);
-        border-radius: 2em;
-        background: var(--paper);
+    .open-repo input {
+        flex: 1;
+        min-width: 0;
+        height: 36px;
+        padding: 0 10px;
+        border: 1px solid var(--edge);
+        border-radius: 6px;
+        background: var(--sheet-white);
         color: var(--ink);
-        font: 500 11px/1.4 var(--mono);
-        text-decoration: none;
+        font: 13px var(--sans);
     }
-    .chip.accent {
-        border-color: #93b4f8;
-        background: #e8f0fe;
-        color: var(--hub-accent);
+    .open-repo-error {
+        margin-top: 6px;
+        color: var(--danger);
     }
-    .chip.button {
-        cursor: pointer;
+    .examples {
+        margin-top: 8px;
+        color: var(--hub-muted);
     }
 
-    .mini-ide {
+    .caption {
+        margin-top: 12px;
+        color: var(--hub-muted);
+        font: 13px/1.5 var(--sans);
+    }
+    .facts {
         display: grid;
-        grid-template-columns: 220px minmax(0, 1fr);
-        font-family: var(--sans);
+        grid-template-columns: 1fr 1fr;
+        gap: 40px 64px;
+        padding: 56px 0 72px;
     }
-    .mini-tree {
-        padding: 10px;
-        border-right: 1px solid var(--rule);
-        background: var(--code-bg);
-        font: 12px/1.8 var(--mono);
-    }
-    .tree-item {
-        padding: 2px 8px;
-        border-radius: 3px;
-        color: var(--ink);
-    }
-    .tree-item.active {
-        background: var(--paper);
-        box-shadow: inset 3px 0 0 var(--hub-accent);
-        font-weight: 600;
-    }
-    .tree-item.muted {
-        color: var(--hub-muted);
-    }
-    .mini-doc {
-        padding: 18px 22px;
-        font-size: 14px;
-        line-height: 1.55;
-    }
-    .mini-doc-title {
-        font-size: 19px;
-        font-weight: 700;
-        padding-bottom: 6px;
-        margin-bottom: 10px;
-        border-bottom: 1px solid var(--rule);
-    }
-    .mini-doc-muted {
-        color: var(--hub-muted);
-        font-size: 13px;
+    .facts p,
+    .text p,
+    .section-head p {
+        margin-top: 14px;
     }
 
-    .demo-list {
-        display: flex;
-        flex-direction: column;
-    }
-    .demo-file {
-        display: flex;
-        align-items: center;
-        gap: 10px;
-        width: 100%;
-        padding: 10px 14px;
-        border: none;
-        border-bottom: 1px solid var(--rule);
-        background: var(--paper);
-        text-align: left;
-        font: 13px var(--mono);
-        color: var(--ink);
-    }
-    .demo-file:last-child { border-bottom: none; }
-    .demo-file:hover { background: var(--code-bg); }
-    .demo-file.is-read .demo-path { color: var(--hub-muted); }
-    .demo-path { flex: 1; }
-    .demo-tag {
-        padding: 1px 8px;
-        border-radius: 2em;
-        background: var(--code-bg);
-        color: var(--hub-muted);
-        font-size: 11px;
-    }
-    .demo-tag.ok { background: #dafbe1; color: #1a7f37; }
-    .demo-tag.warn { background: #fff8c5; color: #9a6700; }
-
-    .demo-code {
-        margin: 0;
-        padding: 16px 18px;
-        overflow-x: auto;
-        background: var(--code-bg);
-        font: 12.5px/1.55 var(--mono);
-        color: var(--ink);
-    }
-
-    .demo-comment-wrap {
-        padding: 14px;
-        display: flex;
-        flex-direction: column;
-        gap: 10px;
-        background: var(--code-bg);
-        font-family: var(--sans);
-    }
-    .demo-comment {
-        padding: 10px 12px;
-        border: 1px solid var(--rule);
-        border-radius: 4px;
-        background: var(--paper);
-        font-size: 13.5px;
-    }
-    .demo-comment.agent {
-        margin-left: 24px;
-        border-left: 3px solid var(--hub-accent);
-    }
-    .demo-comment p {
-        margin: 6px 0 0;
-    }
-    .demo-badge {
-        display: inline-block;
-        padding: 1px 7px;
-        border-radius: 2em;
-        background: #e8f0fe;
-        color: var(--hub-accent);
-        font: 600 11px/1.4 var(--sans);
-    }
-
-    .footer-cta {
-        margin-top: 40px;
-        padding-top: 24px;
+    .split {
+        display: grid;
+        grid-template-columns: minmax(0, 5fr) minmax(0, 7fr);
+        gap: 32px 64px;
+        margin: 0 calc(var(--inset) * -1);
+        padding: 72px var(--inset);
         border-top: 1px solid var(--rule);
-        display: flex;
-        align-items: center;
-        gap: 18px;
-        font-family: var(--sans);
     }
-    .footer-link {
-        font-size: 13px;
-        color: var(--hub-muted);
+    .review-section {
+        margin: 0 calc(var(--inset) * -1);
+        padding: 72px var(--inset);
+        border-top: 1px solid var(--rule);
+    }
+    .section-head {
+        display: grid;
+        grid-template-columns: minmax(0, 5fr) minmax(0, 7fr);
+        gap: 14px 64px;
+        margin-bottom: 32px;
+    }
+    .section-head p {
+        margin-top: 0;
     }
 
-    .brand,
-    .nav-cta,
-    .chip {
+    .panel,
+    .thread,
+    .terminal {
+        border: 1px solid var(--edge);
+        border-radius: 6px;
+        background: var(--sheet-white);
+        overflow: hidden;
+    }
+    figcaption {
+        padding: 8px 14px;
+        border-bottom: 1px solid var(--rule);
+        color: var(--hub-muted);
+        font: 12px/1.5 var(--sans);
+    }
+    pre {
+        margin: 0;
+        padding: 12px 0;
+        overflow-x: auto;
+        font: 12px/20px var(--mono);
+    }
+    pre code {
+        display: block;
+        width: max-content;
+        min-width: 100%;
+        font: inherit;
+    }
+    .line {
+        display: block;
+        padding: 0 14px;
+        white-space: pre;
+    }
+    .changed {
+        background: color-mix(in srgb, var(--hub-accent) 14%, transparent);
+    }
+    .before-after {
+        display: grid;
+        grid-column: 1 / -1;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 16px;
+    }
+    .nowrap {
         white-space: nowrap;
     }
-    .panel-bar-title {
-        min-width: 0;
+
+    .shortcuts {
+        display: grid;
+        grid-template-columns: repeat(3, auto);
+        justify-content: space-between;
+        gap: 12px 32px;
+        margin: 24px 0 0;
+        padding: 0;
+        list-style: none;
+        font: 13px/1.5 var(--sans);
     }
-    .panel-bar-actions {
-        flex-shrink: 0;
+    .shortcuts li {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+    }
+    .keys {
+        display: inline-flex;
+        gap: 4px;
+    }
+    kbd {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        min-width: 24px;
+        height: 24px;
+        padding: 0 6px;
+        border: 1px solid var(--edge);
+        border-bottom-width: 2px;
+        border-radius: 5px;
+        background: var(--sheet-white);
+        color: var(--ink);
+        font: 600 12px var(--sans);
+        white-space: nowrap;
+    }
+    .review-section .caption {
+        margin-top: 20px;
     }
 
+    .thread {
+        font-family: var(--sans);
+        font-size: 14px;
+        line-height: 1.5;
+    }
+    .private {
+        margin-right: 8px;
+        padding: 2px 8px;
+        border-radius: 4px;
+        background: #f3e8ff;
+        color: #6b21a8;
+        font-weight: 600;
+    }
+    .note {
+        padding: 12px 14px;
+    }
+    .note + .note {
+        border-top: 1px solid var(--rule);
+    }
+    .note p {
+        margin-top: 2px;
+    }
+    .terminal {
+        align-self: start;
+        border-color: var(--ink);
+        background: var(--ink);
+        color: #e6ecf8;
+    }
+    .terminal figcaption {
+        border-color: #2c3a58;
+        color: #a9b6d0;
+    }
+    .terminal code {
+        padding: 0 14px;
+    }
+    .thread + .terminal {
+        margin-top: 12px;
+    }
+
+    footer {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: 20px;
+        margin: 0 calc(var(--inset) * -1);
+        padding: 36px var(--inset) 48px;
+        border-top: 1px solid var(--rule);
+    }
+
+    @media (max-width: 860px) {
+        .hero,
+        .facts,
+        .split,
+        .before-after,
+        .section-head {
+            grid-template-columns: minmax(0, 1fr);
+        }
+        .shortcuts {
+            grid-template-columns: repeat(2, auto);
+        }
+    }
     @media (max-width: 720px) {
         /* The ruled sheet and its margin rails need room; on a phone the page is the sheet. */
         .hub-page {
             --sheet: 100vw;
             --margin: 0px;
+            --inset: 16px;
         }
-        .document {
-            padding: 32px 16px 64px;
+        .hero {
+            padding: 40px 0 28px;
         }
-        .hub-nav-inner {
-            padding: 0 16px;
-            gap: 12px;
+        .facts {
+            padding: 40px 0 48px;
         }
-        .nav-right {
-            gap: 12px;
+        .split,
+        .review-section {
+            padding-block: 48px;
         }
-        .wide-panel {
-            width: calc(100vw - 24px);
+        .nav-link {
+            display: none;
         }
-        .panel-bar {
-            flex-wrap: wrap;
-            row-gap: 6px;
+        h2 {
+            font-size: 24px;
         }
-        .panel-bar-title {
-            overflow: hidden;
-            text-overflow: ellipsis;
-            white-space: nowrap;
-        }
-        .mini-ide { grid-template-columns: 1fr; }
-        .mini-tree { border-right: none; border-bottom: 1px solid var(--rule); }
-        .mini-doc { padding: 14px 16px; }
-        .url-prefix { display: none; }
-        .demo-comment.agent { margin-left: 12px; }
-        .footer-cta { flex-wrap: wrap; }
     }
-    @media (max-width: 420px) {
-        .nav-link { display: none; }
+    @media (max-width: 520px) {
+        .shortcuts {
+            grid-template-columns: 1fr;
+        }
     }
 </style>

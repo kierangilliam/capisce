@@ -9,6 +9,8 @@
         type SymbolDefinition,
         type SymbolInfo,
     } from '@/lib/diff';
+    import { hanging_indent } from '@/lib/code_display';
+    import { phone_code } from '@/lib/phone_code.svelte';
     import { highlight_line } from '@/lib/highlight';
     import { source_language_label } from '@/lib/pseudocode';
     import { relative_time } from '@/lib/scroll';
@@ -18,6 +20,7 @@
     import { hunk_key as make_hunk_key } from '@/lib/style_hunks';
     import { assign_hunk_tokens, hunk_side_texts, mark_ranges, slice_html, type TokenLine } from '@/lib/syntax/tokens';
     import type { Comment, CommentSide, GitHubPullComment } from '@/lib/types';
+    import { viewport } from '@/lib/viewport.svelte';
     import { autofocus, comment_chip, type CommentChipTarget } from '@/lib/comment_chip';
     import {
         anchor_key,
@@ -161,7 +164,11 @@
     let collapsed_set = $derived(new Set(hidden_items));
     let shown_pins = $derived(new Set(pins.filter((key) => items[key] && !collapsed_set.has(key))));
     let beside = $derived(shown_pins.size > 0 && !narrow);
-    let code_columns = $derived({ split: 4, unified: 3, single: 2 }[effective_layout]);
+    // Phones get one number column at most, and none until the reader asks for it.
+    let gutter_columns = $derived(
+        effective_layout !== 'unified' ? 1 : !viewport.compact ? 2 : phone_code.numbers ? 1 : 0,
+    );
+    let code_columns = $derived(effective_layout === 'split' ? 4 : gutter_columns + 1);
     let total_columns = $derived(code_columns + (beside ? 1 : 0));
 
     let threads_by_anchor = $derived.by(() => {
@@ -467,6 +474,10 @@
         return side_has_content(row, 'LEFT') || side_has_content(row, 'RIGHT');
     }
 
+    function hang(line: RichDiffLine | undefined): string | undefined {
+        return viewport.compact && phone_code.wrap && line ? `${hanging_indent(line.text)}ch` : undefined;
+    }
+
     function marker_for(kind: RichDiffLine['kind']): string {
         if (kind === 'add') return '+';
         if (kind === 'delete') return '−';
@@ -562,6 +573,20 @@
             >{piece.text}</button>
         {/if}
     {/each}
+{/snippet}
+
+{#snippet expand_button(glyph: string, label: string)}
+    {#if on_expand}
+        <button
+            type="button"
+            class="hunk-expand"
+            title={label}
+            aria-label={label}
+            onclick={(e) => on_expand?.(e.currentTarget.closest('tr'))}
+        >
+            {glyph}
+        </button>
+    {/if}
 {/snippet}
 
 {#snippet item_action_bar(item_key: string)}
@@ -709,6 +734,9 @@
 <table
     class="diff {effective_layout}"
     class:has-pins={beside}
+    class:phone={viewport.compact}
+    class:no-gutter={gutter_columns === 0}
+    class:no-wrap={!phone_code.wrap}
     use:comment_chip={{ enabled: can_start_comment, on_change: (target) => (chip = target) }}
 >
     <colgroup>
@@ -718,8 +746,7 @@
             <col class="num-col" />
             <col />
         {:else if effective_layout === 'unified'}
-            <col class="num-col" />
-            <col class="num-col" />
+            {#each { length: gutter_columns } as _, i (i)}<col class="num-col" />{/each}
             <col />
         {:else}
             <col class="num-col" />
@@ -736,23 +763,13 @@
             {#each segment.rows as row, row_idx (row.key)}
                 {#if row.kind === 'header'}
                     {@const hunk_rev = reviewed_set.has(row.hunk_key)}
-                    {@const gutter_span = effective_layout === 'unified' ? 2 : 1}
                     <tr class="hunk-row">
-                        <td class="hunk-gutter" colspan={gutter_span}>
-                            {#if on_expand}
-                                <button
-                                    type="button"
-                                    class="hunk-expand"
-                                    title="Show the whole file"
-                                    aria-label="Show the whole file"
-                                    onclick={(e) => on_expand?.(e.currentTarget.closest('tr'))}
-                                >
-                                    ⇕
-                                </button>
-                            {/if}
-                        </td>
-                        <td class="hunk-text" colspan={total_columns - gutter_span}>
+                        {#if gutter_columns > 0}
+                            <td class="hunk-gutter" colspan={gutter_columns}>{@render expand_button('⇕', 'Show the whole file')}</td>
+                        {/if}
+                        <td class="hunk-text" colspan={total_columns - gutter_columns}>
                             <span class="hunk-bar">
+                                {#if gutter_columns === 0}{@render expand_button('⇕', 'Show the whole file')}{/if}
                                 <span class="hunk-label">
                                     {row.header}
                                     {#if style_hunks.includes(row.hunk_key)}
@@ -876,10 +893,15 @@
                             </td>
                         {:else}
                             {@const line_kind = row.right?.line.kind ?? 'empty'}
-                            <td class="num {line_kind}">{row.right?.line.old_number ?? ''}</td>
-                            <td class="num {line_kind}">{row.right?.line.new_number ?? ''}</td>
+                            {#if gutter_columns === 2}
+                                <td class="num {line_kind}">{row.right?.line.old_number ?? ''}</td>
+                                <td class="num {line_kind}">{row.right?.line.new_number ?? ''}</td>
+                            {:else if gutter_columns === 1}
+                                <td class="num {line_kind}">{row.right?.line.new_number ?? row.right?.line.old_number ?? ''}</td>
+                            {/if}
                             <td
                                 class="code {line_kind}"
+                                style:--hang={hang(row.right?.line)}
                                 class:chip-line={chip?.key === `${row.key}:U`}
                                 {...comment_cell_attrs(`${row.key}:U`, row.right_anchor, 'U')}
                             >
@@ -927,20 +949,15 @@
             {/if}
         {/each}
         {#if on_expand && more_below && hunks.length > 0}
-            {@const gutter_span = effective_layout === 'unified' ? 2 : 1}
             <tr class="hunk-row expand-down-row">
-                <td class="hunk-gutter" colspan={gutter_span}>
-                    <button
-                        type="button"
-                        class="hunk-expand"
-                        title="Show the rest of the file"
-                        aria-label="Show the rest of the file"
-                        onclick={(e) => on_expand?.(e.currentTarget.closest('tr'))}
-                    >
-                        ⇣
-                    </button>
+                {#if gutter_columns > 0}
+                    <td class="hunk-gutter" colspan={gutter_columns}>{@render expand_button('⇣', 'Show the rest of the file')}</td>
+                {/if}
+                <td class="hunk-text" colspan={total_columns - gutter_columns}>
+                    {#if gutter_columns === 0}
+                        <span class="hunk-bar">{@render expand_button('⇣', 'Show the rest of the file')}</span>
+                    {/if}
                 </td>
-                <td class="hunk-text" colspan={total_columns - gutter_span}></td>
             </tr>
         {/if}
     </tbody>
@@ -1292,4 +1309,47 @@
     }
     .comment-submit:disabled { opacity: 0.5; cursor: default; }
     .error-small { color: var(--danger); font-size: 12px; margin: 4px 0 0; }
+
+    /*
+     * Phones. Without wrapping the table grows as wide as its longest line and its scroller (the page's
+     * `.diff-body`, a size container) pans it; everything that isn't code stays one screen wide and in view.
+     */
+    .diff.phone { tab-size: 4; }
+    .diff.phone .num-col { width: 40px; }
+    .diff.phone .num { padding: 0 6px; }
+    .diff.no-gutter .code { padding-left: 16px; }
+    .diff.no-gutter .marker { left: 4px; }
+    .diff.phone.no-wrap {
+        width: max-content;
+        min-width: 100%;
+        table-layout: auto;
+    }
+    .diff.no-wrap .code { white-space: pre; }
+    .diff.no-wrap .num { position: sticky; left: 0; z-index: 1; }
+    .diff.no-wrap .num.context { background: var(--surface); }
+    .diff.phone:not(.no-wrap) .code {
+        padding-left: calc(22px + var(--hang, 0ch));
+        text-indent: calc(-1 * var(--hang, 0ch));
+    }
+    .diff.phone.no-gutter:not(.no-wrap) .code { padding-left: calc(16px + var(--hang, 0ch)); }
+    .diff.phone .code :global(button),
+    .diff.phone .marker,
+    .diff.phone .row-actions { text-indent: 0; }
+    .diff.phone .row-actions { right: auto; left: 8px; }
+    .diff.phone .hunk-text { padding: 0; }
+    .diff.phone .hunk-gutter { position: sticky; left: 0; z-index: 1; }
+    .diff.phone .hunk-bar {
+        position: sticky;
+        left: 40px;
+        width: calc(100cqw - 40px);
+        min-height: 28px;
+    }
+    .diff.phone.no-gutter .hunk-bar { left: 0; width: 100cqw; padding-left: 0; }
+    .diff.phone .hunk-bar .hunk-expand { flex: none; width: 36px; }
+    .diff.phone .hunk-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .diff.phone .hunk-row:not(:hover) .hunk-actions:not(:has(.hunk-action.reviewed)) { display: none; }
+    .diff.phone .reviewed-collapsed-bar,
+    .diff.phone .pin-panel { position: sticky; left: 0; width: 100cqw; }
+    .diff.phone .comment-row td { padding: 8px; }
+    .diff.phone .comment-stack { position: sticky; left: 8px; width: calc(100cqw - 16px); }
 </style>

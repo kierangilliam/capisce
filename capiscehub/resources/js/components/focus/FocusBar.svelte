@@ -19,6 +19,7 @@
         title,
         sub,
         actions,
+        compact_actions,
         menu = [],
         menu_header,
         user = null,
@@ -32,6 +33,8 @@
         sub?: Snippet;
         /** Desktop only: the page's one primary action (Merge, Pull requests…), left of ⋯. */
         actions?: Snippet;
+        /** Phones: the page's primary action, at the end of the title row. */
+        compact_actions?: Snippet;
         /** Desktop ⋯ menu. On phones the page puts its menu in the dock instead. */
         menu?: MenuEntry[];
         menu_header?: { title: string; sub?: string; icon?: IconName };
@@ -79,6 +82,8 @@
             const top = el.scrollTop;
             const previous = last.get(el) ?? top;
             last.set(el, top);
+            // Panning code sideways says nothing about reading up or down.
+            if (top === previous) return;
             const delta = top - previous;
             if (top < 24) hidden = false;
             else if (delta > 6) hidden = true;
@@ -172,7 +177,9 @@
         {#if sub && !viewport.compact}
             <div class="f-bar-sub">{@render sub()}</div>
         {/if}
-        {#if !viewport.compact}
+        {#if viewport.compact}
+            {@render compact_actions?.()}
+        {:else}
             <span class="f-bar-spacer"></span>
             {#if on_command}
                 <button type="button" class="f-cmdbar" onclick={on_command}>
@@ -309,7 +316,7 @@
         display: flex;
         align-items: center;
         gap: 6px;
-        height: 30px;
+        height: 34px;
         padding: 0 14px 4px;
         overflow: hidden;
         color: var(--muted);

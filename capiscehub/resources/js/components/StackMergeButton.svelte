@@ -10,6 +10,7 @@
     import { fetch_merge_state, pull_api_base, same_stack } from '@/lib/merge_state';
     import { shortcut_label } from '@/lib/shortcut_hints.svelte';
     import { stack_merge_summary } from '@/lib/stack_merge';
+    import { viewport } from '@/lib/viewport.svelte';
     import type {
         GitHubPullDetail,
         MergeMethod,
@@ -80,6 +81,9 @@
         return null;
     });
 
+    // Phones have no tooltip: a blocked Merge still opens there, to say why.
+    let blocked = $derived(viewport.compact ? disabled_reason : null);
+
     function visible_initial_run(candidate: StackMerge | null): StackMerge | null {
         if (!candidate) return null;
         if (candidate.status === 'queued' || candidate.status === 'running') return candidate;
@@ -93,7 +97,7 @@
 
     /** Cmd/Ctrl+M: the first press opens the confirmation, the second starts the run. */
     export function press_shortcut(): boolean {
-        if (running || starting || (disabled_reason && !run)) return false;
+        if (running || starting || (disabled_reason && !blocked && !run)) return false;
         if (!panel_open) {
             handle_click();
             return true;
@@ -104,9 +108,9 @@
 
     // Opens the panel: a confirmation before a run, the run's progress during and after one.
     function handle_click(): void {
-        if (disabled_reason && !run) return;
+        if (disabled_reason && !blocked && !run) return;
         panel_open = !panel_open;
-        if (!panel_open || starting || running || run) return;
+        if (!panel_open || starting || running || run || blocked) return;
         error = null;
         needs_reload = false;
         confirming = true;
@@ -223,7 +227,8 @@
     class="stack-merge-btn"
     class:open={panel_open}
     class:running={running || starting}
-    disabled={Boolean(disabled_reason) && !run}
+    class:blocked={Boolean(disabled_reason) && !run}
+    disabled={Boolean(disabled_reason) && !blocked && !run}
     title={disabled_reason ?? `Merge stack up to here: ${summary} (${shortcut_label('safe+m')}, twice)`}
     aria-haspopup="dialog"
     aria-expanded={panel_open}
@@ -298,6 +303,9 @@
                     </li>
                 {/each}
             </ol>
+            {#if blocked}
+                <p class="sp-blocked">{blocked}.</p>
+            {:else}
             {#if merge_methods.length > 1}
                 <div class="sp-seg" role="radiogroup" aria-label="Stack merge method">
                     {#each merge_methods as option (option)}
@@ -318,6 +326,7 @@
                 <input type="checkbox" bind:checked={delete_branches} />
                 Delete merged branches
             </label>
+            {/if}
         {/if}
         {#if error}
             <p class="sp-error" role="alert">{error}</p>
@@ -342,10 +351,10 @@
                 >
                     Dismiss
                 </button>
-            {:else}
+            {:else if !blocked}
                 <button type="button" class="sp-confirm" disabled={!confirming || Boolean(disabled_reason)} onclick={() => void start()}>
                     Merge {chain.length} PRs
-                    <kbd class="sp-kbd">{shortcut_label('safe+m')}</kbd>
+                    {#if !viewport.compact}<kbd class="sp-kbd">{shortcut_label('safe+m')}</kbd>{/if}
                 </button>
             {/if}
         </div>
@@ -379,8 +388,10 @@
         background: #f3e8ff;
         color: #7e22ce;
     }
-    .stack-merge-btn:disabled {
+    .stack-merge-btn.blocked {
         color: var(--muted);
+    }
+    .stack-merge-btn:disabled {
         cursor: not-allowed;
     }
     .sp {
@@ -515,6 +526,10 @@
         gap: 8px;
         margin-top: 12px;
         font-size: 13px;
+    }
+    .sp-blocked {
+        margin: 12px 0 0;
+        color: var(--muted);
     }
     .sp-error {
         margin: 12px 0 0;

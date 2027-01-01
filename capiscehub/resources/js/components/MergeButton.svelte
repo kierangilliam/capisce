@@ -9,6 +9,7 @@
     import { xsrf_headers } from '@/lib/http';
     import { describe_staleness, fetch_merge_state, has_conflicts, pull_api_base } from '@/lib/merge_state';
     import { METHOD_LABELS, remember_merge_method, remembered_merge_method } from '@/lib/merge_method';
+    import { viewport } from '@/lib/viewport.svelte';
     import type { GitHubPullDetail, MergeMethod, PullMergeState, Repository } from '@/lib/types';
 
     let {
@@ -56,6 +57,8 @@
         if (merge_methods.length === 0) return 'No merge methods are enabled for this repository';
         return null;
     });
+    // Phones have no tooltip: a blocked Merge still opens there, to say why.
+    let blocked = $derived(viewport.compact ? disabled_reason : null);
     let button_title = $derived.by(() => {
         if (disabled_reason) return disabled_reason;
         if (pull.mergeable_state === 'blocked') return 'Branch protection may block this merge';
@@ -73,21 +76,21 @@
      * then the confirm button. Returns whether it acted.
      */
     export function press_shortcut(): boolean {
-        if (merged || github_status || disabled_reason) return false;
+        if (merged || github_status || (disabled_reason && !blocked)) return false;
         if (!confirming) {
             handle_click();
             return true;
         }
-        if (pending || needs_reload || checking) return true;
+        if (pending || needs_reload || checking || blocked) return true;
         void merge();
         return true;
     }
 
     // Opens the merge popover; the merge itself starts from its confirm button.
     function handle_click(): void {
-        if (disabled_reason) return;
+        if (disabled_reason && !blocked) return;
         confirming = !confirming;
-        if (!confirming || pending) return;
+        if (!confirming || pending || blocked) return;
         error = null;
         needs_reload = false;
         void check_fresh();
@@ -166,7 +169,8 @@
         class:conflicts
         class:open={confirming}
         class:pending
-        disabled={Boolean(disabled_reason)}
+        class:blocked={Boolean(disabled_reason)}
+        disabled={Boolean(disabled_reason) && !blocked}
         title={button_title}
         aria-haspopup="dialog"
         aria-expanded={confirming}
@@ -188,6 +192,9 @@
                 <strong>Merge into <code>{pull.base_ref}</code></strong>
                 <small>#{pull.number} · {pull.head_ref}</small>
             </div>
+            {#if blocked && !error}
+                <p class="mp-blocked">{blocked}.</p>
+            {:else}
             {#if merge_methods.length > 1}
                 <div class="mp-methods" role="radiogroup" aria-label="Merge method">
                     {#each merge_methods as option (option)}
@@ -225,7 +232,7 @@
                         {elapsed < 3 ? `Merging into ${pull.base_ref}…` : `Still merging… ${elapsed}s`}
                     {:else}
                         {METHOD_LABELS[method]}
-                        <kbd class="mp-kbd">{shortcut_label('safe+m')}</kbd>
+                        {#if !viewport.compact}<kbd class="mp-kbd">{shortcut_label('safe+m')}</kbd>{/if}
                     {/if}
                 </button>
             </div>
@@ -235,9 +242,10 @@
                 {:else if checking}
                     <Spinner size={10} /> Checking GitHub for changes…
                 {:else}
-                    Checked against GitHub just now. Press {shortcut_label('safe+m')} again to merge.
+                    Checked against GitHub just now.{#if !viewport.compact}{' '}Press {shortcut_label('safe+m')} again to merge.{/if}
                 {/if}
             </p>
+            {/if}
         </div>
     </Popover>
 {/if}
@@ -261,8 +269,8 @@
         white-space: nowrap;
         transition: background 0.15s, box-shadow 0.15s;
     }
-    .merge-btn:hover:not(:disabled),
-    .merge-btn.open {
+    .merge-btn:hover:not(.blocked),
+    .merge-btn.open:not(.blocked) {
         background: #116b32;
     }
     .merge-btn.open {
@@ -271,12 +279,14 @@
     .merge-btn.pending {
         padding-right: 14px;
     }
-    .merge-btn:disabled {
+    .merge-btn.blocked {
         background: var(--f-panel);
         color: var(--muted);
+    }
+    .merge-btn:disabled {
         cursor: not-allowed;
     }
-    .merge-btn.conflicts:disabled {
+    .merge-btn.conflicts.blocked {
         padding-right: 14px;
         background: #fff;
         box-shadow: inset 0 0 0 1.5px var(--danger);
@@ -365,6 +375,10 @@
     }
     .mp-method.sel .mp-radio {
         border: 5px solid var(--f-ink);
+    }
+    .mp-blocked {
+        margin: 12px 0 0;
+        color: var(--muted);
     }
     .mp-note {
         margin: 10px 0 0;

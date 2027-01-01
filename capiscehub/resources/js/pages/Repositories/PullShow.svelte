@@ -77,6 +77,7 @@
     import { shortcut_label } from '@/lib/shortcut_hints.svelte';
     import { is_typing_target, matches_browser_safe_letter } from '@/lib/shortcuts';
     import { close_tab, open_tab, pin_tab, tab_labels, type OpenTabOptions, type TabState } from '@/lib/tabs';
+    import { phone_code_entries } from '@/lib/phone_code.svelte';
     import { tidy_menu, type MenuEntry } from '@/lib/menu';
     import { viewport } from '@/lib/viewport.svelte';
     import type {
@@ -1159,6 +1160,24 @@
         }
     }
 
+    let overview_shown = $derived(ide_mode ? tab_state.active === OVERVIEW_TAB : show_overview);
+    // One-file layout on a phone: the file to come back to from the overview.
+    let file_before_overview: string | undefined;
+
+    /** The phone's Overview / Files tabs, in either layout. */
+    function set_phone_overview(open: boolean) {
+        if (open === overview_shown) return;
+        if (!ide_mode) {
+            set_show_overview(open);
+        } else if (open) {
+            file_before_overview = tab_state.active;
+            tab_state = open_tab(tab_state, OVERVIEW_TAB);
+        } else {
+            const path = file_before_overview ?? file_tabs.at(-1) ?? tree_order[0];
+            if (path) open_ide_file(path);
+        }
+    }
+
     function toggle_sidebar() {
         if (narrow) {
             drawer_open = !drawer_open;
@@ -1265,6 +1284,7 @@
             (compact || !user) &&
                 pseudocode_files.length > 0 &&
                 flavor_menu_entry(Boolean(user), choose_flavor),
+            ...phone_code_entries(),
             !narrow &&
                 !ide_mode && {
                     label: 'Diff layout',
@@ -1278,22 +1298,31 @@
         ]),
     );
 
+    let merge_entry = $derived<MenuEntry | false>(
+        pull.state === 'open' &&
+            !pull.merged && {
+                label: shown_stack && shown_stack.position > 1 ? 'Merge stack…' : 'Merge…',
+                icon: 'check',
+                hint: compact ? undefined : shortcut_label('safe+m'),
+                run: () => merge_button?.press_shortcut(),
+            },
+    );
+
     let pull_entries = $derived<MenuEntry[]>(
         tidy_menu([
+            compact && merge_entry,
             {
-                label: 'Description',
+                label: compact ? 'Overview' : 'Description',
                 icon: 'doc',
                 hint: shortcut_label('mod+o'),
-                run: () => (ide_mode || compact ? (description_open = true) : set_show_overview(true)),
+                run: () => (compact ? set_phone_overview(true) : ide_mode ? (description_open = true) : set_show_overview(true)),
             },
             stack_entry,
             ...view_entries,
             { kind: 'sep' },
             user && { label: 'Review settings…', icon: 'gear', run: () => (repo_settings_open = true) },
             { label: 'Open on GitHub', icon: 'ext', href: pull.html_url, external: true },
-            !compact &&
-                pull.state === 'open' &&
-                !pull.merged && { label: shown_stack && shown_stack.position > 1 ? 'Merge stack…' : 'Merge…', icon: 'check', hint: shortcut_label('safe+m'), run: () => merge_button?.press_shortcut() },
+            !compact && merge_entry,
             { label: 'All pull requests', icon: 'list', href: pulls_href },
             !compact && { label: 'Keyboard shortcuts', icon: 'kbd', hint: shortcut_label('mod+/'), run: () => overlays?.open_shortcuts() },
             can_change_state && { kind: 'sep' },
@@ -1314,7 +1343,7 @@
     );
 
     // The file the dock and phone file menu act on: the open tab, or the card scrolled into view.
-    let current_path = $derived(ide_mode ? (active_file && active_file.status !== CONTEXT_STATUS ? active_file.filename : undefined) : active_scroll_file);
+    let current_path = $derived(ide_mode ? (active_file && active_file.status !== CONTEXT_STATUS ? active_file.filename : undefined) : compact && show_overview ? undefined : active_scroll_file);
     let current_file = $derived(current_path ? files.find((file) => file.filename === current_path) : undefined);
 
     function entries_for_file(file: (typeof files)[number], caption = true): MenuEntry[] {
@@ -2089,7 +2118,7 @@
     menu={pull_entries}
     menu_header={{ title: pull.title, sub: `${repository.owner}/${repository.name} · #${pull.number}`, icon: 'pr' }}
     on_command={() => overlays?.open_command()}
-    on_title={() => (description_open = true)}
+    on_title={() => set_phone_overview(true)}
 >
     {#snippet title()}
         {#if !compact}<span class="state-chip {status_kind}"><span class="dot"></span>{status_label}</span>{/if}
@@ -2098,14 +2127,17 @@
     {/snippet}
     {#snippet sub()}
         {#if compact}
-            <span class="state-chip {status_kind}"><span class="dot"></span>{status_label}</span>
+            <div class="view-tabs" role="tablist" aria-label="Pull request view">
+                <button type="button" role="tab" class="view-tab" aria-selected={overview_shown} onclick={() => set_phone_overview(true)}>
+                    Overview
+                </button>
+                <button type="button" role="tab" class="view-tab" aria-selected={!overview_shown} onclick={() => set_phone_overview(false)}>
+                    Files <span class="view-tab-count">{files.length}</span>
+                </button>
+            </div>
+            <span class="spacer"></span>
             <span>#{pull.number}</span>
-            <span>·</span>
-            <span><strong>{viewed_count}</strong>/{files.length} viewed</span>
-            {#if current_file}
-                <span>·</span>
-                <span class="bar-file">{current_file.filename.slice(current_file.filename.lastIndexOf('/') + 1)}</span>
-            {/if}
+            <span class="state-chip {status_kind}"><span class="dot"></span>{status_label}</span>
         {:else}
         {#if shown_stack}
             {@const pull_base = `/${repository.owner}/${repository.name}/pull`}
@@ -2142,6 +2174,12 @@
     {/snippet}
     {#snippet actions()}
         {@render primary_actions()}
+    {/snippet}
+    {#snippet compact_actions()}
+        <!-- The row below already says Closed or Merged; closing and reopening report in a strip under the bar. -->
+        {#if !state_change && !pull.merged && (pull.state === 'open' || can_change_state)}
+            {@render primary_actions()}
+        {/if}
     {/snippet}
 </FocusBar>
 
@@ -2210,6 +2248,10 @@
         {/if}
     {/if}
 {/snippet}
+
+{#if compact && state_change}
+    <div class="state-strip">{@render primary_actions()}</div>
+{/if}
 
 {#if conflicts}
     <div class="conflict-notice" role="status">
@@ -2831,9 +2873,6 @@
             <button type="button" class="icon-btn" onclick={() => (description_open = false)}>×</button>
         </div>
         <div class="desc-body">
-            {#if compact}
-                <div class="desc-actions">{@render primary_actions()}</div>
-            {/if}
             <h2>{pull.title}</h2>
             <p class="overview-meta">
                 Opened by <strong>{pull.user_login}</strong> ·
@@ -2923,7 +2962,7 @@
             class="vbig"
             class:on={current_viewed}
             aria-pressed={current_path ? current_viewed : undefined}
-            onclick={() => (current_path ? toggle_current_viewed() : jump_file(1))}
+            onclick={() => (current_path ? toggle_current_viewed() : overview_shown ? set_phone_overview(false) : jump_file(1))}
         >
             <svg class="vring" viewBox="0 0 26 26" aria-hidden="true">
                 <circle class="t" cx="13" cy="13" r="10" />
@@ -2938,7 +2977,7 @@
                 {#if current_viewed}<path class="ck" d="M8.5 13.2l3 3 6-6.4" />{/if}
             </svg>
             <span>
-                {current_path ? (current_viewed ? 'Viewed' : 'Mark viewed') : 'Start review'}
+                {current_path ? (current_viewed ? 'Viewed' : 'Mark viewed') : viewed_count > 0 ? 'Continue review' : 'Start review'}
                 <small>{viewed_count} of {files.length}</small>
             </span>
         </button>
@@ -2990,7 +3029,6 @@
     .state-chip.big { height: 34px; padding: 0 12px; border-radius: 9px; }
     .bar-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
     .bar-number { color: var(--muted); font-weight: 600; }
-    .bar-file { overflow: hidden; color: var(--text); font-family: var(--mono); text-overflow: ellipsis; }
     .state-change {
         display: inline-flex;
         align-items: center;
@@ -3004,6 +3042,8 @@
         white-space: nowrap;
     }
     .state-change.failed { max-width: 420px; overflow: hidden; background: #ffebe9; color: var(--danger); text-overflow: ellipsis; }
+    .state-strip { padding: 6px 8px; }
+    .state-strip .state-change { display: flex; height: auto; min-height: 34px; max-width: none; white-space: normal; }
     .reopen-btn {
         display: inline-flex;
         align-items: center;
@@ -3033,7 +3073,6 @@
         from { background-position: 100% 0; }
         to { background-position: -100% 0; }
     }
-    .desc-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 18px; }
     .vbig {
         display: inline-flex;
         align-items: center;
@@ -3667,7 +3706,10 @@
         .overview-scroll { padding-bottom: var(--dock-space, 0px); }
         .file-header.ide-file-header.compact .viewed-btn { display: none; }
         .all-files-scroll { padding-inline: 6px; }
-        .overview-scroll { padding: 20px 18px 48px; }
+        .overview-scroll { padding: 20px 18px var(--dock-space, 48px); }
+        .diff-body { overscroll-behavior-x: contain; container-type: inline-size; }
+        .view-tab { padding: 0 12px; font-size: 13.5px; }
+        .view-tab:first-child { margin-left: -8px; }
         .file-header.ide-file-header.compact .icon-btn,
         .file-header.ide-file-header.compact .lang-chip,
         .file-header.ide-file-header.compact .flag-header-btn,
@@ -3676,6 +3718,7 @@
         .file-header.sticky-header .since-chip,
         .file-header.sticky-header .diffstat-blocks,
         .file-header.sticky-header > .icon-btn:not(:first-child) { display: none; }
-        .file-header.ide-file-header.compact .file-path { direction: rtl; text-align: left; }
+        .file-header.ide-file-header.compact .file-path,
+        .file-header.sticky-header .file-path { direction: rtl; text-align: left; }
     }
 </style>

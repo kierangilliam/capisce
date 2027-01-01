@@ -14,6 +14,7 @@
     import RepositorySettingsModal from '@/components/RepositorySettingsModal.svelte';
     import ShortcutHint from '@/components/ShortcutHint.svelte';
     import { flavor, flavor_commands, flavor_menu_entry } from '@/lib/flavor.svelte';
+    import { phone_code_entries } from '@/lib/phone_code.svelte';
     import { tidy_menu, type MenuEntry } from '@/lib/menu';
     import { FLAVORS, github_blob_api_url, has_pseudocode_extension } from '@/lib/pseudocode';
     import { viewport } from '@/lib/viewport.svelte';
@@ -304,6 +305,7 @@
                 run: () => (sidebar_open = !sidebar_open),
             },
             flavor_in_page_menu && flavor_menu_entry(Boolean(user)),
+            ...phone_code_entries(),
             { kind: 'sep' },
             can_track && { label: 'Review settings…', icon: 'gear', run: () => (settings_open = true) },
             Boolean(repository.html_url) && { label: 'Open on GitHub', icon: 'ext', href: repository.html_url, external: true },

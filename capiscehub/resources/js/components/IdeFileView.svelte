@@ -6,6 +6,8 @@
         type SymbolDefinition,
         type SymbolInfo,
     } from '@/lib/diff';
+    import { hanging_indent } from '@/lib/code_display';
+    import { phone_code } from '@/lib/phone_code.svelte';
     import { highlight_line } from '@/lib/highlight';
     import type { RenderedFile } from '@/lib/rendered';
     import { relative_time } from '@/lib/scroll';
@@ -14,6 +16,7 @@
     import { detect_language } from '@/lib/syntax/language';
     import { slice_html, type TokenLine } from '@/lib/syntax/tokens';
     import type { Comment, CommentSide, GitHubPullComment } from '@/lib/types';
+    import { viewport } from '@/lib/viewport.svelte';
     import { autofocus, comment_chip, type CommentChipTarget } from '@/lib/comment_chip';
     import {
         anchor_key,
@@ -329,7 +332,13 @@
     }
 </script>
 
-<div class="ide-code-layout" class:has-pins={active_pins.length > 0}>
+<div
+    class="ide-code-layout"
+    class:has-pins={active_pins.length > 0}
+    class:phone={viewport.compact}
+    class:no-numbers={!phone_code.numbers}
+    class:no-wrap={!phone_code.wrap}
+>
     <div class="ide-code-main">
         <table class="ide-table" use:comment_chip={{ enabled: can_start_comment, on_change: (target) => (chip = target) }}>
             <tbody onmouseleave={() => (hovered_item = null)}>
@@ -361,10 +370,11 @@
                                     ? 'Deleted lines below'
                                     : undefined}
                         >
-                            {line.display_number}
+                            {#if phone_code.numbers}{line.display_number}{/if}
                         </td>
                         <td
                             class="ide-code"
+                            style:--hang={viewport.compact && phone_code.wrap ? `${hanging_indent(line.text)}ch` : undefined}
                             class:chip-line={chip?.key === String(line.display_number)}
                             data-comment-cell={can_start_comment ? '' : undefined}
                             data-comment-key={line.display_number}
@@ -665,4 +675,22 @@
     .comment-cancel { padding: 4px 10px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); font-size: 12px; cursor: pointer; }
     .comment-submit { padding: 4px 10px; border: none; border-radius: 6px; background: var(--open); color: #fff; font-size: 12px; font-weight: 600; cursor: pointer; }
     .error-small { color: var(--danger); font-size: 12px; margin: 4px 0 0; }
+
+    /* Phones: see PrDiffTable. The gutter keeps its change bars when the numbers are off. */
+    .phone { flex-direction: column; }
+    .phone .ide-code-main { flex: none; overflow-x: auto; overscroll-behavior-x: contain; container-type: inline-size; }
+    .phone .ide-table { tab-size: 4; }
+    .phone .ide-gutter { width: 40px; padding: 0 6px; }
+    .phone.no-numbers .ide-gutter { width: 6px; padding: 0; }
+    .phone .ide-code { padding-left: calc(8px + var(--hang, 0ch)); text-indent: calc(-1 * var(--hang, 0ch)); }
+    .phone .ide-code :global(button),
+    .phone .row-actions { text-indent: 0; }
+    .phone.no-wrap .ide-table { width: max-content; min-width: 100%; }
+    .phone.no-wrap .ide-code { white-space: pre; }
+    .phone.no-wrap .ide-gutter { position: sticky; left: 0; z-index: 1; background-color: var(--surface); }
+    .phone.no-wrap .ide-gutter.gutter-add { background-color: #f5fff7; }
+    .phone.no-wrap .ide-gutter.gutter-modify { background-color: #f1fbff; }
+    .phone .comment-row td { padding: 8px; }
+    .phone .comment-stack { position: sticky; left: 8px; width: calc(100cqw - 16px); }
+    .phone .ide-pins-rail { width: auto; max-width: none; border-top: 1px solid var(--border); border-left: 0; }
 </style>

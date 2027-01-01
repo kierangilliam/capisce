@@ -19,6 +19,9 @@
     import type { BlobResponse, Comment } from '@/lib/types';
     import { autofocus, comment_chip, type CommentChipTarget } from '@/lib/comment_chip';
     import AgentCommentHelp from '@/components/AgentCommentHelp.svelte';
+    import { hanging_indent } from '@/lib/code_display';
+    import { phone_code } from '@/lib/phone_code.svelte';
+    import { viewport } from '@/lib/viewport.svelte';
     import CommentChip from '@/components/CommentChip.svelte';
 
     let {
@@ -259,7 +262,12 @@
             </article>
         </div>
     {:else}
-        <div class="code-scroll" bind:this={code_scroll_el}>
+        <div
+            class="code-scroll"
+            class:phone={viewport.compact}
+            class:no-numbers={!phone_code.numbers}
+            class:no-wrap={!phone_code.wrap}
+            bind:this={code_scroll_el}>
             <table class="code-table" use:comment_chip={{ enabled: can_comment, on_change: (target) => (chip = target) }}>
                 <tbody>
                     {#each lines as line_text, index (index)}
@@ -272,6 +280,7 @@
                             data-display-line={line_number}
                             data-source-line={source_line}
                         >
+                            {#if phone_code.numbers}
                             <td class="gutter">
                                 <a
                                     class="line-link"
@@ -284,8 +293,10 @@
                                     {line_number}
                                 </a>
                             </td>
+                            {/if}
                             <td
                                 class="code-cell"
+                                style:--hang={viewport.compact && phone_code.wrap ? `${hanging_indent(line_text)}ch` : undefined}
                                 class:chip-line={chip?.key === String(line_number)}
                                 data-comment-cell={can_comment ? '' : undefined}
                                 data-comment-key={line_number}
@@ -300,7 +311,7 @@
                         </tr>
                         {#if line_comments.length > 0 || composing_line === line_number}
                             <tr class="comment-row">
-                                <td colspan="2">
+                                <td colspan={phone_code.numbers ? 2 : 1}>
                                     <div class="comment-stack">
                                         {#each line_comments as comment (comment.id)}
                                             <div class="comment-card">
@@ -597,4 +608,17 @@
         font-size: 12px;
         font-weight: 600;
     }
+
+    /* Phones: see PrDiffTable. */
+    .phone { container-type: inline-size; }
+    .phone .code-table { tab-size: 4; }
+    .phone .gutter { width: 40px; padding: 0 6px; }
+    .phone .code-cell { padding-left: calc(10px + var(--hang, 0ch)); text-indent: calc(-1 * var(--hang, 0ch)); }
+    .phone .code-cell :global(button) { text-indent: 0; }
+    .phone.no-wrap .code-table { width: max-content; min-width: 100%; }
+    .phone.no-wrap .code-cell { white-space: pre; }
+    .phone.no-wrap .gutter { position: sticky; left: 0; z-index: 1; }
+    .phone.no-wrap .code-row:not(.highlighted) .gutter { background: var(--surface); }
+    .phone .comment-row td { padding: 8px; }
+    .phone .comment-stack { position: sticky; left: 8px; width: calc(100cqw - 16px); }
 </style>

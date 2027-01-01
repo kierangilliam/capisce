@@ -10,6 +10,22 @@ async fn the_welcome_page_renders(app: Application) {
 }
 
 #[laravel::test]
+async fn the_welcome_page_renders_its_samples_with_the_real_transforms(app: Application) {
+    let response = app.get("/").await;
+    let page = response.assert_inertia();
+    page.component("Welcome")
+        .equals("samples.0.language", "Rust")
+        .equals("samples.0.flavors.0.flavor", "python")
+        .equals("samples.1.flavors.2.flavor", "php")
+        .equals("samples.1.flavors.2.lines.0.source_line", 1)
+        .equals(
+            "custom.before.1.text",
+            "    tracing.info(order_id=order.id, \"charging order\")",
+        )
+        .equals("custom.after.1.text", "    log \"charging order\"");
+}
+
+#[laravel::test]
 async fn a_signed_in_user_without_a_home_page_sees_the_default_home(app: Application) -> laravel::Result<()> {
     let user = User::factory().create().await?;
 
